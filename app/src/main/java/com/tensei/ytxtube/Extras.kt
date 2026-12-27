@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 
 /** "Not interested" videos and hidden channels, kept on-device. */
 object HiddenStore {
@@ -35,4 +36,145 @@ object HiddenStore {
         prefs?.edit()?.putStringSet("channels", channels)?.apply()
         version++
     }
+}
+
+/** Light periodic check for new videos from subscribed channels. */
+object NewVideoAlerts {
+    private var prefs: SharedPreferences? = null
+    var enabled by mutableStateOf(true)
+        private set
+
+    fun init(context: Context) {
+        prefs = context.getSharedPreferences("new_video_alerts", Context.MODE_PRIVATE)
+        enabled = prefs?.getBoolean("enabled", true) != false
+        if (enabled) schedule(context)
+    }
+
+    fun setEnabled(context: Context, on: Boolean) {
+        enabled = on
+        prefs?.edit()?.putBoolean("enabled", on)?.apply()
+        if (on) schedule(context) else cancel(context)
+    }
+
+    private fun pending(context: Context): android.app.PendingIntent {
+        val intent = android.content.Intent(context, NewVideoReceiver::class.java)
+        return android.app.PendingIntent.getBroadcast(
+            context, 42, intent,
+            android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE,
+        )
+    }
+
+    fun schedule(context: Context) {
+        val alarm = context.getSystemService(android.app.AlarmManager::class.java) ?: return
+        alarm.setInexactRepeating(
+            android.app.AlarmManager.ELAPSED_REALTIME_WAKEUP,
+            android.os.SystemClock.elapsedRealtime() + 60_000,
+            6 * 60 * 60 * 1000L,
+            pending(context),
+        )
+    }
+
+    fun cancel(context: Context) {
+        context.getSystemService(android.app.AlarmManager::class.java)?.cancel(pending(context))
+    }
+
+    suspend fun check(context: Context) {
+        if (!enabled || !Account.signedIn) return
+        val page = runCatching { InnerTube.subscriptionsFeed() }.getOrNull() ?: return
+        val seen = prefs?.getStringSet("seen", emptySet()).orEmpty().toMutableSet()
+        val fresh = page.videos.filter { it.id !in seen }
+        val firstRun = seen.isEmpty()
+        seen += page.videos.map { it.id }
+        prefs?.edit()?.putStringSet("seen", seen.toList().takeLast(300).toSet())?.apply()
+        if (firstRun || fresh.isEmpty()) return
+        val manager = context.getSystemService(android.app.NotificationManager::class.java) ?: return
+        manager.createNotificationChannel(
+            android.app.NotificationChannel("new_videos", "New videos", android.app.NotificationManager.IMPORTANCE_DEFAULT),
+        )
+        fresh.take(3).forEach { video ->
+            val open = android.content.Intent(
+                android.content.Intent.ACTION_VIEW,
+                android.net.Uri.parse("https://youtu.be/${video.id}"),
+                context, MainActivity::class.java,
+            )
+            val notification = androidx.core.app.NotificationCompat.Builder(context, "new_videos")
+                .setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setContentTitle(video.channel)
+                .setContentText(video.title)
+                .setStyle(androidx.core.app.NotificationCompat.BigTextStyle().bigText(video.title))
+                .setAutoCancel(true)
+                .setContentIntent(
+                    android.app.PendingIntent.getActivity(
+                        context, video.id.hashCode(), open,
+                        android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE,
+                    ),
+                )
+                .build()
+            runCatching { manager.notify(video.id.hashCode(), notification) }
+        }
+    }
+}
+
+class NewVideoReceiver : android.content.BroadcastReceiver() {
+    override fun onReceive(context: android.content.Context, intent: android.content.Intent?) {
+        val pending = goAsync()
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+            try {
+                NewVideoAlerts.init(context)
+                Account.init(context)
+                NewVideoAlerts.check(context)
+            } finally {
+                pending.finish()
+            }
+        }
+    }
+}
+
+/** Export/import settings + local subscriptions/playlists as one JSON file.
+ *  Account cookies are never included. */
+object SettingsBackup {
+    private val skip = setOf("account", "secure", "new_video_alerts")
+
+    fun export(context: Context): String {
+        val root = org.json.JSONObject()
+        val dir = java.io.File(context.applicationInfo.dataDir, "shared_prefs")
+        dir.listFiles()?.filter { it.extension == "xml" }?.forEach { file ->
+            val name = file.nameWithoutExtension
+            if (name in skip) return@forEach
+            val prefs = context.getSharedPreferences(name, Context.MODE_PRIVATE)
+            val obj = org.json.JSONObject()
+            prefs.all.forEach { (key, value) ->
+                when (value) {
+                    is String, is Boolean, is Int, is Long, is Float -> obj.put(key, value)
+                    is Set<*> -> obj.put(key, org.json.JSONArray(value.map { it.toString() }))
+                }
+            }
+            root.put(name, obj)
+        }
+        return root.toString(2)
+    }
+
+    fun import(context: Context, text: String): Boolean = runCatching {
+        val root = org.json.JSONObject(text)
+        root.keys().forEach { name ->
+            if (name in skip) return@forEach
+            val obj = root.optJSONObject(name) ?: return@forEach
+            val edit = context.getSharedPreferences(name, Context.MODE_PRIVATE).edit()
+            obj.keys().forEach { key ->
+                when (val value = obj.get(key)) {
+                    is String -> edit.putString(key, value)
+                    is Boolean -> edit.putBoolean(key, value)
+                    is Int -> edit.putInt(key, value)
+                    is Long -> edit.putLong(key, value)
+                    is Double -> edit.putFloat(key, value.toFloat())
+                    is org.json.JSONArray -> edit.putStringSet(
+                        key,
+                        (0 until value.length()).map { value.optString(it) }.toSet(),
+                    )
+                }
+            }
+            edit.apply()
+        }
+        true
+    }.getOrDefault(false)
 }

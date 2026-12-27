@@ -50,6 +50,7 @@ class YTXTubeApplication : Application(), ImageLoaderFactory {
         ShortsSuggestionSettings.init(this)
         ResumeStore.init(this)
         HiddenStore.init(this)
+        NewVideoAlerts.init(this)
         Account.init(this)
         SponsorBlock.init(this)
         SearchHistory.init(this)

@@ -1283,6 +1283,32 @@ private fun GeneralModificationContent(context: Context) {
         }
     }
 
+    var backupMessage by remember { mutableStateOf<String?>(null) }
+    val exportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json"),
+    ) { uri: Uri? ->
+        if (uri != null) {
+            val ok = runCatching {
+                context.contentResolver.openOutputStream(uri)?.use {
+                    it.write(SettingsBackup.export(context).toByteArray())
+                }
+            }.isSuccess
+            backupMessage = if (ok) "Settings exported" else "Export failed"
+        }
+    }
+    val importLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri: Uri? ->
+        if (uri != null) {
+            val text = runCatching {
+                context.contentResolver.openInputStream(uri)?.bufferedReader()?.readText()
+            }.getOrNull()
+            backupMessage = if (text != null && SettingsBackup.import(context, text)) {
+                "Settings imported. Restart the app to apply."
+            } else "Import failed"
+        }
+    }
+
     Column(modifier = Modifier.fillMaxWidth()) {
         SettingsSwitchRow(
             title = I18n.t("use_system_font", "Use System Font"),
@@ -1325,6 +1351,33 @@ private fun GeneralModificationContent(context: Context) {
             subtitle = "Cap at 480p on metered networks; full quality on Wi-Fi",
             checked = QualityPreference.mobileCapEnabled,
             onCheckedChange = { QualityPreference.setMobileCap(it) },
+        )
+
+        HorizontalDivider(color = c.onSurface.copy(alpha = 0.08f))
+
+        SettingsSwitchRow(
+            title = "New video notifications",
+            subtitle = "Check subscribed channels every 6 hours",
+            checked = NewVideoAlerts.enabled,
+            onCheckedChange = { NewVideoAlerts.setEnabled(context, it) },
+        )
+
+        HorizontalDivider(color = c.onSurface.copy(alpha = 0.08f))
+
+        SettingsRow(
+            icon = Icons.Rounded.Download,
+            title = "Export settings",
+            subtitle = backupMessage ?: "Settings and local subscriptions in one file (no account data)",
+            onClick = { exportLauncher.launch("ytxtube-settings.json") },
+        )
+
+        HorizontalDivider(color = c.onSurface.copy(alpha = 0.08f))
+
+        SettingsRow(
+            icon = Icons.Rounded.Download,
+            title = "Import settings",
+            subtitle = "Restore from a previously exported file",
+            onClick = { importLauncher.launch(arrayOf("application/json")) },
         )
 
         HorizontalDivider(color = c.onSurface.copy(alpha = 0.08f))
