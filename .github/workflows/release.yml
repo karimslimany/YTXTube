@@ -4,6 +4,8 @@ on:
   push:
     tags:
       - 'v*'
+          branches:
+      - 'fix/original-audio-online-history-modern-player'
   workflow_dispatch:
 
 permissions:
