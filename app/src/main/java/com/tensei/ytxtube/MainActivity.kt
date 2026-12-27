@@ -929,7 +929,19 @@ fun YtxTubeApp() {
                     showVideo = !showPlayer && !showFullscreen,
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
-                        .offset { IntOffset(miniOffsetX.roundToInt(), miniOffsetY.roundToInt()) }
+                        .offset {
+                            val animX = if (miniDragging) miniOffsetX else androidx.compose.animation.core.animateFloatAsState(
+                                miniOffsetX,
+                                androidx.compose.animation.core.spring(dampingRatio = 0.85f, stiffness = 300f),
+                                label = "miniX",
+                            ).value
+                            val animY = if (miniDragging) miniOffsetY else androidx.compose.animation.core.animateFloatAsState(
+                                miniOffsetY,
+                                androidx.compose.animation.core.spring(dampingRatio = 0.85f, stiffness = 300f),
+                                label = "miniY",
+                            ).value
+                            IntOffset(animX.roundToInt(), animY.roundToInt())
+                        }
                         .padding(start = 16.dp, end = 16.dp, bottom = navTop + MiniGap)
                         .widthIn(max = 200.dp)
                         .pointerInput(Unit) {
