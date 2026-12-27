@@ -232,11 +232,29 @@ class UpdateState(private val scope: CoroutineScope) {
             return UpdateInfo(
                 version = version,
                 tag = tag,
-                notes = json.optString("body").orEmpty(),
+                notes = latestChanges(),
                 apkUrl = url,
                 sizeBytes = size,
             )
         }
+    }
+
+    private fun latestChanges(): String {
+        val request = Request.Builder()
+            .url("https://api.github.com/repos/karimslimany/YTXTube/commits?sha=fix/original-audio-online-history-modern-player&per_page=8")
+            .header("Accept", "application/vnd.github+json")
+            .header("User-Agent", "Premium/${BuildConfig.VERSION_NAME}")
+            .build()
+        return runCatching {
+            Net.client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return@use ""
+                val arr = org.json.JSONArray(response.body?.string().orEmpty())
+                (0 until arr.length()).mapNotNull { i ->
+                    arr.optJSONObject(i)?.optJSONObject("commit")?.optString("message")
+                        ?.lineSequence()?.firstOrNull()?.trim()?.takeIf { it.isNotBlank() }
+                }.joinToString("\n") { "• $it" }
+            }
+        }.getOrDefault("")
     }
 
     private suspend fun downloadApk(
@@ -393,6 +411,21 @@ fun UpdateOverlay(state: UpdateState, backdrop: Backdrop) {
                                 modifier = Modifier.size(19.dp),
                             )
                         }
+                    }
+
+                    if (!update?.notes.isNullOrBlank()) {
+                        Spacer(Modifier.height(16.dp))
+                        Text("What's new", color = c.onSurface, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            update!!.notes,
+                            color = c.onSurface.copy(alpha = 0.92f),
+                            fontSize = 13.5.sp,
+                            lineHeight = 20.sp,
+                            maxLines = 9,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.fillMaxWidth().heightIn(max = 172.dp).verticalScroll(rememberScrollState()),
+                        )
                     }
 
                     state.error?.let { message ->
