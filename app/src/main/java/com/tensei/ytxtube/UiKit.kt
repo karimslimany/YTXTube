@@ -714,7 +714,6 @@ fun CommunityCard(post: CommunityPost, modifier: Modifier = Modifier) {
 fun InlinePreview(video: VideoItem, modifier: Modifier = Modifier) {
     val context = androidx.compose.ui.platform.LocalContext.current
     var muted by remember(video.id) { mutableStateOf(true) }
-    var captions by remember(video.id) { mutableStateOf(false) }
     var pinned by remember(video.id) { mutableStateOf(false) }
     val exo = remember(video.id) {
         androidx.media3.exoplayer.ExoPlayer.Builder(context).build().apply {
@@ -752,11 +751,7 @@ fun InlinePreview(video: VideoItem, modifier: Modifier = Modifier) {
     Box(modifier.background(Color.Black)) {
         androidx.compose.ui.viewinterop.AndroidView(
             factory = { ctx ->
-                androidx.media3.ui.PlayerView(ctx).apply {
-                    player = exo
-                    useController = false
-                    resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                }
+                android.view.SurfaceView(ctx).also { exo.setVideoSurfaceView(it) }
             },
             modifier = Modifier.fillMaxSize(),
         )
@@ -768,7 +763,6 @@ fun InlinePreview(video: VideoItem, modifier: Modifier = Modifier) {
             PreviewShortcutIcon(
                 if (muted) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp,
             ) { muted = !muted }
-            PreviewShortcut("CC", active = captions) { captions = !captions }
             PreviewShortcutIcon(Icons.Rounded.PushPin, active = pinned) { pinned = !pinned }
         }
     }
