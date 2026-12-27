@@ -281,7 +281,7 @@ enum class Tab(val defaultLabel: String, val icon: ImageVector, val selectedIcon
     Music("Music", Icons.Outlined.MusicNote, Icons.Rounded.MusicNote),
     Shorts("Shorts", Icons.Outlined.PlayCircle, Icons.Rounded.PlayCircle),
     Library("Library", Icons.Outlined.VideoLibrary, Icons.Rounded.VideoLibrary),
-    Downloads("Saved", Icons.Outlined.Download, Icons.Rounded.Download);
+    Downloads("Saved", Icons.Outlined.AccountCircle, Icons.Rounded.AccountCircle);
 
     val label: String
         get() = when (this) {
@@ -672,6 +672,7 @@ fun YtxTubeApp() {
             LocalPictureInPicture provides pip,
             LocalVideoMenu provides { optionsFor = it },
             LocalPlayerOpen provides (player.current != null),
+            LocalOpenDownloads provides { tab = Tab.Downloads },
             LocalChannelOpener provides { url ->
 
                 player.expanded = false

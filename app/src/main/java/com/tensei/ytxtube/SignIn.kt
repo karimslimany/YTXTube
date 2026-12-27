@@ -229,7 +229,7 @@ fun SignInScreen(onDone: () -> Unit, onCancel: () -> Unit) {
 fun HeaderActions(onSearch: () -> Unit, onAccount: () -> Unit) {
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
         CircleAction(Icons.Rounded.Search, "Search", onSearch)
-        AccountAction(onAccount)
+        CircleAction(Icons.Rounded.Download, "Downloads", LocalOpenDownloads.current)
     }
 }
 
