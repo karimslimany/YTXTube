@@ -201,13 +201,14 @@ class UpdateState(private val scope: CoroutineScope) {
 
     private fun fetchLatest(): UpdateInfo? {
         val request = Request.Builder()
-            .url("https://api.github.com/repos/karimslimany/YTXTube/releases/latest")
+            .url("https://api.github.com/repos/karimslimany/YTXTube/releases?per_page=5")
             .header("Accept", "application/vnd.github+json")
             .header("User-Agent", "YTXTube/${BuildConfig.VERSION_NAME}")
             .build()
         Net.client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) return null
-            val json = JSONObject(response.body?.string().orEmpty())
+            val body = response.body?.string().orEmpty()
+            val json = org.json.JSONArray(body).optJSONObject(0) ?: return null
             val tag = json.optString("tag_name").ifBlank { return null }
             val version = tag.removePrefix("v").removePrefix("V").trim()
             if (version.isBlank()) return null
