@@ -307,16 +307,16 @@ fun FeedList(
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                items(listOf("Home", "Subs", "Music", "Live", "Podcasts")) { label ->
+                items(listOf("+", "Home", "Subs", "Music", "Live", "Podcasts")) { label ->
                     val selected = category == label
                     Text(
                         label,
                         fontWeight = FontWeight.Bold,
                         fontSize = 14.sp,
-                        color = if (selected) c.surface else c.onSurface,
+                        color = c.onSurface,
                         modifier = Modifier
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(if (selected) c.onSurface else c.surfaceVariant.copy(alpha = 0.55f))
+                            .clip(RoundedCornerShape(50))
+                            .background(if (selected) c.onSurface.copy(alpha = 0.18f) else Color.Transparent)
                             .clickable { category = label }
                             .padding(horizontal = 16.dp, vertical = 9.dp),
                     )
