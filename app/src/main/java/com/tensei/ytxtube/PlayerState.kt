@@ -210,9 +210,9 @@ class PlayerState(private val scope: CoroutineScope) {
     var speedPanelOpen by mutableStateOf(false)
 
     var holdSpeedActive by mutableStateOf(false)
+        internal set
     var holdSpeedLocked by mutableStateOf(false)
         private set
-        internal set
 
     var scrubPreviewMs by mutableStateOf<Long?>(null)
         internal set
