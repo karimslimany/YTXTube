@@ -173,18 +173,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-        if (!PipSettings.enabled) return
-        val sp = shortsPlayerHolder
-        if (sp != null && sp.isPlaying) {
-            // Shorts: audio-only background playback, never PiP.
-            return
-        }
-        val pip = pipController ?: return
-        if (!pip.supported) return
-        val p = playerHolder
-        if (p != null && p.isPlaying && !p.isMusicMode) {
-            pip.enter(p.videoAspect.takeIf { it > 0 } ?: (16f / 9f))
-        }
+        // Audio-only in background for both videos and Shorts; no PiP on Home.
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -423,15 +412,8 @@ fun YtxTubeApp() {
     val isVideoPlaying = player.isPlaying && !player.isMusicMode
     val isShortsPlaying = (tab == Tab.Shorts || shortsEntry != null) && mainActivity?.shortsPlayerHolder?.isPlaying == true
 
-    LaunchedEffect(isVideoPlaying, isShortsPlaying, player.videoAspect) {
-        if (isShortsPlaying) {
-            pip.updateAutoPip(true, 9f / 16f)
-        } else if (isVideoPlaying) {
-            pip.updateAutoPip(true, player.videoAspect.takeIf { it > 0 } ?: (16f / 9f))
-        } else {
-            pip.updateAutoPip(false)
-        }
-    }
+    // Leaving to Home = audio-only background playback, never auto PiP.
+    LaunchedEffect(Unit) { pip.updateAutoPip(false) }
 
     fun handleIntent(inIntent: Intent?) {
         val target = parseIncomingIntent(inIntent) ?: return
@@ -554,17 +536,8 @@ fun YtxTubeApp() {
         tab == Tab.Home && openPlaylist == null && openChannel == null &&
         !openSearch && !signingIn && !showFullscreen && shortsEntry == null && !updateState.visible
     BackHandler(enabled = canHandleRootBack) {
-        if (isVideoPlaying && pip.supported) {
-            val entered = pip.enter(player.videoAspect.takeIf { it > 0 } ?: (16f / 9f))
-            if (!entered) {
-                pip.updateAutoPip(false)
-                activity.moveTaskToBack(true)
-            }
-        } else {
-            mainActivity?.shortsPlayerHolder?.pause()
-            pip.updateAutoPip(false)
-            activity.moveTaskToBack(true)
-        }
+        pip.updateAutoPip(false)
+        activity.moveTaskToBack(true)
     }
 
     val density = LocalDensity.current
