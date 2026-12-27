@@ -438,7 +438,16 @@ fun VideoContent(
                             currentView.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
                             controlsVisible = false
                             burstActive = false
-                            waitForUpOrCancellation()?.consume()
+                            // Swipe down while holding locks 2x, like YouTube.
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val change = event.changes.firstOrNull() ?: break
+                                if (!change.pressed) { change.consume(); break }
+                                if (!state.holdSpeedLocked && change.position.y - downY > 90f) {
+                                    state.lockHoldSpeed()
+                                    currentView.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+                                }
+                            }
                             state.endHoldSpeed()
                         } else {
                             waitForUpOrCancellation()?.consume()
@@ -549,7 +558,11 @@ fun VideoContent(
             SeekBurstPill(burstSide, burstSeconds, burstTaps, burstActive, fullscreen)
         }
         if (state.holdSpeedActive) {
-            HoldSpeedPill(Modifier.align(Alignment.TopCenter).padding(top = 12.dp).graphicsLayer { alpha = controlsAlpha() })
+            HoldSpeedPill(
+                locked = state.holdSpeedLocked,
+                modifier = Modifier.align(Alignment.TopCenter).padding(top = 12.dp),
+                onClick = { state.unlockHoldSpeed() },
+            )
         }
         gestureHud?.let { (icon, info) ->
             GestureHUD(icon = icon, label = info.first, percent = info.second, modifier = Modifier.align(Alignment.TopCenter).padding(top = 18.dp))
@@ -973,18 +986,27 @@ fun FullscreenPlayer(state: PlayerState, onExit: () -> Unit, onMinimize: () -> U
 }
 
 @Composable
-private fun HoldSpeedPill(modifier: Modifier = Modifier) {
-    Text(
-        "2×",
-        color = Color.White,
-        fontSize = 13.sp,
-        fontWeight = FontWeight.Black,
-        lineHeight = 13.sp,
+private fun HoldSpeedPill(locked: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    Row(
         modifier = modifier
             .clip(CircleShape)
             .background(Color.Black.copy(alpha = 0.55f))
-            .padding(horizontal = 12.dp, vertical = 4.dp),
-    )
+            .pressable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (locked) {
+            Icon(Icons.Rounded.Lock, contentDescription = null, tint = Color.White, modifier = Modifier.size(13.dp))
+            Spacer(Modifier.width(5.dp))
+        }
+        Text(
+            if (locked) "2×" else "2× · Swipe down to lock",
+            color = Color.White,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Black,
+            lineHeight = 13.sp,
+        )
+    }
 }
 
 

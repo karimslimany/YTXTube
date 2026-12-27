@@ -210,6 +210,8 @@ class PlayerState(private val scope: CoroutineScope) {
     var speedPanelOpen by mutableStateOf(false)
 
     var holdSpeedActive by mutableStateOf(false)
+    var holdSpeedLocked by mutableStateOf(false)
+        private set
         internal set
 
     var scrubPreviewMs by mutableStateOf<Long?>(null)
@@ -385,6 +387,7 @@ class PlayerState(private val scope: CoroutineScope) {
     private var openedAt = 0L
 
     private fun show(item: VideoItem, startPlayback: Boolean) {
+        holdSpeedLocked = false
         endHoldSpeed()
         openedAt = android.os.SystemClock.elapsedRealtime()
         Log.i("YTXTubeTime", "open ${item.id}")
@@ -965,7 +968,19 @@ class PlayerState(private val scope: CoroutineScope) {
         return true
     }
 
+    /** Swipe down while holding 2x locks it (YouTube-style); tap the pill to unlock. */
+    fun lockHoldSpeed() {
+        if (holdSpeedActive) holdSpeedLocked = true
+    }
+
+    fun unlockHoldSpeed() {
+        if (!holdSpeedLocked) return
+        holdSpeedLocked = false
+        endHoldSpeed()
+    }
+
     fun endHoldSpeed() {
+        if (holdSpeedLocked) return
         val restore = speedBeforeHold ?: return
         speedBeforeHold = null
         holdSpeedActive = false

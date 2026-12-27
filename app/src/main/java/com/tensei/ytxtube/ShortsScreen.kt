@@ -55,6 +55,9 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.FastForward
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.material.icons.rounded.ThumbDown
 import androidx.compose.material.icons.rounded.ThumbUp
@@ -133,6 +136,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.schabi.newpipe.extractor.stream.StreamInfo
 import kotlin.math.absoluteValue
 
@@ -729,55 +733,131 @@ fun ShortsScreen(
                     }
 
                     var is2xSpeed by remember { mutableStateOf(false) }
+                    var is2xLocked by remember { mutableStateOf(false) }
+                    var heartBurst by remember { mutableIntStateOf(0) }
+                    LaunchedEffect(index == page) {
+                        if (index != page && (is2xSpeed || is2xLocked)) {
+                            is2xSpeed = false
+                            is2xLocked = false
+                            exo.setPlaybackSpeed(1.0f)
+                        }
+                    }
                     Box(
                         Modifier
                             .fillMaxSize()
                             .pointerInput(index == page) {
                                 if (index != page) return@pointerInput
-                                detectTapGestures(
-                                    onTap = { togglePlayback() },
-                                    onPress = {
-                                        var activated = false
-                                        val holdJob = scope.launch {
-                                            kotlinx.coroutines.delay(200)
-                                            activated = true
-                                            is2xSpeed = true
-                                            exo.setPlaybackSpeed(2.0f)
+                                var lastTapAt = 0L
+                                var pendingTap: kotlinx.coroutines.Job? = null
+                                awaitEachGesture {
+                                    val down = awaitFirstDown(requireUnconsumed = false)
+                                    val downAt = down.uptimeMillis
+                                    var moved = false
+                                    var holding = false
+                                    var released = false
+                                    while (!released) {
+                                        val event = withTimeoutOrNull(200) { awaitPointerEvent() }
+                                        if (event == null) {
+                                            // Held still: 2x, like YouTube.
+                                            if (!moved && !holding) {
+                                                holding = true
+                                                is2xSpeed = true
+                                                exo.setPlaybackSpeed(2.0f)
+                                            }
+                                            continue
                                         }
-                                        try {
-                                            tryAwaitRelease()
-                                        } finally {
-                                            holdJob.cancel()
-                                            if (activated) {
-                                                exo.setPlaybackSpeed(1.0f)
-                                                is2xSpeed = false
+                                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                        val dx = change.position.x - down.position.x
+                                        val dy = change.position.y - down.position.y
+                                        if (holding && !is2xLocked && dy > 90f) {
+                                            // Swipe down while holding locks 2x.
+                                            is2xLocked = true
+                                        }
+                                        if (!holding && (kotlin.math.abs(dx) > 24f || kotlin.math.abs(dy) > 24f)) {
+                                            moved = true
+                                        }
+                                        if (!change.pressed) released = true
+                                    }
+                                    if (holding) {
+                                        if (!is2xLocked) {
+                                            is2xSpeed = false
+                                            exo.setPlaybackSpeed(1.0f)
+                                        }
+                                    } else if (!moved) {
+                                        val now = System.currentTimeMillis()
+                                        if (now - lastTapAt < 300) {
+                                            // Double tap: like, with heart burst.
+                                            pendingTap?.cancel()
+                                            lastTapAt = 0L
+                                            heartBurst++
+                                            if (!liked) {
+                                                liked = true
+                                                if (disliked) { disliked = false; dislikeBump -= 1 }
+                                                likeBump += 1
+                                                if (Account.signedIn) {
+                                                    scope.launch { runCatching { InnerTube.setLike(item.id, LikeStatus.Like) } }
+                                                }
+                                            }
+                                        } else {
+                                            lastTapAt = now
+                                            pendingTap = scope.launch {
+                                                kotlinx.coroutines.delay(280)
+                                                togglePlayback()
                                             }
                                         }
                                     }
-                                )
+                                }
                             },
                     )
 
-                    if (is2xSpeed && index == page) {
+                    if (heartBurst > 0 && index == page) {
+                        var heartScale by remember(heartBurst) { mutableFloatStateOf(0.4f) }
+                        var heartAlpha by remember(heartBurst) { mutableFloatStateOf(1f) }
+                        LaunchedEffect(heartBurst) {
+                            heartScale = 1.15f
+                            kotlinx.coroutines.delay(420)
+                            heartAlpha = 0f
+                        }
+                        val animScale by animateFloatAsState(heartScale, tween(220), label = "heartScale")
+                        val animAlpha by animateFloatAsState(heartAlpha, tween(260), label = "heartAlpha")
+                        Icon(
+                            Icons.Rounded.Favorite,
+                            contentDescription = null,
+                            tint = Color.White.copy(alpha = animAlpha),
+                            modifier = Modifier
+                                .size(96.dp)
+                                .align(Alignment.Center)
+                                .graphicsLayer { scaleX = animScale; scaleY = animScale },
+                        )
+                    }
+
+                    if ((is2xSpeed || is2xLocked) && index == page) {
                         Box(
                             modifier = Modifier
                                 .align(Alignment.TopCenter)
                                 .padding(top = 70.dp)
                                 .clip(RoundedCornerShape(20.dp))
                                 .background(Color.Black.copy(alpha = 0.65f))
+                                .pressable {
+                                    if (is2xLocked) {
+                                        is2xLocked = false
+                                        is2xSpeed = false
+                                        exo.setPlaybackSpeed(1.0f)
+                                    }
+                                }
                                 .padding(horizontal = 14.dp, vertical = 7.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Icon(
-                                    Icons.Rounded.FastForward,
+                                    if (is2xLocked) Icons.Rounded.Lock else Icons.Rounded.FastForward,
                                     contentDescription = null,
                                     tint = Color.White,
                                     modifier = Modifier.size(16.dp),
                                 )
                                 Spacer(Modifier.width(6.dp))
                                 Text(
-                                    "2X Speed",
+                                    if (is2xLocked) "2×" else "2× · Swipe down to lock",
                                     color = Color.White,
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 12.5.sp,
@@ -1013,14 +1093,14 @@ fun ShortsScreen(
                                     cap = StrokeCap.Round,
                                 )
                                 drawLine(
-                                    Color.White.copy(alpha = 0.92f),
+                                    Color(0xFFFF0033),
                                     Offset(0f, y),
                                     Offset(size.width * fraction, y),
                                     strokeWidth = stroke,
                                     cap = StrokeCap.Round,
                                 )
                                 drawCircle(
-                                    Color.White,
+                                    Color(0xFFFF0033),
                                     radius = if (scrubbing) 5.5.dp.toPx() else 4.dp.toPx(),
                                     center = Offset(size.width * fraction, y),
                                 )
@@ -1111,18 +1191,19 @@ private fun ShortsTopBar(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         ShortsCircleButton(Icons.AutoMirrored.Rounded.ArrowBack, "Back", onBack, backdrop, glass)
-        Spacer(Modifier.width(8.dp))
+        Spacer(Modifier.width(4.dp))
         Text(
             "Shorts",
             color = Color.White,
-            fontSize = 18.sp,
+            fontSize = 20.sp,
             fontWeight = FontWeight.Bold,
         )
         Spacer(Modifier.weight(1f))
         ShortsCircleButton(if (muted) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp, "Sound", onToggleMute, backdrop, glass)
-        Spacer(Modifier.width(6.dp))
+        ShortsCircleButton(Icons.Rounded.Search, "Search", onSearch, backdrop, glass)
+        Spacer(Modifier.width(2.dp))
         ShortsCircleButton(
-            Icons.Rounded.Refresh,
+            Icons.Rounded.MoreVert,
             if (refreshing) "Loading new Shorts" else "Load new Shorts",
             onRefresh,
             backdrop,
@@ -1130,8 +1211,6 @@ private fun ShortsTopBar(
             loading = refreshing,
             enabled = !refreshing,
         )
-        Spacer(Modifier.width(6.dp))
-        ShortsCircleButton(Icons.Rounded.Search, "Search", onSearch, backdrop, glass)
     }
 }
 
@@ -1147,20 +1226,19 @@ private fun ShortsCircleButton(
 ) {
     Box(
         Modifier
-            .size(32.dp)
+            .size(44.dp)
             .pressable(enabled = enabled, onClick = onClick)
-            .clip(CircleShape)
-            .liquidGlass(backdrop, glass),
+            .clip(CircleShape),
         contentAlignment = Alignment.Center,
     ) {
         if (loading) {
             CircularProgressIndicator(
-                modifier = Modifier.size(15.dp),
+                modifier = Modifier.size(18.dp),
                 color = Color.White,
                 strokeWidth = 2.dp,
             )
         } else {
-            Icon(icon, contentDescription = label, tint = Color.White, modifier = Modifier.size(16.dp))
+            Icon(icon, contentDescription = label, tint = Color.White, modifier = Modifier.size(26.dp))
         }
     }
 }
@@ -1185,12 +1263,12 @@ private fun ShortsRail(
     Column(
         modifier = modifier,
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         ShortsAction(
             icon = Icons.Rounded.ThumbUp,
             label = countLabel(likeCount, I18n.t("like", "Like")),
-            tint = if (liked) Color(0xFFFF2D55) else Color.White,
+            tint = Color.White,
             active = liked,
             backdrop = backdrop,
             glass = glass,
@@ -1199,15 +1277,15 @@ private fun ShortsRail(
         ShortsAction(
             icon = Icons.Rounded.ThumbDown,
             label = countLabel(dislikes, I18n.t("dislike", "Dislike")),
-            tint = if (disliked) Color(0xFFFF2D55) else Color.White,
+            tint = Color.White,
             active = disliked,
             backdrop = backdrop,
             glass = glass,
             onClick = onDislike,
         )
         ShortsAction(Icons.Rounded.Comment, I18n.t("comments", "Comments"), backdrop = backdrop, glass = glass, onClick = onComments)
-        ShortsAction(Icons.Rounded.Download, I18n.t("download", "Download"), backdrop = backdrop, glass = glass, onClick = onDownload)
         ShortsAction(Icons.Rounded.Share, I18n.t("share", "Share"), backdrop = backdrop, glass = glass, onClick = onShare)
+        ShortsAction(Icons.Rounded.Download, I18n.t("download", "Download"), backdrop = backdrop, glass = glass, onClick = onDownload)
     }
 }
 
@@ -1229,23 +1307,23 @@ private fun ShortsAction(
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Box(
             Modifier
-                .size(38.dp)
+                .size(48.dp)
                 .graphicsLayer {
                     scaleX = scale
                     scaleY = scale
                 }
                 .pressable(onClick = onClick)
                 .clip(CircleShape)
-                .liquidGlass(backdrop, glass),
+                .background(Color.Black.copy(alpha = 0.35f)),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(20.dp))
+            Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(26.dp))
         }
-        Spacer(Modifier.height(3.dp))
+        Spacer(Modifier.height(4.dp))
         Text(
             label,
             color = Color.White,
-            fontSize = 10.sp,
+            fontSize = 12.sp,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
         )
@@ -1287,7 +1365,7 @@ private fun ShortsDetails(
                 Spacer(Modifier.width(10.dp))
                 Box(
                     Modifier
-                        .clip(RoundedCornerShape(8.dp))
+                        .clip(CircleShape)
                         .background(Color.White)
                         .pressable(onClick = onSubscribe)
                         .padding(horizontal = 12.dp, vertical = 6.dp),
@@ -1298,8 +1376,8 @@ private fun ShortsDetails(
                 Spacer(Modifier.width(10.dp))
                 Box(
                     Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .border(1.dp, Color.White.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
+                        .clip(CircleShape)
+                        .border(1.dp, Color.White.copy(alpha = 0.35f), CircleShape)
                         .pressable(onClick = onSubscribe)
                         .padding(horizontal = 12.dp, vertical = 6.dp),
                 ) {
@@ -1311,8 +1389,8 @@ private fun ShortsDetails(
         Text(
             info?.name?.ifBlank { null } ?: item.title,
             color = Color.White,
-            fontSize = 14.sp,
-            lineHeight = 19.sp,
+            fontSize = 15.sp,
+            lineHeight = 20.sp,
             fontWeight = FontWeight.Medium,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
