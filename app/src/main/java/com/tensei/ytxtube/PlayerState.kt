@@ -1281,7 +1281,7 @@ fun rememberPlayerState(): PlayerState {
     LaunchedEffect(state.isPlaying) {
         while (isActive && state.isPlaying) {
             state.syncFromPlayer()
-            delay(250)
+            delay(500)
         }
     }
     return state

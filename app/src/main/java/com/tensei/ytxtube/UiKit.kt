@@ -697,6 +697,7 @@ fun InlinePreview(video: VideoItem, modifier: Modifier = Modifier) {
     }
     DisposableEffect(video.id) { onDispose { exo.release() } }
     LaunchedEffect(video.id) {
+        kotlinx.coroutines.delay(700)
         val info = withContext(kotlinx.coroutines.Dispatchers.IO) {
             runCatching { StreamCache.getOrLoad(video.id) }.getOrNull()
         } ?: return@LaunchedEffect
