@@ -207,6 +207,27 @@ internal fun subtitleMimeType(sub: SubtitlesStream): String? = when (sub.extensi
     else -> null
 }
 
+/**
+ * Which audio track to play (#57): the explicitly picked track when the
+ * viewer chose one, otherwise Original. A null [wanted] must never resolve
+ * to a dub in the app/device language — the sheet shows Original as
+ * selected in that state. A stale pick falls back to Original too.
+ */
+internal fun <T> chooseAudioTrack(
+    tracks: List<T>,
+    wanted: String?,
+    keyOf: (T) -> String,
+    isOriginal: (T) -> Boolean,
+): T? {
+    if (tracks.isEmpty()) return null
+    if (wanted != null) {
+        tracks.firstOrNull { keyOf(it) == wanted }?.let { return it }
+        // Preferences written by the old key format carried the itag as a suffix.
+        tracks.firstOrNull { wanted.startsWith(keyOf(it)) }?.let { return it }
+    }
+    return tracks.firstOrNull(isOriginal) ?: tracks.first()
+}
+
 internal fun StreamInfo.hasDubbedAudio(): Boolean = audioStreams.any {
     it.audioTrackType != null && it.audioTrackType != AudioTrackType.ORIGINAL
 }

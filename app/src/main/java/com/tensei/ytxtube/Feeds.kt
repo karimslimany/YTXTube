@@ -83,12 +83,19 @@ class FeedState(
         private set
     private var next: String? = null
     private var loaded = false
+    private var lastLoadedAtMs = 0L
 
     private val shown = HashSet<String>()
     private var job: Job? = null
     val hasMore get() = next != null
 
     fun ensureLoaded() { if (!loaded && !loading) refresh() }
+
+    /** Reload when the last successful load is older than [maxAgeMs]. */
+    fun refreshIfStale(maxAgeMs: Long) {
+        if (loading) return
+        if (!loaded || System.currentTimeMillis() - lastLoadedAtMs > maxAgeMs) refresh()
+    }
 
     fun refresh() {
         loaded = true
@@ -99,6 +106,7 @@ class FeedState(
         job = scope.launch {
             runCatching { if (freshOnRefresh && shown.isNotEmpty()) loadFresh() else loader(null) }
                 .onSuccess {
+                    lastLoadedAtMs = System.currentTimeMillis()
                     videos = it.videos
                     if (it.shorts.isNotEmpty()) shorts = it.shorts
                     next = it.next

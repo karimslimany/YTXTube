@@ -646,7 +646,7 @@ fun LibraryScreen(
         WatchHistory.load()
         LocalPlaylists.load()
         if (signedIn) {
-            lib.history.ensureLoaded()
+            lib.history.refreshIfStale(60_000)
             if (lib.playlists.isEmpty()) lib.loadPlaylists()
             if (lib.channels.isEmpty()) lib.loadChannels()
         }

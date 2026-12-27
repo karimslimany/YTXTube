@@ -123,6 +123,8 @@ import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
@@ -579,11 +581,11 @@ private fun SubscribeButton(subscribed: Boolean, onClick: () -> Unit) {
     val reduced = rememberReducedMotion()
 
 
-    val radius by animateDpAsState(if (subscribed) 14.dp else 18.dp, if (reduced) tween(0) else spring(dampingRatio = 0.6f, stiffness = 500f), label = "subShape")
+    val radius by animateDpAsState(19.dp, if (reduced) tween(0) else spring(dampingRatio = 0.6f, stiffness = 500f), label = "subShape")
     Row(
         modifier = Modifier
             .squishOn(subscribed)
-            .height(34.dp)
+            .height(38.dp)
             .pressable(onClick = onClick)
             .clip(RoundedCornerShape(radius))
             .background(if (subscribed) c.secondaryContainer else c.onSurface)
@@ -621,13 +623,27 @@ private fun PlayerActions(state: PlayerState) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         AccountActions(state)
+        if (PlayerControlSettings.showQuickControls) {
+            ValuePill(
+                label = state.speedLabel,
+                badge = null,
+                active = !PlaybackSpeed.isNormal(state.speed),
+                description = "Playback speed, ${state.speedLabel}",
+            ) { state.sheet = PlayerSheet.Speed }
+            ValuePill(
+                label = state.qualityLabel,
+                badge = state.qualityBadge,
+                active = QualityPreference.height != null,
+                description = "Quality, ${state.qualityLabel}",
+            ) { state.sheet = PlayerSheet.Quality }
+        }
         if (item != null) {
             ActionPill(
                 icon = Icons.Rounded.Download,
                 label = if (item.localUri != null) I18n.t("downloaded", "Downloaded") else I18n.t("download", "Download"),
                 active = item.localUri != null,
                 flourish = Flourish.Pop,
-                shape = RoundedCornerShape(18.dp),
+                shape = CircleShape,
                 description = "Download video",
             ) {
                 if (item.localUri != null) {
@@ -650,7 +666,7 @@ private fun PlayerActions(state: PlayerState) {
                 label = I18n.t("share", "Share"),
                 active = false,
                 flourish = Flourish.Pop,
-                shape = RoundedCornerShape(18.dp),
+                shape = CircleShape,
                 description = "Share video",
             ) {
                 val url = "https://youtu.be/${item.id}"
@@ -689,7 +705,7 @@ private fun AccountActions(state: PlayerState) {
             active = like == LikeStatus.Like,
             flourish = Flourish.Pop,
             labelRollsUp = rising,
-            shape = RoundedCornerShape(topStart = 18.dp, bottomStart = 18.dp, topEnd = 6.dp, bottomEnd = 6.dp),
+            shape = RoundedCornerShape(topStart = 19.dp, bottomStart = 19.dp, topEnd = 4.dp, bottomEnd = 4.dp),
             description = "Like",
         ) {
             state.toggleLike()
@@ -699,7 +715,7 @@ private fun AccountActions(state: PlayerState) {
             label = state.displayDislikes.takeIf { it >= 0 }?.let { formatCount(it) },
             active = like == LikeStatus.Dislike,
             flourish = Flourish.Droop,
-            shape = RoundedCornerShape(topStart = 6.dp, bottomStart = 6.dp, topEnd = 18.dp, bottomEnd = 18.dp),
+            shape = RoundedCornerShape(topStart = 4.dp, bottomStart = 4.dp, topEnd = 19.dp, bottomEnd = 19.dp),
             description = "Dislike",
         ) {
             state.toggleDislike()
@@ -710,7 +726,7 @@ private fun AccountActions(state: PlayerState) {
         label = if (state.inWatchLater) I18n.t("saved", "Saved") else I18n.t("save", "Save"),
         active = state.inWatchLater,
         flourish = Flourish.Drop,
-        shape = RoundedCornerShape(18.dp),
+        shape = CircleShape,
         description = "Save to Watch later",
     ) {
         if (signedIn) state.toggleWatchLater()
@@ -735,22 +751,64 @@ private fun ActionPill(
     Row(
         modifier = Modifier
             .squishOn(active)
-            .height(36.dp)
+            .height(38.dp)
             .pressable(onClick = onClick)
-
+            .clip(shape)
             .background(bg, shape)
             .animateContentSize(spring(dampingRatio = 0.7f, stiffness = 500f))
-            .padding(horizontal = 11.dp),
+            .padding(horizontal = 13.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        FlourishIcon(icon, description, active = active, kind = flourish, tint = tint, size = 18.dp, sparkColor = c.primary)
+        FlourishIcon(icon, description, active = active, kind = flourish, tint = tint, size = 20.dp, sparkColor = c.primary)
         if (label != null) {
             Spacer(Modifier.width(5.dp))
-            RollingText(label, tint, up = labelRollsUp, fontSize = 12.5.sp)
+            RollingText(label, tint, up = labelRollsUp, fontSize = 13.sp)
         }
     }
 }
 
+
+/**
+ * Dynamic value pill below the video (speed / quality), YouTube-style:
+ * fully rounded, shows the current value with an optional HD/4K badge.
+ */
+@Composable
+private fun ValuePill(
+    label: String,
+    badge: String?,
+    active: Boolean,
+    description: String,
+    onClick: () -> Unit,
+) {
+    val c = MaterialTheme.colorScheme
+    val bg by animateColorAsState(if (active) c.onSurface else c.surfaceContainerHigh, tween(220), label = "valuePillBg")
+    val tint by animateColorAsState(if (active) c.surface else c.onSurface, tween(220), label = "valuePillInk")
+    Row(
+        modifier = Modifier
+            .squishOn(active)
+            .height(38.dp)
+            .semantics { contentDescription = description }
+            .pressable(onClick = onClick)
+            .clip(CircleShape)
+            .background(bg, CircleShape)
+            .animateContentSize(spring(dampingRatio = 0.7f, stiffness = 500f))
+            .padding(horizontal = 13.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, color = tint, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
+        if (badge != null) {
+            Spacer(Modifier.width(5.dp))
+            Box(
+                Modifier
+                    .clip(CircleShape)
+                    .background(tint)
+                    .padding(horizontal = 4.dp, vertical = 1.dp),
+            ) {
+                Text(badge, color = bg, fontSize = 8.sp, fontWeight = FontWeight.Black, maxLines = 1)
+            }
+        }
+    }
+}
 
 @Composable
 private fun ActionMessage(state: PlayerState, modifier: Modifier) {

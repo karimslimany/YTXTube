@@ -67,17 +67,17 @@ class PlayerState(private val scope: CoroutineScope) {
 
     var speed by mutableFloatStateOf(1f)
         private set
-    var loopEnabled by mutableStateOf(false)
+    var loopEnabled by mutableStateOf(PlaybackPresets.loop)
         private set
     var shuffleEnabled by mutableStateOf(false)
         private set
     var isMusicMode by mutableStateOf(false)
-    var autoPlayEnabled by mutableStateOf(true)
+    var autoPlayEnabled by mutableStateOf(PlaybackPresets.autoPlay)
         private set
     var videoZoom by mutableFloatStateOf(1f)
 
     /** Fit / Zoom-to-fill / Stretch (#47: stretch was requested alongside zoom). */
-    var aspectMode by mutableStateOf(VideoAspectMode.FIT)
+    var aspectMode by mutableStateOf(PlaybackPresets.aspectMode)
 
     val zoomToFill: Boolean get() = aspectMode == VideoAspectMode.FILL
 
@@ -89,6 +89,7 @@ class PlayerState(private val scope: CoroutineScope) {
             VideoAspectMode.FILL -> VideoAspectMode.STRETCH
             VideoAspectMode.STRETCH -> VideoAspectMode.FIT
         }
+        PlaybackPresets.setAspectMode(aspectMode)
         actionMessage = when (aspectMode) {
             VideoAspectMode.FILL -> "Zoomed to fill screen"
             VideoAspectMode.STRETCH -> "Stretched to fill screen"
@@ -98,6 +99,7 @@ class PlayerState(private val scope: CoroutineScope) {
 
     fun toggleAutoPlay() {
         autoPlayEnabled = !autoPlayEnabled
+        PlaybackPresets.setAutoPlay(autoPlayEnabled)
         actionMessage = if (autoPlayEnabled) "Autoplay on" else "Autoplay off"
     }
 
@@ -188,6 +190,7 @@ class PlayerState(private val scope: CoroutineScope) {
         val next = if (player.repeatMode == Player.REPEAT_MODE_ONE) Player.REPEAT_MODE_OFF else Player.REPEAT_MODE_ONE
         player.repeatMode = next
         loopEnabled = next == Player.REPEAT_MODE_ONE
+        PlaybackPresets.setLoop(loopEnabled)
         actionMessage = if (loopEnabled) "Loop on" else "Loop off"
     }
     var speedPanelOpen by mutableStateOf(false)
@@ -236,6 +239,22 @@ class PlayerState(private val scope: CoroutineScope) {
 
     var decodedHeight by mutableStateOf<Int?>(null)
         private set
+
+    /** Dynamic button labels, YouTube-style: always show the current value. */
+    val speedLabel: String get() = PlaybackSpeed.label(speed) + "×"
+    val qualityLabel: String
+        get() = decodedHeight?.let { "${it}p" }
+            ?: details?.quality?.substringBefore(' ')
+            ?: QualityPreference.height?.let { "${it}p" }
+            ?: "Auto"
+    val qualityBadge: String?
+        get() = when (val h = decodedHeight ?: QualityPreference.height) {
+            null -> null
+            in 2160..Int.MAX_VALUE -> "4K"
+            in 1440..2159 -> "2K"
+            in 720..1439 -> "HD"
+            else -> null
+        }
 
     var expanded by mutableStateOf(false)
 
@@ -1023,6 +1042,8 @@ class PlayerState(private val scope: CoroutineScope) {
 
 
     internal fun onConnected() {
+        controller?.repeatMode =
+            if (PlaybackPresets.loop) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
         syncFromPlayer()
         applyVideoTrack()
         controller?.videoSize?.let(::takeVideoSize)

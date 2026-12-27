@@ -581,8 +581,9 @@ object QualityPreference {
     private const val KEY_SPECIFIC_SHORTS = "specific_shorts_height"
     private var prefs: SharedPreferences? = null
 
-    @Volatile
-    var height: Int? = null
+    // Compose state so the dynamic quality pill redraws the moment the
+    // viewer picks a different quality.
+    var height by mutableStateOf<Int?>(null)
         private set
 
     /** Prefer HDR when the screen and a decoder both support it. */
@@ -846,9 +847,13 @@ object StreamSelection {
             !it.audioTrackId.isNullOrBlank() || !it.audioTrackName.isNullOrBlank() || it.audioLocale != null
         }
         val byKey = LinkedHashMap<String, AudioStream>()
+        // Only drop untagged streams when a track is explicitly marked
+        // ORIGINAL: otherwise the untagged bucket may BE the original audio
+        // and dropping it would leave only dubs to choose from (#57).
+        val hasExplicitOriginal = usable.any { it.audioTrackType == AudioTrackType.ORIGINAL }
         usable.sortedByDescending { it.averageBitrate }.forEach { stream ->
             val key = audioTrackKey(stream)
-            if (named && key == "default") return@forEach
+            if (named && hasExplicitOriginal && key == "default") return@forEach
             byKey.putIfAbsent(key, stream)
         }
         return byKey.values
@@ -877,27 +882,13 @@ object StreamSelection {
      * viewer explicitly chooses another track; a stale preference falls back to Original rather
      * than leaving the video silent.
      */
-    fun selectAudio(info: StreamInfo): AudioStream? {
-        val tracks = audioTracks(info)
-        if (tracks.isEmpty()) return null
-        val wanted = AudioTrackPreference.key
-        if (wanted != null) {
-            tracks.firstOrNull { it.key == wanted }?.let { return it.stream }
-            // Preferences written by the old key format carried the itag as a suffix.
-            tracks.firstOrNull { wanted.startsWith(it.key) }?.let { return it.stream }
-        } else {
-            // No explicit pick (#39): if YouTube offers an auto-dub in the
-            // app's own language, prefer it over the original — that's what
-            // the reporter asked for (e.g. Vietnamese UI → Vietnamese dub).
-            val lang = LanguageSettings.effectiveLanguageCode()
-            tracks.firstOrNull {
-                !it.isOriginal &&
-                    it.stream.audioTrackType == AudioTrackType.DUBBED &&
-                    it.stream.audioLocale?.language?.substringBefore('-') == lang
-            }?.let { return it.stream }
-        }
-        return tracks.firstOrNull { it.isOriginal }?.stream ?: tracks.first().stream
-    }
+    fun selectAudio(info: StreamInfo): AudioStream? =
+        chooseAudioTrack(
+            tracks = audioTracks(info),
+            wanted = AudioTrackPreference.key,
+            keyOf = { it.key },
+            isOriginal = { it.isOriginal },
+        )?.stream
 
     /**
      * Shorts use the original audio and the best rendition the measured connection can
@@ -952,8 +943,8 @@ object StreamSelection {
                     ?: candidates.minWithOrNull(lowest())
             }
         }
-        // Shorts honour the same audio choice as long videos (#39): the
-        // user's picked track, or a dub in the app's language when offered.
+        // Shorts honour the same audio choice as long videos: the user's
+        // explicitly picked track, otherwise the original audio (#57).
         val audio = selectAudio(info)
             ?: info.audioStreams.filter { it.isUrl }
                 .maxByOrNull { kotlin.math.max(it.averageBitrate, it.bitrate) }

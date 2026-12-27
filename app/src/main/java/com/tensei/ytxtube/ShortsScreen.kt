@@ -332,8 +332,13 @@ fun ShortsScreen(
     // samples that are already buffered instead of rebuilding the source.
     val preload = remember { ShortsPreloader(context) }
     val exo = preload.player
+    // Shorts write to the account's online history too (#54), not only the
+    // local on-device list.
+    val watchTime = remember { WatchTimeReporter(exo).also(exo::addListener) }
     DisposableEffect(Unit) {
         onDispose {
+            watchTime.finish()
+            exo.removeListener(watchTime)
             exo.release()
             preload.release()
         }

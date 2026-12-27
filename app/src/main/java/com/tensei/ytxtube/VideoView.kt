@@ -50,6 +50,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -115,6 +116,8 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
@@ -739,26 +742,27 @@ fun VideoContent(
                             Spacer(Modifier.width(6.dp))
                         }
                         if (PlayerControlSettings.showQuickControls) {
-                            GlassButton(
-                                Icons.Rounded.Speed,
-                                "Playback speed",
-                                enabled,
-                                size = 34.dp,
-                                iconSize = 20.dp,
-                                tinted = false,
+                            // Dynamic pills, YouTube-style: the button itself
+                            // shows the current speed / quality instead of a
+                            // fixed generic icon.
+                            GlassPillButton(
+                                label = state.speedLabel,
+                                badge = null,
+                                description = "Playback speed, ${state.speedLabel}",
+                                enabled = enabled,
+                                active = !PlaybackSpeed.isNormal(state.speed),
                                 backdrop = videoBackdrop,
                             ) { touched(); state.sheet = PlayerSheet.Speed }
-                            Spacer(Modifier.width(4.dp))
-                            GlassButton(
-                                Icons.Rounded.HighQuality,
-                                "Quality",
-                                enabled,
-                                size = 34.dp,
-                                iconSize = 20.dp,
-                                tinted = false,
+                            Spacer(Modifier.width(6.dp))
+                            GlassPillButton(
+                                label = state.qualityLabel,
+                                badge = state.qualityBadge,
+                                description = "Quality, ${state.qualityLabel}",
+                                enabled = enabled,
+                                active = QualityPreference.height != null,
                                 backdrop = videoBackdrop,
                             ) { touched(); state.sheet = PlayerSheet.Quality }
-                            Spacer(Modifier.width(4.dp))
+                            Spacer(Modifier.width(6.dp))
                         }
                         // Clear air before the fullscreen toggle so it
                         // doesn't crowd the buttons beside it in landscape.
@@ -1190,9 +1194,9 @@ private fun QualityRow(title: String, subtitle: String?, selected: Boolean, onCl
             .fillMaxWidth()
             .pressable(pressedScale = 0.98f, onClick = onClick)
             .padding(vertical = 2.dp)
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(20.dp))
             .background(if (selected) c.primaryContainer else Color.Transparent)
-            .padding(horizontal = 12.dp, vertical = 7.dp),
+            .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
@@ -1426,13 +1430,18 @@ private fun PlayerSettingItem(
             .fillMaxWidth()
             .then(if (onClick != null) Modifier.pressable(pressedScale = 0.98f, onClick = onClick) else Modifier)
             .padding(vertical = 3.dp)
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(22.dp))
             .background(c.surfaceContainerHigh.copy(alpha = 0.5f))
-            .padding(horizontal = 14.dp, vertical = 11.dp),
+            .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Icon(icon, null, tint = c.primary, modifier = Modifier.size(20.dp))
-        Spacer(Modifier.width(14.dp))
+        Box(
+            Modifier.size(38.dp).clip(CircleShape).background(c.surfaceContainerHighest),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(icon, null, tint = c.onSurface, modifier = Modifier.size(20.dp))
+        }
+        Spacer(Modifier.width(12.dp))
         Text(title, fontWeight = FontWeight.SemiBold, fontSize = 14.5.sp, color = c.onSurface, modifier = Modifier.weight(1f))
         Text(value, fontWeight = FontWeight.Medium, fontSize = 13.sp, color = c.onSurfaceVariant)
     }
@@ -1490,6 +1499,75 @@ private fun GlassButton(
             ),
         contentAlignment = Alignment.Center,
     ) { Icon(icon, description, tint = Color.White, modifier = Modifier.size(iconSize)) }
+}
+
+/**
+ * Modern rounded pill button for the player: shows a live value (speed,
+ * quality) the way YouTube's player does, with an optional tiny HD/4K badge.
+ * Fully rounded (CircleShape), liquid glass like the round buttons.
+ */
+@Composable
+private fun GlassPillButton(
+    label: String,
+    badge: String?,
+    description: String,
+    enabled: Boolean,
+    active: Boolean,
+    backdrop: Backdrop?,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .height(34.dp)
+            .widthIn(min = 48.dp)
+            .semantics { contentDescription = description }
+            .pressable(enabled = enabled, onClick = onClick)
+            .clip(CircleShape)
+            .then(
+                if (backdrop != null) {
+                    Modifier.liquidGlass(
+                        backdrop,
+                        glassSpec(
+                            shape = CircleShape,
+                            tint = glassOverlayFill(if (active) 0.55f else 0.42f),
+                            blur = 16.dp,
+                            refractionHeight = 9.dp,
+                            refractionAmount = 15.dp,
+                        ),
+                    )
+                } else {
+                    Modifier.background(Color.Black.copy(alpha = if (active) 0.55f else 0.38f))
+                },
+            )
+            .padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
+    ) {
+        Text(
+            label,
+            color = Color.White,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.ExtraBold,
+            maxLines = 1,
+        )
+        if (badge != null) {
+            Spacer(Modifier.width(4.dp))
+            Box(
+                Modifier
+                    .clip(CircleShape)
+                    .background(Color.White)
+                    .padding(horizontal = 4.dp, vertical = 1.dp),
+            ) {
+                Text(
+                    badge,
+                    color = Color.Black,
+                    fontSize = 8.sp,
+                    fontWeight = FontWeight.Black,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
 }
 
 private const val SeekStepMs = 10_000L

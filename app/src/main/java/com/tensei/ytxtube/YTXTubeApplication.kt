@@ -39,6 +39,7 @@ class YTXTubeApplication : Application(), ImageLoaderFactory {
         HdrSupport.init(this)
         QualityPreference.init(this)
         PlaybackSpeed.init(this)
+        PlaybackPresets.init(this)
         AudioOnly.init(this)
         AudioTrackPreference.init(this)
         CaptionPreference.init(this)

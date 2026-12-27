@@ -1,6 +1,7 @@
 package com.tensei.ytxtube
 
 import android.content.Context
+import android.util.Log
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -2089,39 +2090,76 @@ object InnerTube {
 
     class WatchSession(val videoId: String, val watchtimeUrl: String, val cpn: String)
 
-    
-
-
-
-
-    fun startWatch(videoId: String): WatchSession? {
-        val tracking = post("player", JSONObject().put("videoId", videoId)).optJSONObject("playbackTracking") ?: return null
-        val cpn = (1..16).map { CPN_ALPHABET[Random.nextInt(CPN_ALPHABET.length)] }.joinToString("")
-        tracking.optJSONObject("videostatsPlaybackUrl")?.optString("baseUrl")?.ifBlank { null }?.let { base ->
-            ping(base, "ver=2&cpn=$cpn")
+    /**
+     * Open a server-side watch session (#54): fetch the playbackTracking
+     * URLs from an authenticated /player response and send the playback
+     * ping. The watchtime pings that follow are what write the video into
+     * the account's history, so it shows on other devices too.
+     *
+     * Failures used to be silent and final: a bot-checked /player response
+     * has no playbackTracking, and a failed playback ping threw away the
+     * whole session. Now the fetch retries once after refreshing the web
+     * config, the playback ping cannot kill the session, and every failure
+     * is logged with the playability status.
+     */
+    fun startWatch(videoId: String, startSec: Double = 0.0): WatchSession? {
+        if (Account.authorization() == null) {
+            Log.w("YTXTubeHistory", "no SAPISID auth; cannot write online history for $videoId")
+            return null
         }
-        val watchtime = tracking.optJSONObject("videostatsWatchtimeUrl")?.optString("baseUrl")?.ifBlank { null } ?: return null
-        return WatchSession(videoId, watchtime, cpn)
+        repeat(2) { attempt ->
+            val root = runCatching { playerResponse(videoId) }
+                .onFailure { Log.w("YTXTubeHistory", "player fetch failed for $videoId", it) }
+                .getOrNull()
+            val tracking = root?.optJSONObject("playbackTracking")
+            val watchtime = tracking?.optJSONObject("videostatsWatchtimeUrl")
+                ?.optString("baseUrl")?.ifBlank { null }
+            if (watchtime != null) {
+                val cpn = (1..16).map { CPN_ALPHABET[Random.nextInt(CPN_ALPHABET.length)] }.joinToString("")
+                tracking.optJSONObject("videostatsPlaybackUrl")?.optString("baseUrl")
+                    ?.ifBlank { null }?.let { base ->
+                        val cmt = String.format(java.util.Locale.US, "%.3f", startSec)
+                        runCatching {
+                            ping(base, "ver=2&cpn=$cpn&cmt=$cmt&rt=0.000&lact=1&final=0")
+                        }.onFailure {
+                            Log.w("YTXTubeHistory", "playback ping failed for $videoId", it)
+                        }
+                    }
+                return WatchSession(videoId, watchtime, cpn)
+            }
+            val status = root?.optJSONObject("playabilityStatus")?.optString("status")
+            Log.w(
+                "YTXTubeHistory",
+                "no playbackTracking for $videoId (attempt ${attempt + 1}, status=$status)",
+            )
+            if (attempt == 0) runCatching { Account.refreshConfigIfStale(force = true) }
+        }
+        return null
     }
 
-    
-
-
-
-
-
-    fun pingWatchtime(session: WatchSession, positionSec: Double, starts: List<Double>, ends: List<Double>, playing: Boolean, elapsedSec: Double, final: Boolean) {
+    fun pingWatchtime(
+        session: WatchSession,
+        positionSec: Double,
+        starts: List<Double>,
+        ends: List<Double>,
+        state: String,
+        elapsedSec: Double,
+        final: Boolean,
+    ) {
         fun f(x: Double) = String.format(java.util.Locale.US, "%.3f", x)
         val rt = f(elapsedSec)
+        val hl = LanguageSettings.effectiveLanguageCode()
+        val cr = LanguageSettings.effectiveCountryCode()
         val query = buildString {
             append("ver=2&cpn=").append(session.cpn)
             append("&cmt=").append(f(positionSec))
             append("&st=").append(starts.joinToString(",") { f(it) })
             append("&et=").append(ends.joinToString(",") { f(it) })
-            append("&state=").append(if (playing) "playing" else "paused")
+            append("&state=").append(state)
             append("&rt=").append(rt).append("&rtn=").append(rt).append("&rti=").append(elapsedSec.toInt())
             append("&lact=").append(Random.nextInt(800, 4000))
-            append("&volume=100&muted=0&fs=0&hl=en_US&cr=US&c=WEB&cver=").append(Account.clientVersion())
+            append("&volume=100&muted=0&fs=0&hl=").append(hl).append("_").append(cr)
+            append("&cr=").append(cr).append("&c=WEB&cver=").append(Account.clientVersion())
             if (final) append("&final=1")
         }
         ping(session.watchtimeUrl, query)
@@ -2129,15 +2167,19 @@ object InnerTube {
 
     private fun ping(base: String, query: String) {
         // The watchtime ping is what WRITES history server-side (#54). It
-        // used to go out with cookies only — no Authorization header — so
-        // YouTube could accept it (204) without attributing it to the
-        // account. Send the same auth headers as a normal InnerTube call.
+        // must carry the same auth headers as a normal InnerTube call;
+        // without Authorization YouTube can accept it (204) without
+        // attributing it to the account, so refuse to send it unauthenticated.
+        val auth = Account.authorization()
+            ?: throw IOException("no SAPISID auth for stats ping")
         val request = Request.Builder().url(base + (if ('?' in base) "&" else "?") + query)
             .header("User-Agent", Net.USER_AGENT)
             .header("Cookie", Account.cookieHeader())
+            .header("Authorization", auth)
+            .header("Origin", Account.ORIGIN)
+            .header("X-Origin", Account.ORIGIN)
             .header("Referer", Account.ORIGIN + "/")
             .apply {
-                Account.authorization()?.let { header("Authorization", it) }
                 header("X-Goog-AuthUser", "0")
                 Account.activePageId?.let { header("X-Goog-PageId", it) }
                 Account.visitorData()?.let { header("X-Goog-Visitor-Id", it) }

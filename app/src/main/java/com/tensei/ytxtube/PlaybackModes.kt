@@ -74,6 +74,51 @@ object PlaybackSpeed {
 
 
 
+/**
+ * Player presets the viewer sets once and expects every later video — and
+ * the next app launch — to honour: autoplay on/off (the autoplay "lock"),
+ * loop, and the video aspect mode. These used to live only in PlayerState,
+ * so turning autoplay off lasted until the app process died and the next
+ * launch silently turned it back on.
+ */
+object PlaybackPresets {
+    private const val KEY_AUTOPLAY = "preset_autoplay"
+    private const val KEY_LOOP = "preset_loop"
+    private const val KEY_ASPECT = "preset_aspect"
+    private var prefs: SharedPreferences? = null
+
+    var autoPlay by mutableStateOf(true)
+        private set
+    var loop by mutableStateOf(false)
+        private set
+    var aspectMode by mutableStateOf(VideoAspectMode.FIT)
+        private set
+
+    fun init(context: Context) {
+        prefs = context.getSharedPreferences("playback", Context.MODE_PRIVATE)
+        autoPlay = prefs?.getBoolean(KEY_AUTOPLAY, true) ?: true
+        loop = prefs?.getBoolean(KEY_LOOP, false) == true
+        aspectMode = runCatching {
+            VideoAspectMode.valueOf(prefs?.getString(KEY_ASPECT, null) ?: VideoAspectMode.FIT.name)
+        }.getOrDefault(VideoAspectMode.FIT)
+    }
+
+    fun setAutoPlay(on: Boolean) {
+        autoPlay = on
+        prefs?.edit()?.putBoolean(KEY_AUTOPLAY, on)?.apply()
+    }
+
+    fun setLoop(on: Boolean) {
+        loop = on
+        prefs?.edit()?.putBoolean(KEY_LOOP, on)?.apply()
+    }
+
+    fun setAspectMode(mode: VideoAspectMode) {
+        aspectMode = mode
+        prefs?.edit()?.putString(KEY_ASPECT, mode.name)?.apply()
+    }
+}
+
 object AudioOnly {
     private const val KEY = "audio_only"
     private var prefs: SharedPreferences? = null
