@@ -583,6 +583,7 @@ class PlayerState(private val scope: CoroutineScope) {
         val player = controller ?: return
         val from = player.currentMediaItemIndex + 1
         queue = (from until player.mediaItemCount).map { i -> itemFor(player.getMediaItemAt(i)) }
+        QueueStore.save(queue)
     }
 
     private fun itemFor(media: MediaItem): VideoItem = known[media.mediaId] ?: VideoItem(
@@ -1083,6 +1084,12 @@ class PlayerState(private val scope: CoroutineScope) {
         controller?.videoSize?.let(::takeVideoSize)
         pendingStart?.let { pendingStart = null; startPlayback(it); return }
         val player = controller ?: return
+        if (player.mediaItemCount <= 1) {
+            QueueStore.load().forEach { item ->
+                known[item.id] = item
+                player.addMediaItem(mediaItemFor(item))
+            }
+        }
         rebuildQueue()
         val playing = player.currentMediaItem ?: return
         if (current != null || playing.mediaId.isBlank()) return

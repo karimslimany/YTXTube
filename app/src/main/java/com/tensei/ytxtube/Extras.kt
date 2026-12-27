@@ -178,3 +178,44 @@ object SettingsBackup {
         true
     }.getOrDefault(false)
 }
+
+/** Persisted Play Next queue, restored after exit/restart. */
+object QueueStore {
+    private var prefs: android.content.SharedPreferences? = null
+
+    fun init(context: android.content.Context) {
+        prefs = context.getSharedPreferences("play_queue", android.content.Context.MODE_PRIVATE)
+    }
+
+    fun save(items: List<VideoItem>) {
+        val arr = org.json.JSONArray()
+        items.take(100).forEach { v ->
+            arr.put(
+                org.json.JSONObject()
+                    .put("id", v.id).put("title", v.title).put("channel", v.channel)
+                    .put("thumb", v.thumbnail ?: ""),
+            )
+        }
+        prefs?.edit()?.putString("queue", arr.toString())?.apply()
+    }
+
+    fun load(): List<VideoItem> {
+        val raw = prefs?.getString("queue", null) ?: return emptyList()
+        val arr = runCatching { org.json.JSONArray(raw) }.getOrNull() ?: return emptyList()
+        return (0 until arr.length()).mapNotNull { i ->
+            val o = arr.optJSONObject(i) ?: return@mapNotNull null
+            val id = o.optString("id").ifBlank { return@mapNotNull null }
+            VideoItem(
+                id = id,
+                title = o.optString("title"),
+                channel = o.optString("channel"),
+                channelUrl = null,
+                thumbnail = o.optString("thumb").ifBlank { null },
+                avatar = null,
+                durationSec = 0,
+                views = -1,
+                uploaded = null,
+            )
+        }
+    }
+}
