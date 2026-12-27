@@ -1,16 +1,14 @@
 name: Build & Release
-
 on:
+  on:
   push:
     tags:
       - 'v*'
-          branches:
+    branches:
       - 'fix/original-audio-online-history-modern-player'
   workflow_dispatch:
-
 permissions:
   contents: write
-
 jobs:
   build:
     runs-on: ubuntu-latest
