@@ -201,7 +201,7 @@ class UpdateState(private val scope: CoroutineScope) {
 
     private fun fetchLatest(): UpdateInfo? {
         val request = Request.Builder()
-            .url("https://api.github.com/repos/Koustubh12345/YTXTube/releases/latest")
+            .url("https://api.github.com/repos/karimslimany/YTXTube/releases/latest")
             .header("Accept", "application/vnd.github+json")
             .header("User-Agent", "YTXTube/${BuildConfig.VERSION_NAME}")
             .build()
@@ -220,7 +220,7 @@ class UpdateState(private val scope: CoroutineScope) {
                 if (!name.endsWith(".apk", ignoreCase = true)) continue
                 val candidate = asset.optString("browser_download_url")
                 // Only ever install APKs from the project's own GitHub releases.
-                if (!candidate.startsWith("https://github.com/Koustubh12345/YTXTube/releases/download/")) continue
+                if (!candidate.startsWith("https://github.com/karimslimany/YTXTube/releases/download/")) continue
                 if (apkUrl == null || name.equals("YTXTube.apk", ignoreCase = true)) {
                     apkUrl = candidate
                     size = asset.optLong("size")

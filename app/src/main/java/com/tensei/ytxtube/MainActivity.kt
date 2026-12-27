@@ -304,6 +304,17 @@ fun YtxTubeApp() {
     val c = MaterialTheme.colorScheme
     val player = rememberPlayerState()
     val scope = rememberCoroutineScope()
+    val updateState = remember { UpdateState(scope) }
+    LaunchedEffect(Unit) {
+        kotlinx.coroutines.delay(1400)
+        updateState.check()
+    }
+    LaunchedEffect(updateState.message) {
+        updateState.message?.let {
+            android.widget.Toast.makeText(this@MainActivity, it, android.widget.Toast.LENGTH_LONG).show()
+            updateState.message = null
+        }
+    }
     val search = remember { SearchState(scope) }
     val lib = remember { LibraryData(scope) }
     var signingIn by remember { mutableStateOf(false) }
@@ -846,11 +857,13 @@ fun YtxTubeApp() {
                     }
                 },
                 contentPadding = PaddingValues(bottom = navBottom),
+                onCheckUpdate = { updateState.check(manual = true) },
             )
         }
 
 
         BottomGestureGuard(Modifier.align(Alignment.BottomCenter))
+        if (updateState.visible) UpdateOverlay(updateState, pageBackdrop)
 
         }
 

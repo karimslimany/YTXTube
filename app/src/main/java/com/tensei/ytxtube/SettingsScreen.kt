@@ -257,7 +257,7 @@ fun SettingsScreen(
                         subtitle = I18n.t("general_modification_sub", "Font, gestures, quality & downloads"),
                         onDismiss = { activeFloatingSection = null },
                     ) {
-                        GeneralModificationContent(context = context)
+                        GeneralModificationContent(context = context, onCheckUpdate = onCheckUpdate)
                     }
                 }
                 SettingsFloatingSection.STORAGE_USAGE -> {
@@ -1187,7 +1187,7 @@ private fun DownloadFolderSelectionDialog(
 }
 
 @Composable
-private fun GeneralModificationContent(context: Context) {
+private fun GeneralModificationContent(context: Context, onCheckUpdate: () -> Unit = {}) {
     val c = MaterialTheme.colorScheme
     var showVideoQualityDialog by remember { mutableStateOf(false) }
     var showShortsQualityDialog by remember { mutableStateOf(false) }
@@ -1284,6 +1284,15 @@ private fun GeneralModificationContent(context: Context) {
             subtitle = "Check subscribed channels every 6 hours",
             checked = NewVideoAlerts.enabled,
             onCheckedChange = { NewVideoAlerts.setEnabled(context, it) },
+        )
+
+        HorizontalDivider(color = c.onSurface.copy(alpha = 0.08f))
+
+        SettingsRow(
+            icon = Icons.Rounded.Download,
+            title = "Check for updates",
+            subtitle = "Update inside the app",
+            onClick = onCheckUpdate,
         )
 
         HorizontalDivider(color = c.onSurface.copy(alpha = 0.08f))
