@@ -920,9 +920,6 @@ fun YtxTubeApp() {
                 val cardWidthPx = with(density) { 200.dp.toPx() }
                 val screenW = constraints.maxWidth.toFloat()
                 val screenH = constraints.maxHeight.toFloat()
-                val floatX = remember { androidx.compose.animation.core.Animatable(0f) }
-                val floatY = remember { androidx.compose.animation.core.Animatable(0f) }
-                var floatDragging by remember { mutableStateOf(false) }
                 MiniPlayer(
                     state = player,
                     onExpand = { player.expanded = true },
@@ -932,40 +929,8 @@ fun YtxTubeApp() {
                         
                         .padding(start = 16.dp, end = 16.dp, bottom = navTop + MiniGap)
                         .widthIn(max = 200.dp)
-                        .pointerInput(screenW, screenH) {
-                            val tracker = androidx.compose.ui.input.pointer.util.VelocityTracker()
-                            detectDragGestures(
-                                onDragStart = { floatDragging = true; tracker.resetTracking() },
-                                onDragEnd = {
-                                    floatDragging = false
-                                    val velocity = tracker.calculateVelocity()
-                                    val minX = -(screenW - cardWidthPx - 32.dp.toPx())
-                                    val minY = -(screenH - 260.dp.toPx())
-                                    val targetX = if (floatX.value + velocity.x * 0.12f < minX / 2f) minX else 0f
-                                    val targetY = if (floatY.value + velocity.y * 0.12f < minY / 2f) minY else 0f
-                                    scope.launch {
-                                        launch { floatX.animateTo(targetX, androidx.compose.animation.core.spring(dampingRatio = 0.85f, stiffness = 260f), velocity.x) }
-                                        launch { floatY.animateTo(targetY, androidx.compose.animation.core.spring(dampingRatio = 0.85f, stiffness = 260f), velocity.y) }
-                                    }
-                                },
-                                onDragCancel = { floatDragging = false },
-                            ) { change, dragAmount ->
-                                change.consume()
-                                tracker.addPosition(change.uptimeMillis, change.position)
-                                val minX = -(screenW - cardWidthPx - 32.dp.toPx())
-                                val minY = -(screenH - 260.dp.toPx())
-                                scope.launch {
-                                    floatX.snapTo((floatX.value + dragAmount.x).coerceIn(minX, 0f))
-                                    floatY.snapTo((floatY.value + dragAmount.y).coerceIn(minY, 0f))
-                                }
-                            }
-                        }
                         .graphicsLayer {
-                            translationX = floatX.value
-                            translationY = floatY.value + dismiss.value
-                            scaleX = if (floatDragging) 0.96f else 1f
-                            scaleY = if (floatDragging) 0.96f else 1f
-                            shadowElevation = if (floatDragging) 24f else 8f
+                            translationY = dismiss.value
                             alpha = (if (showPlayer) 0f else 1f) * (1f - (dismiss.value / (dismissDistance * 1.6f)).coerceIn(0f, 1f))
                         },
                 )
