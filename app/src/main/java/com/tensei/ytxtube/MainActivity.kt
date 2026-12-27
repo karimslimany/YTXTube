@@ -101,6 +101,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
@@ -664,9 +665,23 @@ fun YtxTubeApp() {
                 openChannel = url
             },
         ) {
+        var navHiddenByScroll by remember { mutableStateOf(false) }
+        val navScrollConnection = remember {
+            object : androidx.compose.ui.input.nestedscroll.NestedScrollConnection {
+                override fun onPreScroll(
+                    available: androidx.compose.ui.geometry.Offset,
+                    source: androidx.compose.ui.input.nestedscroll.NestedScrollSource,
+                ): androidx.compose.ui.geometry.Offset {
+                    if (available.y < -12f) navHiddenByScroll = true
+                    else if (available.y > 12f) navHiddenByScroll = false
+                    return androidx.compose.ui.geometry.Offset.Zero
+                }
+            }
+        }
         Box(
             Modifier
                 .fillMaxSize()
+                .nestedScroll(navScrollConnection)
                 .layerBackdrop(pageBackdrop)
                 .background(c.surface)
                 .graphicsLayer {
@@ -933,7 +948,7 @@ fun YtxTubeApp() {
         }
 
 
-        val showBottomBar = !openSettings && shortsEntry == null && !pip.active && (tab != Tab.Shorts || !isShortsCommentsOpen)
+        val showBottomBar = !openSettings && shortsEntry == null && !pip.active && !navHiddenByScroll && (tab != Tab.Shorts || !isShortsCommentsOpen)
         // TV gets a YouTube-TV-style side rail (right edge) instead of the
         // bottom bar; phones/tablets keep the liquid bottom bar as-is.
         if (TvMode.isTv && showBottomBar) {
