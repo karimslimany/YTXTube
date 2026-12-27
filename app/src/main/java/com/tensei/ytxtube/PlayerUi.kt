@@ -414,9 +414,17 @@ fun PlayerScreen(
                 contentPadding = PaddingValues(bottom = bottom + 32.dp),
             ) {
                 item(key = "info") { VideoDetailsBlock(state, item, details, c, descriptionOpen, { descriptionOpen = !descriptionOpen }, isLiveStream) }
-                val related = details?.related.orEmpty()
-                if (related.isNotEmpty()) {
-                    item(key = "moreTitle") { SectionTitle("More videos") }
+                val allRelated = details?.related.orEmpty()
+                var relatedChip by remember(item.id) { mutableStateOf("All") }
+                val related = when {
+                    relatedChip.startsWith("From ") -> allRelated.filter { it.channel.equals(item.channel, ignoreCase = true) }
+                    relatedChip == "Related" -> allRelated.filter { !it.channel.equals(item.channel, ignoreCase = true) }
+                    else -> allRelated
+                }
+                if (allRelated.isNotEmpty()) {
+                    item(key = "relatedChips") {
+                        RelatedChips(item.channel, relatedChip) { relatedChip = it }
+                    }
                     items(related, key = { "rel-" + it.id }) { video ->
                         Box(Modifier.padding(horizontal = 20.dp)) { VideoRow(video, onClick = { onOpen(video) }) }
                     }
@@ -2100,5 +2108,30 @@ private fun VideoDetailsBlock(
             onOpen = { state.sheet = PlayerSheet.Comments },
             live = isLiveStream,
         )
+    }
+}
+
+@Composable
+fun RelatedChips(channel: String, selected: String, onSelect: (String) -> Unit) {
+    val c = MaterialTheme.colorScheme
+    androidx.compose.foundation.lazy.LazyRow(
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        items(listOf("All", "From $channel", "Related", "For you")) { label ->
+            val isSelected = selected == label
+            Text(
+                label,
+                fontWeight = FontWeight.Bold,
+                fontSize = 14.sp,
+                maxLines = 1,
+                color = if (isSelected) c.surface else c.onSurface,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(if (isSelected) c.onSurface else c.surfaceVariant.copy(alpha = 0.55f))
+                    .pressable { onSelect(label) }
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+            )
+        }
     }
 }
