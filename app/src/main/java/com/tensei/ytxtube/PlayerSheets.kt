@@ -56,16 +56,16 @@ import com.kyant.backdrop.Backdrop
 import kotlin.math.abs
 
 /** YouTube's exact speed ladder, now including the 2.25x and 2.5x presets. */
-private val YouTubeSpeeds = listOf(0.25f, 0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f, 2.25f, 2.5f)
+private val YouTubeSpeeds = listOf(1f, 1.5f, 2f, 2.5f, 2.7f, 3f)
 
 @Composable
 fun SpeedSheet(state: PlayerState, backdrop: Backdrop, onDismiss: () -> Unit) {
     val c = MaterialTheme.colorScheme
-    var value by remember { mutableFloatStateOf(PlaybackSpeed.snap(state.speed).coerceIn(0.25f, 2.5f)) }
-    LaunchedEffect(state.speed) { value = PlaybackSpeed.snap(state.speed).coerceIn(0.25f, 2.5f) }
+    var value by remember { mutableFloatStateOf(PlaybackSpeed.snap(state.speed).coerceIn(1f, 3f)) }
+    LaunchedEffect(state.speed) { value = PlaybackSpeed.snap(state.speed).coerceIn(1f, 3f) }
 
     fun apply(next: Float) {
-        value = PlaybackSpeed.snap(next.coerceIn(0.25f, 2.5f))
+        value = PlaybackSpeed.snap(next.coerceIn(1f, 3f))
         state.commitSpeed(value)
     }
 
@@ -89,7 +89,7 @@ fun SpeedSheet(state: PlayerState, backdrop: Backdrop, onDismiss: () -> Unit) {
             SpeedStepButton(Icons.Rounded.Remove, "Slower") { apply(value - 0.25f) }
             Slider(
                 value = value,
-                onValueChange = { value = PlaybackSpeed.snap(it.coerceIn(0.25f, 2.5f)) },
+                onValueChange = { value = PlaybackSpeed.snap(it.coerceIn(1f, 3f)) },
                 onValueChangeFinished = { state.commitSpeed(value) },
                 valueRange = 0.25f..2.5f,
                 colors = SliderDefaults.colors(
