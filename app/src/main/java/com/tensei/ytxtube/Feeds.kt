@@ -275,26 +275,19 @@ fun FeedList(
     PullToRefresh(enabled = pullToRefresh, refreshing = feed.refreshing, onRefresh = feed::refresh, topPadding = indicatorTop) {
     LazyColumn(state = list, contentPadding = contentPadding) {
         header()
-        // Shorts shelf after the first videos; channel posts stay in their
-        // own separate shelf, not mixed between videos.
+        // Channel posts appear between videos, like the regular YouTube app.
         val shelfAt = if (shortsShelf.isNotEmpty()) minOf(4, listVideos.size) else -1
-        if (shelfAt >= 0) {
-            items(listVideos.take(shelfAt), key = { it.id }) { video ->
+        var postIndex = 0
+        listVideos.chunked(6).forEachIndexed { chunkIndex, chunk ->
+            items(chunk, key = { it.id }) { video ->
                 VideoCard(video, onClick = { onOpen(video) }, modifier = Modifier.animateItem())
             }
-            item(key = "shorts_shelf") { ShortsShelf(shortsShelf, onOpenShort) }
-            if (feed.posts.isNotEmpty()) {
-                item(key = "posts_shelf") { PostsShelf(feed.posts) }
+            if (chunkIndex == 0 && shelfAt >= 0) {
+                item(key = "shorts_shelf") { ShortsShelf(shortsShelf, onOpenShort) }
             }
-            items(listVideos.drop(shelfAt), key = { it.id }) { video ->
-                VideoCard(video, onClick = { onOpen(video) }, modifier = Modifier.animateItem())
-            }
-        } else {
-            items(listVideos, key = { it.id }) { video ->
-                VideoCard(video, onClick = { onOpen(video) }, modifier = Modifier.animateItem())
-            }
-            if (feed.posts.isNotEmpty()) {
-                item(key = "posts_shelf") { PostsShelf(feed.posts) }
+            feed.posts.getOrNull(postIndex)?.let { post ->
+                postIndex++
+                item(key = "post-" + post.id) { CommunityCard(post) }
             }
         }
         when {
@@ -401,54 +394,3 @@ fun ShortsShelf(shorts: List<VideoItem>, onOpenShort: (VideoItem) -> Unit) {
     }
 }
 
-/** Channel community posts in their own shelf, separate from videos. */
-@Composable
-fun PostsShelf(posts: List<CommunityPost>) {
-    val c = MaterialTheme.colorScheme
-    Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
-        Text(
-            I18n.t("posts", "Posts"),
-            fontWeight = FontWeight.ExtraBold,
-            fontSize = 17.sp,
-            color = c.onSurface,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
-        )
-        LazyRow(
-            contentPadding = PaddingValues(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            items(posts.take(10), key = { "shelf-post-" + it.id }) { post ->
-                Column(
-                    Modifier
-                        .width(260.dp)
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(c.surfaceVariant.copy(alpha = 0.45f))
-                        .padding(12.dp),
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        ChannelAvatar(post.avatar, post.author, size = 32)
-                        Spacer(Modifier.width(8.dp))
-                        Column {
-                            Text(post.author, fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            post.published?.let {
-                                Text(it, color = c.onSurfaceVariant, fontSize = 11.5.sp, maxLines = 1)
-                            }
-                        }
-                    }
-                    if (post.text.isNotBlank()) {
-                        Spacer(Modifier.height(8.dp))
-                        Text(post.text, fontSize = 13.5.sp, lineHeight = 18.sp, maxLines = 4, overflow = TextOverflow.Ellipsis)
-                    }
-                    if (!post.image.isNullOrBlank()) {
-                        Spacer(Modifier.height(8.dp))
-                        Thumbnail(post.image, Modifier.fillMaxWidth().aspectRatio(16f / 9f), radius = 12)
-                    }
-                    if (post.likes != null) {
-                        Spacer(Modifier.height(8.dp))
-                        Text(post.likes, color = c.onSurfaceVariant, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                    }
-                }
-            }
-        }
-    }
-}
