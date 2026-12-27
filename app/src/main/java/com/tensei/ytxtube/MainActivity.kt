@@ -929,7 +929,14 @@ fun YtxTubeApp() {
                         .padding(start = 16.dp, end = 16.dp, bottom = navTop + MiniGap)
                         .widthIn(max = 200.dp)
                         .pointerInput(Unit) {
-                            detectDragGestures { change, dragAmount ->
+                            detectDragGestures(
+                                onDragEnd = {
+                                    val minX = -(screenW - cardWidthPx - 32.dp.toPx())
+                                    miniOffsetX = if (miniOffsetX < minX / 2f) minX else 0f
+                                    val minY = -(screenH - 240.dp.toPx())
+                                    miniOffsetY = if (miniOffsetY < minY / 2f) minY else 0f
+                                },
+                            ) { change, dragAmount ->
                                 change.consume()
                                 val minX = -(screenW - cardWidthPx - 32.dp.toPx())
                                 val maxX = 0f
@@ -1270,7 +1277,9 @@ private fun NavPill(selected: Tab, onSelect: (Tab) -> Unit, modifier: Modifier =
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.Center,
                         ) {
-                            Icon(
+                            if (t == Tab.Downloads && Account.profile != null) {
+                                ChannelAvatar(Account.profile!!.avatar, Account.profile!!.name, size = 28)
+                            } else Icon(
                                 if (active) t.selectedIcon else t.icon,
                                 contentDescription = t.label,
                                 tint = contentColor,
