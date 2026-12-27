@@ -121,6 +121,16 @@ fun VideoOptionsSheet(video: VideoItem, player: PlayerState, onDismiss: () -> Un
                 })
             }
         }
+        OptionRow(Icons.Rounded.Close, "Not interested") {
+            HiddenStore.hideVideo(video.id)
+            player.actionMessage = "Video hidden"
+            onDismiss()
+        }
+        OptionRow(Icons.Rounded.Close, "Hide channel") {
+            HiddenStore.hideChannel(video.channel)
+            player.actionMessage = "Channel hidden"
+            onDismiss()
+        }
         OptionRow(Icons.Rounded.Share, "Share") {
             val send = Intent(Intent.ACTION_SEND).setType("text/plain")
                 .putExtra(Intent.EXTRA_TEXT, "https://youtu.be/${video.id}")

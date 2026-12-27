@@ -178,12 +178,24 @@ class PipController(private val activity: ComponentActivity) {
         )
     }
 
+    fun previousAction(): android.app.RemoteAction {
+        val intent = android.content.Intent(MainActivity.ACTION_PIP_PREVIOUS).setPackage(activity.packageName)
+        val pending = android.app.PendingIntent.getBroadcast(
+            activity, 9, intent,
+            android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE,
+        )
+        return android.app.RemoteAction(
+            android.graphics.drawable.Icon.createWithResource(activity, R.drawable.ic_skip_previous),
+            "Previous", "Previous video", pending,
+        )
+    }
+
     fun enter(videoAspect: Float): Boolean {
         if (!supported) return false
 
         val ratio = videoAspect.coerceIn(0.42f, 2.38f)
         val params = PictureInPictureParams.Builder()
-            .setActions(listOf(audioOnlyAction(), nextAction()))
+            .setActions(listOf(previousAction(), audioOnlyAction(), nextAction()))
             .setAspectRatio(Rational((ratio * 1000).toInt(), 1000))
             .apply {
                 videoBounds?.let { b -> setSourceRectHint(android.graphics.Rect(b.left.toInt(), b.top.toInt(), b.right.toInt(), b.bottom.toInt())) }
@@ -196,7 +208,7 @@ class PipController(private val activity: ComponentActivity) {
         if (!supported) return
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
             val builder = PictureInPictureParams.Builder()
-                .setActions(listOf(audioOnlyAction(), nextAction()))
+                .setActions(listOf(previousAction(), audioOnlyAction(), nextAction()))
                 .setAutoEnterEnabled(enabled)
             if (enabled) {
                 val ratio = videoAspect.coerceIn(0.42f, 2.38f)

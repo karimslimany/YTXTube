@@ -128,12 +128,14 @@ class MainActivity : ComponentActivity() {
     companion object {
         const val ACTION_PIP_AUDIO_ONLY = "com.tensei.ytxtube.PIP_AUDIO_ONLY"
         const val ACTION_PIP_NEXT = "com.tensei.ytxtube.PIP_NEXT"
+        const val ACTION_PIP_PREVIOUS = "com.tensei.ytxtube.PIP_PREVIOUS"
     }
     internal var audioOnlyFromPip = false
     private val pipAudioReceiver = object : android.content.BroadcastReceiver() {
         override fun onReceive(context: android.content.Context?, intent: android.content.Intent?) {
             when (intent?.action) {
                 ACTION_PIP_NEXT -> playerHolder?.skipNext()
+                ACTION_PIP_PREVIOUS -> playerHolder?.skipPrevious()
                 else -> {
                     // ReVanced-style: headphone under PiP -> close PiP, keep audio only.
                     audioOnlyFromPip = true
@@ -185,6 +187,7 @@ class MainActivity : ComponentActivity() {
             android.content.IntentFilter().apply {
                 addAction(ACTION_PIP_AUDIO_ONLY)
                 addAction(ACTION_PIP_NEXT)
+                addAction(ACTION_PIP_PREVIOUS)
             },
             RECEIVER_NOT_EXPORTED,
         )

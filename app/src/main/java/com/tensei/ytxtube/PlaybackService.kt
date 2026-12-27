@@ -408,7 +408,7 @@ private class SpeedKeeper(private val player: ExoPlayer) : Player.Listener {
         val id = mediaItem?.mediaId?.ifBlank { null } ?: return
         if (id == videoId) return
         videoId = id
-        player.setPlaybackSpeed(PlaybackSpeed.forNewVideo)
+        player.setPlaybackSpeed(PlaybackSpeed.forChannel(mediaItem.mediaMetadata.artist?.toString()) ?: PlaybackSpeed.forNewVideo)
     }
 }
 

@@ -43,6 +43,15 @@ object PlaybackSpeed {
 
     val forNewVideo: Float get() = if (remember) saved else 1f
 
+    fun forChannel(channel: String?): Float? =
+        channel?.takeIf { it.isNotBlank() }?.let { prefs?.getFloat("channel_speed_" + it.lowercase(), 0f) }
+            ?.takeIf { it > 0f }?.let { snap(it) }
+
+    fun saveForChannel(channel: String?, speed: Float) {
+        val key = channel?.takeIf { it.isNotBlank() }?.lowercase() ?: return
+        prefs?.edit()?.putFloat("channel_speed_$key", snap(speed))?.apply()
+    }
+
     fun setRemember(on: Boolean, current: Float) {
         remember = on
         saved = snap(current)

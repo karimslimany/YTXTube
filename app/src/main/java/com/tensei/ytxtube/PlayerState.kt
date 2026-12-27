@@ -1004,6 +1004,7 @@ class PlayerState(private val scope: CoroutineScope) {
     fun commitSpeed(value: Float) {
         previewSpeed(value)
         val s = PlaybackSpeed.snap(value)
+        PlaybackSpeed.saveForChannel(current?.channel, s)
         if (!PlaybackSpeed.remember) return
         if (PlaybackSpeed.isNormal(s) && !PlaybackSpeed.isNormal(PlaybackSpeed.saved)) PlaybackSpeed.setRemember(false, 1f)
         else PlaybackSpeed.save(s)
