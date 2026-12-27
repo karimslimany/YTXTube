@@ -1349,7 +1349,7 @@ private fun ShortsAction(
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Box(
             Modifier
-                .size(48.dp)
+                .size(40.dp)
                 .graphicsLayer {
                     scaleX = scale
                     scaleY = scale
@@ -1359,13 +1359,13 @@ private fun ShortsAction(
                 .background(Color.Black.copy(alpha = 0.35f)),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(26.dp))
+            Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(21.dp))
         }
         Spacer(Modifier.height(4.dp))
         Text(
             label,
             color = Color.White,
-            fontSize = 12.sp,
+            fontSize = 11.sp,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
         )
@@ -1486,6 +1486,7 @@ private fun ShortsVideo(player: ExoPlayer, modifier: Modifier = Modifier) {
             9f / 16f
         }
         val containerRatio = if (maxHeight.value > 0f) maxWidth / maxHeight else ratio
+        // Fit the whole Short centered on screen (no crop pushing it high).
         val videoWidth = if (ratio >= containerRatio) maxWidth else maxHeight * ratio
         val videoHeight = if (ratio >= containerRatio) maxWidth / ratio else maxHeight
         AndroidView(
