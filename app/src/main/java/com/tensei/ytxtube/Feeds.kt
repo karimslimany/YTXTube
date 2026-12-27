@@ -257,19 +257,8 @@ fun FeedList(
     onOpenShort: (VideoItem) -> Unit = {},
 ) {
     val c = MaterialTheme.colorScheme
-    var chip by remember { mutableStateOf("All") }
     val hiddenVersion = HiddenStore.version
-    val allVideos = (videos ?: feed.videos).filter { !HiddenStore.isHidden(it) }
-    val listVideos = when (chip) {
-        "Live" -> allVideos.filter { it.isLive }
-        "New" -> allVideos.filter {
-            val u = it.uploaded?.lowercase().orEmpty()
-            "hour" in u || "minute" in u || "1 day" in u || "today" in u
-        }
-        "Unwatched" -> allVideos.filter { ResumeStore.progress(it.id) == null }
-        "Posts" -> emptyList()
-        else -> allVideos
-    }
+    val listVideos = (videos ?: feed.videos).filter { !HiddenStore.isHidden(it) }
     val scope = rememberCoroutineScope()
     LaunchedEffect(listVideos, channelAvatarSeed) {
         ChannelAvatars.resolve(scope, listVideos, channelAvatarSeed)
@@ -287,30 +276,6 @@ fun FeedList(
     PullToRefresh(enabled = pullToRefresh, refreshing = feed.refreshing, onRefresh = feed::refresh, topPadding = indicatorTop) {
     LazyColumn(state = list, contentPadding = contentPadding) {
         header()
-        item(key = "filter_chips") {
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                items(listOf("All", "Live", "New", "Unwatched", "Posts")) { label ->
-                    val selected = chip == label
-                    Text(
-                        label,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 13.sp,
-                        color = if (selected) c.surface else c.onSurface,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(if (selected) c.onSurface.copy(alpha = 0.92f) else c.surfaceVariant.copy(alpha = 0.6f))
-                            .clickable { chip = label }
-                            .padding(horizontal = 14.dp, vertical = 8.dp),
-                    )
-                }
-            }
-        }
-        if (chip == "Posts") {
-            items(feed.posts, key = { "only-post-" + it.id }) { post -> CommunityCard(post) }
-        }
         // Channel posts appear between videos, like the regular YouTube app.
         val shelfAt = if (shortsShelf.isNotEmpty()) minOf(4, listVideos.size) else -1
         var postIndex = 0
@@ -321,7 +286,7 @@ fun FeedList(
             if (chunkIndex == 0 && shelfAt >= 0) {
                 item(key = "shorts_shelf") { ShortsShelf(shortsShelf, onOpenShort) }
             }
-            (if (chip == "All") feed.posts.getOrNull(postIndex) else null)?.let { post ->
+            feed.posts.getOrNull(postIndex)?.let { post ->
                 postIndex++
                 item(key = "post-" + post.id) { CommunityCard(post) }
             }

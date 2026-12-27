@@ -195,7 +195,7 @@ class PipController(private val activity: ComponentActivity) {
 
         val ratio = videoAspect.coerceIn(0.42f, 2.38f)
         val params = PictureInPictureParams.Builder()
-            .setActions(listOf(previousAction(), audioOnlyAction(), nextAction()))
+            .setActions(listOf(audioOnlyAction(), previousAction(), nextAction()))
             .setAspectRatio(Rational((ratio * 1000).toInt(), 1000))
             .apply {
                 videoBounds?.let { b -> setSourceRectHint(android.graphics.Rect(b.left.toInt(), b.top.toInt(), b.right.toInt(), b.bottom.toInt())) }
@@ -208,7 +208,7 @@ class PipController(private val activity: ComponentActivity) {
         if (!supported) return
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
             val builder = PictureInPictureParams.Builder()
-                .setActions(listOf(previousAction(), audioOnlyAction(), nextAction()))
+                .setActions(listOf(audioOnlyAction(), previousAction(), nextAction()))
                 .setAutoEnterEnabled(enabled)
             if (enabled) {
                 val ratio = videoAspect.coerceIn(0.42f, 2.38f)

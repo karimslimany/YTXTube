@@ -2040,14 +2040,13 @@ private fun VideoDetailsBlock(
             ) {
                 items(chapters.size) { i ->
                     val (stamp, title, ms) = chapters[i]
-                    Column(
+                    Box(
                         Modifier
-                            .clip(RoundedCornerShape(12.dp))
+                            .clip(RoundedCornerShape(50))
                             .background(c.surfaceVariant.copy(alpha = 0.55f))
                             .pressable { state.seekTo(ms) }
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
                     ) {
-                        Text(stamp, color = c.primary, fontWeight = FontWeight.ExtraBold, fontSize = 12.sp)
                         Text(title, fontWeight = FontWeight.SemiBold, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
