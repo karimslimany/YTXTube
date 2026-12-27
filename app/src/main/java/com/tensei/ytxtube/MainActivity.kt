@@ -1212,8 +1212,7 @@ private fun NavPill(selected: Tab, onSelect: (Tab) -> Unit, modifier: Modifier =
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .navigationBarsPadding()
-            .height(NavHeight),
+            .height(NavHeight + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()),
         shape = shape,
         color = c.surface,
         tonalElevation = 0.dp,
@@ -1221,7 +1220,10 @@ private fun NavPill(selected: Tab, onSelect: (Tab) -> Unit, modifier: Modifier =
         Row(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 6.dp, vertical = 4.dp),
+                .padding(
+                    start = 6.dp, end = 6.dp, top = 4.dp,
+                    bottom = 4.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding(),
+                ),
             horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
