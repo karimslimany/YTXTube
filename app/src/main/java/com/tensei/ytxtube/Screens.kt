@@ -224,7 +224,6 @@ fun HomeScreen(
         header = {
             Column(Modifier.fillMaxWidth()) {
                 ScreenHeader(title = "YTXTube", brandMark = true) { HeaderActions(onSearch, onAccount) }
-                HomeFilterChips(selected = activeFilter, onSelect = { activeFilter = it })
             }
         },
     ) { top ->

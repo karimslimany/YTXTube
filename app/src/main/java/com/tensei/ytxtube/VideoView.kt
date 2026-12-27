@@ -690,7 +690,7 @@ fun VideoContent(
                             Spacer(Modifier.width(6.dp))
                             GlassPillButton(
                                 label = state.qualityLabel,
-                                badge = state.qualityBadge,
+                                badge = null,
                                 description = "Quality, ${state.qualityLabel}",
                                 enabled = enabled,
                                 active = QualityPreference.height != null,

@@ -137,6 +137,11 @@ fun ScreenHeader(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surface)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+            ) { }
             .statusBarsPadding()
             .padding(horizontal = ScreenHeaderHorizontal, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,

@@ -640,7 +640,7 @@ private fun PlayerActions(state: PlayerState) {
             ) { state.sheet = PlayerSheet.Speed }
             ValuePill(
                 label = state.qualityLabel,
-                badge = state.qualityBadge,
+                badge = null,
                 active = QualityPreference.height != null,
                 description = "Quality, ${state.qualityLabel}",
             ) { state.sheet = PlayerSheet.Quality }
