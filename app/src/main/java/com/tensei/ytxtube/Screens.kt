@@ -188,7 +188,7 @@ fun HomeScreen(
 ) {
     val signedIn = Account.signedIn
     var activeFilter by remember { mutableStateOf(HomeFilter.All) }
-    var logoScroll by remember { mutableIntStateOf(0) }
+    var logoScroll by remember { mutableStateOf(0) }
     LaunchedEffect(signedIn) {
         if (lib.home.videos.isEmpty()) lib.home.ensureLoaded()
         if (signedIn && lib.channels.isEmpty()) lib.loadChannels()
