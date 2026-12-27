@@ -658,6 +658,7 @@ fun YtxTubeApp() {
             LocalVideoSurface provides if (pip.active) NoVideoSurface else sharedSurface,
             LocalPictureInPicture provides pip,
             LocalVideoMenu provides { optionsFor = it },
+            LocalPlayerOpen provides (player.current != null),
             LocalChannelOpener provides { url ->
 
                 player.expanded = false

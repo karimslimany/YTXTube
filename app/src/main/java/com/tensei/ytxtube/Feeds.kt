@@ -276,9 +276,10 @@ fun FeedList(
     val list = rememberScrollToTop(scrollToTop)
 
     LaunchedEffect(feed.generation, filterScrollKey) { list.scrollToItem(0) }
-    val previewId by remember {
+    val playerOpen = LocalPlayerOpen.current
+    val previewId by remember(playerOpen) {
         derivedStateOf {
-            if (NetworkSpeed.isMetered()) null
+            if (playerOpen || NetworkSpeed.isMetered()) null
             else list.layoutInfo.visibleItemsInfo
                 .firstOrNull { it.offset >= -50 && it.key is String && listVideos.any { v -> v.id == it.key } }
                 ?.key as? String
