@@ -596,93 +596,6 @@ fun VideoContent(
             Box(Modifier.fillMaxSize().then(edge)) {
 
                 Row(
-                    Modifier
-                        .align(Alignment.TopStart)
-                        .fillMaxWidth()
-                        .then(if (fullscreen) Modifier.statusBarsPadding() else Modifier)
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    if (fullscreen) {
-                        GlassButton(Icons.AutoMirrored.Rounded.ArrowBack, "Exit fullscreen", enabled, size = 32.dp, iconSize = 20.dp, backdrop = videoBackdrop) {
-                            touched()
-                            onToggleFullscreen()
-                        }
-                        Spacer(Modifier.width(14.dp))
-                        Text(
-                            state.current?.title.orEmpty(),
-                            color = Color.White,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 15.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        // A real Minimize in fullscreen (#50): collapses to
-                        // the mini player instead of just exiting fullscreen
-                        // (which, on fixed-landscape devices, instantly
-                        // re-engaged and looked like a dead button).
-                        GlassButton(Icons.Rounded.KeyboardArrowDown, "Minimize", enabled, size = 32.dp, iconSize = 22.dp, backdrop = videoBackdrop) {
-                            touched()
-                            onCollapse()
-                        }
-                    } else {
-                        GlassButton(Icons.Rounded.KeyboardArrowDown, "Minimize", enabled, size = 32.dp, iconSize = 22.dp, backdrop = videoBackdrop) {
-                            touched()
-                            onCollapse()
-                        }
-                        Spacer(Modifier.weight(1f))
-                    }
-
-
-                    GlassButton(
-                        if (state.aspectMode == VideoAspectMode.FIT) Icons.Rounded.CropFree else Icons.Rounded.AspectRatio,
-                        when (state.aspectMode) {
-                            VideoAspectMode.FIT -> "Fill screen"
-                            VideoAspectMode.FILL -> "Stretch to fill"
-                            VideoAspectMode.STRETCH -> "Fit to screen"
-                        },
-                        enabled,
-                        size = 32.dp,
-                        iconSize = 18.dp,
-                        tinted = state.aspectMode != VideoAspectMode.FIT,
-                        backdrop = videoBackdrop,
-                    ) {
-                        touched()
-                        state.toggleZoomToFill()
-                    }
-                    Spacer(Modifier.width(10.dp))
-
-
-                    if (pip?.supported == true) {
-                        GlassButton(Icons.Rounded.PictureInPictureAlt, "Picture-in-picture", enabled, size = 32.dp, iconSize = 18.dp, backdrop = videoBackdrop) {
-                            controlsVisible = false
-                            if (!pip.enter(state.videoAspect)) state.actionMessage = "Picture-in-picture is turned off for YTXTube in Settings."
-                        }
-                        Spacer(Modifier.width(10.dp))
-                    }
-
-
-                    GlassButton(Icons.Rounded.Settings, "Playback settings", enabled, size = 32.dp, iconSize = 20.dp, backdrop = videoBackdrop) {
-                        touched()
-                        state.sheet = PlayerSheet.Settings
-                    }
-                }
-                // Screen lock lives under the back/minimise button at the top
-                // left, out of the crowded top-right cluster.
-                Box(
-                    Modifier
-                        .align(Alignment.TopStart)
-                        .then(if (fullscreen) Modifier.statusBarsPadding() else Modifier)
-                        .padding(start = 10.dp, top = 52.dp),
-                ) {
-                    GlassButton(Icons.Rounded.Lock, "Lock screen", enabled, size = 32.dp, iconSize = 18.dp, backdrop = videoBackdrop) {
-                        touched()
-                        controlsVisible = false
-                        state.setScreenLock(true)
-                    }
-                }
-                Row(
                     modifier = Modifier.align(Alignment.Center),
                     horizontalArrangement = Arrangement.spacedBy(if (fullscreen) 52.dp else 26.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -737,10 +650,6 @@ fun VideoContent(
                             color = Color.White.copy(alpha = 0.72f), fontSize = 12.sp, fontWeight = FontWeight.Bold,
                             modifier = Modifier.weight(1f),
                         )
-                        state.askSegment?.let { segment ->
-                            SkipSegmentPill(segment, enabled = true) { touched(); state.skipSegment(segment) }
-                            Spacer(Modifier.width(6.dp))
-                        }
                         if (PlayerControlSettings.showQuickControls) {
                             // Dynamic pills, YouTube-style: the button itself
                             // shows the current speed / quality instead of a
@@ -764,18 +673,6 @@ fun VideoContent(
                             ) { touched(); state.sheet = PlayerSheet.Quality }
                             Spacer(Modifier.width(6.dp))
                         }
-                        // Clear air before the fullscreen toggle so it
-                        // doesn't crowd the buttons beside it in landscape.
-                        Spacer(Modifier.width(12.dp))
-                        GlassButton(
-                            if (fullscreen) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
-                            if (fullscreen) "Exit fullscreen" else "Fullscreen",
-                            enabled,
-                            size = 34.dp,
-                            iconSize = 22.dp,
-                            tinted = false,
-                            backdrop = videoBackdrop,
-                        ) { onToggleFullscreen() }
                     }
                 }
             }
