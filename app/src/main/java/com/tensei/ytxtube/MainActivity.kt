@@ -967,8 +967,6 @@ fun YtxTubeApp() {
             visible = showBottomBar && !TvMode.isTv,
             enter = slideInVertically(tween(260, easing = Motion.Emphasized)) { it } + fadeIn(tween(160)),
             exit = slideOutVertically(tween(200, easing = Motion.Emphasized)) { it } + fadeOut(tween(140)),
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
             modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
         ) {
             NavPill(selected = tab, onSelect = { selectTab(it) }, modifier = Modifier.fillMaxWidth())
