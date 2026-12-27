@@ -327,11 +327,18 @@ fun YtxTubeApp() {
     var shortsEntry by remember { mutableStateOf<VideoItem?>(null) }
     var openAllSubscriptions by remember { mutableStateOf(false) }
     var openSearch by remember { mutableStateOf(false) }
-    var tab by rememberSaveable { mutableStateOf(Tab.Home) }
+    var tab by rememberSaveable {
+        mutableStateOf(
+            SessionStore.loadTab()?.let { runCatching { Tab.valueOf(it) }.getOrNull() } ?: Tab.Home,
+        )
+    }
     var isShortsCommentsOpen by remember { mutableStateOf(false) }
 
 
-    LaunchedEffect(tab) { if (tab == Tab.Shorts && player.isPlaying) player.togglePlay() }
+    LaunchedEffect(tab) {
+        SessionStore.saveTab(tab.name)
+        if (tab == Tab.Shorts && player.isPlaying) player.togglePlay()
+    }
     LaunchedEffect(ShortsSuggestionSettings.enabled) {
         if (!ShortsSuggestionSettings.enabled && tab == Tab.Shorts) tab = Tab.Home
     }
@@ -408,7 +415,10 @@ fun YtxTubeApp() {
     DisposableEffect(lifecycle) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
             when (event) {
-                androidx.lifecycle.Lifecycle.Event.ON_STOP -> player.setBackground(true)
+                androidx.lifecycle.Lifecycle.Event.ON_STOP -> {
+                    player.saveSession(force = true)
+                    player.setBackground(true)
+                }
                 androidx.lifecycle.Lifecycle.Event.ON_START -> player.setBackground(false)
                 else -> Unit
             }

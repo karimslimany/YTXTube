@@ -349,6 +349,7 @@ class PlayerState(private val scope: CoroutineScope) {
         if (!navigatingBack) current?.takeIf { it.id != item.id }?.let { previousStack.addLast(it) }
         known[item.id] = item
         show(item, startPlayback = true)
+        saveSession(force = true)
     }
 
     fun openMusic(item: VideoItem, expand: Boolean = true) {
@@ -369,6 +370,7 @@ class PlayerState(private val scope: CoroutineScope) {
         if (!navigatingBack) current?.takeIf { it.id != item.id }?.let { previousStack.addLast(it) }
         known[item.id] = item
         show(item, startPlayback = true)
+        saveSession(force = true)
     }
 
     fun playNextMusic(item: VideoItem) {
@@ -502,11 +504,11 @@ class PlayerState(private val scope: CoroutineScope) {
             .build()
     }
 
-    private fun startPlayback(item: VideoItem) {
+    private fun startPlayback(item: VideoItem, startPositionMs: Long? = null, autoPlay: Boolean = true) {
         val player = controller ?: run { pendingStart = item; return }
 
-        replaceCurrent(player, item, positionMs = ResumeStore.startPosition(item.id))
-        player.play()
+        replaceCurrent(player, item, positionMs = startPositionMs ?: ResumeStore.startPosition(item.id))
+        if (autoPlay) player.play() else player.pause()
         if (selectedSubtitleLanguage != null) setSubtitleLanguage(selectedSubtitleLanguage)
         refreshTracks()
     }
@@ -585,6 +587,34 @@ class PlayerState(private val scope: CoroutineScope) {
         val from = player.currentMediaItemIndex + 1
         queue = (from until player.mediaItemCount).map { i -> itemFor(player.getMediaItemAt(i)) }
         QueueStore.save(queue)
+        saveSession(force = true)
+    }
+
+    private var lastSessionSaveAtMs = 0L
+    private var lastSessionSavedPositionMs = -1L
+
+    /** Persist tab-independent playback session for restore after close/crash/update. */
+    fun saveSession(force: Boolean = false) {
+        val item = current ?: return
+        val now = android.os.SystemClock.elapsedRealtime()
+        var position = controller?.currentPosition?.coerceAtLeast(0L) ?: positionMs
+        // Right after a restore the player may briefly report 0; never let
+        // that overwrite the saved position we just restored from.
+        if (position == 0L && lastSessionSavedPositionMs > 10_000) position = lastSessionSavedPositionMs
+        if (!force && now - lastSessionSaveAtMs < 4_000 &&
+            kotlin.math.abs(position - lastSessionSavedPositionMs) < 4_000
+        ) return
+        lastSessionSaveAtMs = now
+        lastSessionSavedPositionMs = position
+        SessionStore.savePlayer(
+            current = item,
+            queue = if (isMusicMode) musicQueue else queue,
+            queueIndex = 0,
+            positionMs = position,
+            wasPlaying = isPlaying,
+            expanded = expanded,
+            isMusicMode = isMusicMode,
+        )
     }
 
     private fun itemFor(media: MediaItem): VideoItem = known[media.mediaId] ?: VideoItem(
@@ -921,6 +951,8 @@ class PlayerState(private val scope: CoroutineScope) {
             if (player.playbackState == Player.STATE_IDLE) player.prepare()
             player.play()
         }
+        isPlaying = player.isPlaying
+        saveSession(force = true)
     }
 
 
@@ -1058,6 +1090,7 @@ class PlayerState(private val scope: CoroutineScope) {
     }
 
     fun close() {
+        SessionStore.clearPlayer()
         loadJob?.cancel()
         controller?.run { stop(); clearMediaItems() }
         queue = emptyList()
@@ -1085,6 +1118,26 @@ class PlayerState(private val scope: CoroutineScope) {
         controller?.videoSize?.let(::takeVideoSize)
         pendingStart?.let { pendingStart = null; startPlayback(it); return }
         val player = controller ?: return
+        if (player.mediaItemCount == 0 && current == null) {
+            val session = SessionStore.loadPlayer()
+            if (session != null) {
+                isMusicMode = session.isMusicMode
+                expanded = false
+                lastSessionSavedPositionMs = session.positionMs
+                known[session.current.id] = session.current
+                session.queue.forEach { known[it.id] = it }
+                if (isMusicMode) musicQueue = session.queue
+                show(session.current, startPlayback = false)
+                // Restore paused at the saved position, queue behind it.
+                startPlayback(session.current, startPositionMs = session.positionMs, autoPlay = false)
+                if (session.queue.isNotEmpty()) {
+                    player.addMediaItems(session.queue.map { mediaItemFor(it) })
+                }
+                rebuildQueue()
+                syncFromPlayer()
+                return
+            }
+        }
         if (player.mediaItemCount <= 1) {
             QueueStore.load().forEach { item ->
                 known[item.id] = item
@@ -1129,6 +1182,7 @@ class PlayerState(private val scope: CoroutineScope) {
         } else if (selectedSubtitleLanguage == null) {
             captionText = null
         }
+        saveSession()
     }
 
     internal val listener = object : Player.Listener {
