@@ -188,6 +188,7 @@ fun HomeScreen(
 ) {
     val signedIn = Account.signedIn
     var activeFilter by remember { mutableStateOf(HomeFilter.All) }
+    var logoScroll by remember { mutableIntStateOf(0) }
     LaunchedEffect(signedIn) {
         if (lib.home.videos.isEmpty()) lib.home.ensureLoaded()
         if (signedIn && lib.channels.isEmpty()) lib.loadChannels()
@@ -220,10 +221,13 @@ fun HomeScreen(
         }
     }
     CollapsingHeaderLayout(
-        resetKey = scrollToTop to (lib.home.generation to activeFilter),
+        resetKey = (scrollToTop + logoScroll) to (lib.home.generation to activeFilter),
         header = {
             Column(Modifier.fillMaxWidth()) {
-                ScreenHeader(title = "YTXTube", brandMark = true) { HeaderActions(onSearch, onAccount) }
+                ScreenHeader(title = "YTXTube", brandMark = true, onBrandClick = {
+                    logoScroll++
+                    lib.home.refresh()
+                }) { HeaderActions(onSearch, onAccount) }
             }
         },
     ) { top ->
@@ -245,7 +249,7 @@ fun HomeScreen(
                 feed = lib.home,
                 contentPadding = contentPadding.withTop(top),
                 onOpen = onOpen,
-                scrollToTop = scrollToTop,
+                scrollToTop = scrollToTop + logoScroll,
                 indicatorTop = top,
                 videos = filteredVideos,
                 filterScrollKey = activeFilter,

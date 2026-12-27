@@ -132,6 +132,7 @@ private val ScreenHeaderHorizontal = 16.dp
 fun ScreenHeader(
     title: String,
     brandMark: Boolean = false,
+    onBrandClick: (() -> Unit)? = null,
     actions: @Composable () -> Unit = {},
 ) {
     Row(
@@ -147,7 +148,7 @@ fun ScreenHeader(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (brandMark) {
-            BrandMark()
+            Box(Modifier.clickable { onBrandClick?.invoke() }) { BrandMark() }
             Spacer(Modifier.width(8.dp))
         }
         Text(
