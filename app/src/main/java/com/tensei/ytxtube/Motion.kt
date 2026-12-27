@@ -31,7 +31,7 @@ import androidx.compose.ui.unit.dp
 
 object Motion {
     val Emphasized = CubicBezierEasing(0.2f, 0.9f, 0.2f, 1f)
-    val Morph = CubicBezierEasing(0.35f, 0f, 0.15f, 1.12f)
+    val Morph = CubicBezierEasing(0.2f, 0f, 0f, 1f)
     const val PageEnterMs = 220
     const val PageRiseMs = 280
     const val PageExitMs = 90

@@ -882,7 +882,7 @@ fun YtxTubeApp() {
                     backdrop = pageBackdrop,
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
-                        .padding(start = 16.dp, end = 16.dp, bottom = navTop + MiniGap)
+                        .padding(start = 0.dp, end = 0.dp, bottom = navTop)
                         .widthIn(max = MiniWidth)
                         .graphicsLayer {
                             translationY = dismiss.value
@@ -901,11 +901,11 @@ fun YtxTubeApp() {
                                 if (dismiss.value > 0f) {
                                     if (dismiss.value > dismissDistance || velocity > 800f) {
                                         scope.launch {
-                                            if (!reduced) dismiss.animateTo(dismissDistance * 2.2f, tween(200, easing = Motion.Emphasized))
+                                            if (!reduced) dismiss.animateTo(dismissDistance * 2.2f, androidx.compose.animation.core.spring(dampingRatio = 0.9f, stiffness = 300f))
                                             player.close()
                                         }
                                     } else {
-                                        scope.launch { dismiss.snapTo(0f) }
+                                        scope.launch { dismiss.animateTo(0f, androidx.compose.animation.core.spring(dampingRatio = 0.85f, stiffness = 350f)) }
                                     }
                                 } else {
                                     morph.settle(velocity, reduced)
