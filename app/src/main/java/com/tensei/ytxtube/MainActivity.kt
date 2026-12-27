@@ -949,7 +949,42 @@ fun YtxTubeApp() {
         }
 
 
+        val isTablet = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp >= 840
         val showBottomBar = !openSettings && shortsEntry == null && !pip.active && !navHiddenByScroll && (tab != Tab.Shorts || !isShortsCommentsOpen)
+        // YouTube tablet layout: left navigation rail instead of bottom bar.
+        if (isTablet && showBottomBar) {
+            val c = MaterialTheme.colorScheme
+            Column(
+                Modifier
+                    .align(Alignment.CenterStart)
+                    .fillMaxHeight()
+                    .width(76.dp)
+                    .background(c.surface)
+                    .padding(vertical = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(18.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Tab.entries.filter { it != Tab.Shorts || ShortsSuggestionSettings.enabled }.forEach { t ->
+                    val active = t == tab
+                    Column(
+                        Modifier.clickable { selectTab(t) }.padding(vertical = 6.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Icon(
+                            if (active) t.selectedIcon else t.icon,
+                            contentDescription = t.defaultLabel,
+                            tint = if (active) c.onSurface else c.onSurfaceVariant,
+                            modifier = Modifier.size(26.dp),
+                        )
+                        Text(
+                            t.defaultLabel,
+                            fontSize = 10.sp,
+                            color = if (active) c.onSurface else c.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
         // TV gets a YouTube-TV-style side rail (right edge) instead of the
         // bottom bar; phones/tablets keep the liquid bottom bar as-is.
         if (TvMode.isTv && showBottomBar) {
@@ -965,7 +1000,7 @@ fun YtxTubeApp() {
             )
         }
         AnimatedVisibility(
-            visible = showBottomBar && !TvMode.isTv,
+            visible = showBottomBar && !TvMode.isTv && !isTablet,
             enter = slideInVertically(tween(260, easing = Motion.Emphasized)) { it } + fadeIn(tween(160)),
             exit = slideOutVertically(tween(200, easing = Motion.Emphasized)) { it } + fadeOut(tween(140)),
             modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
