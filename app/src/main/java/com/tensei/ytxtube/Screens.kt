@@ -665,6 +665,32 @@ fun LibraryScreen(
             topPadding = top,
         ) {
         LazyColumn(state = rememberScrollToTop(scrollToTop), contentPadding = contentPadding.withTop(top)) {
+            if (signedIn && Account.profile != null) {
+                item(key = "profileHeader") {
+                    val profile = Account.profile!!
+                    Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            ChannelAvatar(profile.avatar, profile.name, size = 84)
+                            Spacer(Modifier.width(16.dp))
+                            Column {
+                                Text(profile.name, fontSize = 24.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+                                Text(profile.handle ?: ("@" + profile.name.replace(" ", "").lowercase()), fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                        Spacer(Modifier.height(16.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Box(
+                                Modifier.weight(1f).clip(RoundedCornerShape(50)).background(MaterialTheme.colorScheme.onSurface).pressable { onAccount() }.padding(vertical = 12.dp),
+                                contentAlignment = Alignment.Center,
+                            ) { Text("View channel", color = MaterialTheme.colorScheme.surface, fontWeight = FontWeight.SemiBold) }
+                            Box(
+                                Modifier.weight(1f).clip(RoundedCornerShape(50)).background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)).pressable { onAccount() }.padding(vertical = 12.dp),
+                                contentAlignment = Alignment.Center,
+                            ) { Text("Settings", color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold) }
+                        }
+                    }
+                }
+            }
             if (!signedIn) {
                 // Local on-device history (#54): videos played while signed out
                 // are recorded by WatchHistory and shown here.
