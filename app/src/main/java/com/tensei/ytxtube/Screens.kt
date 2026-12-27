@@ -43,6 +43,10 @@ import androidx.compose.material.icons.rounded.Subscriptions
 import androidx.compose.material.icons.rounded.TravelExplore
 import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -648,11 +652,29 @@ fun LibraryScreen(
     LaunchedEffect(signedIn) {
         WatchHistory.load()
         LocalPlaylists.load()
+        LocalSubscriptions.load()
+        lib.home.refreshIfStale(300_000)
+        lib.subscriptions.refreshIfStale(300_000)
         if (signedIn) {
             lib.history.refreshIfStale(60_000)
             if (lib.playlists.isEmpty()) lib.loadPlaylists()
             if (lib.channels.isEmpty()) lib.loadChannels()
         }
+    }
+    var showBlockManager by remember { mutableStateOf(false) }
+    val smart = remember(
+        lib.home.videos, lib.subscriptions.videos, WatchHistory.videos,
+        lib.history.videos, lib.channels, LocalSubscriptions.channels,
+        HiddenStore.version, ResumeStore.positions.size,
+    ) {
+        SmartLists.build(
+            pool = (lib.subscriptions.videos + lib.home.videos).distinctBy { it.id },
+            history = (WatchHistory.videos + lib.history.videos).distinctBy { it.id },
+            channels = if (signedIn) lib.channels else LocalSubscriptions.channels,
+        )
+    }
+    if (showBlockManager) {
+        BlockManagerSheet { showBlockManager = false }
     }
     CollapsingHeaderLayout(
         resetKey = scrollToTop to lib.history.generation,
@@ -714,6 +736,14 @@ fun LibraryScreen(
                         }
                     }
                 }
+                if (!smart.isEmpty) {
+                    item(key = "smartLists") {
+                        SmartListsSection(smart, onOpen, onOpenShorts, onOpenChannel)
+                    }
+                }
+                item(key = "blockManager") {
+                    BlockManagerRow { showBlockManager = true }
+                }
                 item {
                     EmptyState(
                         icon = Icons.Rounded.VideoLibrary,
@@ -764,6 +794,15 @@ fun LibraryScreen(
                         modifier = Modifier.padding(horizontal = 20.dp),
                     )
                 }
+            }
+
+            if (!smart.isEmpty) {
+                item(key = "smartLists") {
+                    SmartListsSection(smart, onOpen, onOpenShorts, onOpenChannel)
+                }
+            }
+            item(key = "blockManager") {
+                BlockManagerRow { showBlockManager = true }
             }
 
             if (lib.channels.isNotEmpty()) {
@@ -836,6 +875,183 @@ fun LibraryScreen(
     }
 }
 
+/**
+ * Smart lists: one chips row + one card row, so the Library grows by two
+ * rows no matter how many lists have content. Empty lists hide their chip.
+ */
+@Composable
+private fun SmartListsSection(
+    smart: SmartListsData,
+    onOpen: (VideoItem) -> Unit,
+    onOpenShorts: (VideoItem) -> Unit,
+    onOpenChannel: (String) -> Unit,
+) {
+    val c = MaterialTheme.colorScheme
+    val tabs = listOf(
+        "Continue watching" to smart.continueWatching,
+        "Unwatched" to smart.unwatched,
+        "Short videos" to smart.shortVideos,
+    ).filter { it.second.isNotEmpty() }
+    var selected by remember(tabs.map { it.first }) {
+        mutableStateOf(tabs.firstOrNull()?.first ?: "Favorite channels")
+    }
+    Column {
+        SectionTitle("Smart lists")
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            items(tabs.map { it.first } + if (smart.favoriteChannels.isNotEmpty()) listOf("Favorite channels") else emptyList()) { label ->
+                val isSelected = label == selected
+                Text(
+                    label,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 13.sp,
+                    color = if (isSelected) c.surface else c.onSurface,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(if (isSelected) c.onSurface else c.surfaceVariant.copy(alpha = 0.6f))
+                        .clickable { selected = label }
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                )
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        if (selected == "Favorite channels") {
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                items(smart.favoriteChannels, key = { "fav-" + it.id }) { ch ->
+                    Column(
+                        modifier = Modifier.width(68.dp).clickable { onOpenChannel(ch.url) },
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        ChannelAvatar(ch.avatar, ch.name, size = 56)
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            ch.name,
+                            fontSize = 12.sp,
+                            color = c.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        } else {
+            val videos = tabs.firstOrNull { it.first == selected }?.second.orEmpty()
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                items(videos.take(20), key = { "smart-" + it.id }) { video ->
+                    if (video.looksShort()) {
+                        SavedShortCard(video) { onOpenShorts(video) }
+                    } else {
+                        HistoryCard(video) { onOpen(video) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BlockManagerRow(onClick: () -> Unit) {
+    val c = MaterialTheme.colorScheme
+    val count = HiddenStore.blockedWords.size + HiddenStore.blockedChannels.size
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 20.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Icons.Rounded.Close, null, tint = c.onSurfaceVariant, modifier = Modifier.size(20.dp))
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text("Blocked words & channels", fontWeight = FontWeight.SemiBold, fontSize = 14.5.sp, color = c.onSurface)
+            Text(
+                if (count == 0) "Hide videos by word or channel" else "$count blocked",
+                fontSize = 12.sp,
+                color = c.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+/** Add/remove blocked words and channels; applies to feed, search and smart lists. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun BlockManagerSheet(onDismiss: () -> Unit) {
+    val c = MaterialTheme.colorScheme
+    var newWord by remember { mutableStateOf("") }
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = c.surfaceContainerLow,
+    ) {
+        Column(Modifier.padding(horizontal = 20.dp).padding(bottom = 28.dp)) {
+            Text("Blocked words & channels", fontWeight = FontWeight.Bold, fontSize = 17.sp, color = c.onSurface)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "Matching videos are hidden from feed, search and smart lists.",
+                fontSize = 12.5.sp,
+                color = c.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(14.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(
+                    value = newWord,
+                    onValueChange = { newWord = it },
+                    placeholder = { Text("Word to block") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                )
+                Spacer(Modifier.width(10.dp))
+                PillButton("Block", onClick = {
+                    HiddenStore.blockWord(newWord)
+                    newWord = ""
+                })
+            }
+            if (HiddenStore.blockedWords.isNotEmpty()) {
+                Spacer(Modifier.height(16.dp))
+                Text("Words", fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = c.onSurfaceVariant)
+                Spacer(Modifier.height(8.dp))
+                HiddenStore.blockedWords.forEach { word ->
+                    BlockedEntryRow(word) { HiddenStore.unblockWord(word) }
+                }
+            }
+            if (HiddenStore.blockedChannels.isNotEmpty()) {
+                Spacer(Modifier.height(16.dp))
+                Text("Channels", fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = c.onSurfaceVariant)
+                Spacer(Modifier.height(8.dp))
+                HiddenStore.blockedChannels.forEach { name ->
+                    BlockedEntryRow(name) { HiddenStore.unhideChannel(name) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BlockedEntryRow(label: String, onRemove: () -> Unit) {
+    val c = MaterialTheme.colorScheme
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, modifier = Modifier.weight(1f), fontSize = 14.sp, color = c.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Box(
+            Modifier.size(32.dp).clip(CircleShape).clickable(onClick = onRemove),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(Icons.Rounded.Close, "Unblock", tint = c.onSurfaceVariant, modifier = Modifier.size(18.dp))
+        }
+    }
+}
+
 @Composable
 private fun SavedShortCard(video: VideoItem, onClick: () -> Unit) {
     Column(Modifier.width(108.dp).pressable(pressedScale = 0.97f, onClick = onClick)) {
@@ -872,6 +1088,7 @@ private fun HistoryCard(video: VideoItem, onClick: () -> Unit) {
         Box {
             Thumbnail(video.thumbnail, Modifier.fillMaxWidth().aspectRatio(16f / 9f), radius = 12)
             DurationPill(video.durationSec, Modifier.align(Alignment.BottomEnd).padding(6.dp), small = true)
+            ResumeBar(video.id, Modifier.align(Alignment.BottomStart))
         }
         Spacer(Modifier.height(7.dp))
         Text(video.title, fontSize = 13.sp, fontWeight = FontWeight.Bold, lineHeight = 16.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -1353,7 +1570,7 @@ fun SearchScreen(
                     )
                 }
             }
-            state.results.isEmpty() -> EmptyState(
+            state.results.none { !HiddenStore.isHidden(it) } -> EmptyState(
                 icon = Icons.Rounded.History,
                 title = "Nothing found",
                 body = "No videos matched “${state.submitted}”.",
@@ -1362,7 +1579,7 @@ fun SearchScreen(
                 val list = rememberScrollToTop(scrollToTop)
                 LaunchedEffect(state.generation) { list.scrollToItem(0) }
                 LazyColumn(state = list, contentPadding = contentPadding.withTop(top)) {
-                items(state.results, key = { it.id }) { video ->
+                items(state.results.filterNot(HiddenStore::isHidden), key = { it.id }) { video ->
                     VideoCard(video, onClick = {
                         val currentQuery = state.submitted.trim().ifEmpty { state.query.trim() }
                         if (currentQuery.isNotEmpty()) {

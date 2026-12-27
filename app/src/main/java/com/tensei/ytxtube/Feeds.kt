@@ -343,7 +343,7 @@ fun FeedList(
                 VideoCard(video, onClick = { onOpen(video) }, preview = video.id == previewId)
             }
             if (chunkIndex == 0 && shelfAt >= 0) {
-                item(key = "shorts_shelf", span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) { ShortsShelf(shortsShelf, onOpenShort) }
+                item(key = "shorts_shelf", span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) { ShortsShelf(shortsShelf.filterNot(HiddenStore::isHidden), onOpenShort) }
             }
             feed.posts.getOrNull(postIndex)?.let { post ->
                 postIndex++

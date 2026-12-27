@@ -7,33 +7,110 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.launch
 
-/** "Not interested" videos and hidden channels, kept on-device. */
+/**
+ * "Not interested" videos, blocked channels and blocked words, kept
+ * on-device. Applied to feed, search and smart lists; history and
+ * Continue watching are left alone because the viewer started those.
+ */
 object HiddenStore {
     private var prefs: SharedPreferences? = null
     var version by mutableStateOf(0)
         private set
     private val videos = HashSet<String>()
     private val channels = HashSet<String>()
+    private val channelIds = HashSet<String>()
+    private val channelIdNames = HashMap<String, String>()
+    private val words = HashSet<String>()
+
+    /** Observable copies for the block-manager UI. */
+    var blockedWords by mutableStateOf<List<String>>(emptyList())
+        private set
+    var blockedChannels by mutableStateOf<List<String>>(emptyList())
+        private set
 
     fun init(context: Context) {
         val p = context.getSharedPreferences("hidden", Context.MODE_PRIVATE).also { prefs = it }
         videos += p.getStringSet("videos", emptySet()).orEmpty()
         channels += p.getStringSet("channels", emptySet()).orEmpty()
+        channelIds += p.getStringSet("channelIds", emptySet()).orEmpty()
+        words += p.getStringSet("words", emptySet()).orEmpty()
+        runCatching {
+            val json = org.json.JSONObject(p.getString("channelIdNames", "{}") ?: "{}")
+            json.keys().forEach { id -> channelIdNames[id] = json.optString(id) }
+        }
+        publish()
     }
 
-    fun isHidden(video: VideoItem): Boolean =
-        video.id in videos || video.channel.lowercase() in channels
+    fun isHidden(video: VideoItem): Boolean {
+        if (video.id in videos) return true
+        if (video.channel.lowercase() in channels) return true
+        video.channelId()?.let { if (it in channelIds) return true }
+        if (words.isEmpty()) return false
+        val text = (video.title + " " + video.channel).lowercase()
+        return words.any { it in text }
+    }
 
     fun hideVideo(id: String) {
         videos += id
-        prefs?.edit()?.putStringSet("videos", videos)?.apply()
-        version++
+        persist()
     }
 
     fun hideChannel(channel: String) {
         if (channel.isBlank()) return
         channels += channel.lowercase()
-        prefs?.edit()?.putStringSet("channels", channels)?.apply()
+        persist()
+    }
+
+    /** Block by name and channel id together, so renames stay blocked. */
+    fun hideChannel(video: VideoItem) {
+        if (video.channel.isNotBlank()) channels += video.channel.lowercase()
+        video.channelId()?.let { id ->
+            channelIds += id
+            channelIdNames[id] = video.channel.lowercase()
+        }
+        persist()
+    }
+
+    fun unhideChannel(name: String) {
+        val key = name.lowercase()
+        channels -= key
+        val ids = channelIdNames.filterValues { it == key }.keys
+        channelIds -= ids
+        ids.forEach { channelIdNames.remove(it) }
+        persist()
+    }
+
+    fun blockWord(word: String) {
+        val w = word.trim().lowercase()
+        if (w.length < 2) return
+        words += w
+        persist()
+    }
+
+    fun unblockWord(word: String) {
+        words -= word.lowercase()
+        persist()
+    }
+
+    private fun publish() {
+        blockedWords = words.sorted()
+        blockedChannels = channels.sorted()
+    }
+
+    private fun persist() {
+        prefs?.edit()
+            ?.putStringSet("videos", videos.toSet())
+            ?.putStringSet("channels", channels.toSet())
+            ?.putStringSet("channelIds", channelIds.toSet())
+            ?.putStringSet("words", words.toSet())
+            ?.putString(
+                "channelIdNames",
+                org.json.JSONObject().also { json ->
+                    channelIdNames.forEach { (id, name) -> json.put(id, name) }
+                }.toString(),
+            )
+            ?.apply()
+        publish()
         version++
     }
 }
