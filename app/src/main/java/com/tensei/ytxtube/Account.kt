@@ -684,7 +684,7 @@ object Account {
                 // signatureTimestamp is its leading part (20802). Without it
                 // WEB /player answers UNPLAYABLE with no playbackTracking,
                 // so watch history never binds to the account (#54).
-                Regex("\"STS\":(\d+)").find(html)?.groupValues?.get(1)?.toLongOrNull()?.let { sts ->
+                Regex("\"STS\":(\\d+)").find(html)?.groupValues?.get(1)?.toLongOrNull()?.let { sts ->
                     signatureTimestamp = if (sts >= 1_000_000L) (sts / 1000L).toInt() else sts.toInt()
                 }
             }
