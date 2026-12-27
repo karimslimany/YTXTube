@@ -325,6 +325,7 @@ private class StreamRecoverer(
     private val main = Handler(Looper.getMainLooper())
     private var lastId: String? = null
     private var lastPositionMs = 0L
+    private var attempts = 0
 
     override fun onPlayerError(error: PlaybackException) {
         // Recoverable: refused/expired streams, transient network failures, and
@@ -344,10 +345,12 @@ private class StreamRecoverer(
         if (item.localConfiguration?.uri?.scheme == "file") return
         val id = item.mediaId
         val position = player.currentPosition
-        if (id == lastId && position < lastPositionMs + PROGRESS_MS) {
+        if (id != lastId || position >= lastPositionMs + PROGRESS_MS) attempts = 0
+        if (attempts >= MAX_ATTEMPTS) {
             Log.w("YTXTube", "stream refused again for $id at ${position / 1000}s; giving up")
             return
         }
+        attempts++
         lastId = id
         lastPositionMs = position
         Log.i("YTXTube", "playback error ${error.errorCodeName} for $id; re-extracting and resuming at ${position / 1000}s")

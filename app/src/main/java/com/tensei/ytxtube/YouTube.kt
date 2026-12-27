@@ -265,7 +265,8 @@ object YouTube {
             likes = info.likeCount,
             subscribers = info.uploaderSubscriberCount,
             related = info.relatedItems.filterIsInstance<StreamInfoItem>().mapNotNull { it.toVideoItem() }.let { list ->
-                if (list.isNotEmpty()) list else fetchFallbackRelated(id, info.name)
+                if (list.size >= 12) list
+                else (list + fetchFallbackRelated(id, info.name)).distinctBy { it.id }.filter { it.id != id }
             },
             playable = picked.isPlayable,
             quality = picked.playedHeight?.let { "${it}p${if (picked.hdr) " HDR" else ""}" }
@@ -463,7 +464,7 @@ object YouTube {
 
 
 object StreamCache {
-    private const val MAX_AGE_MS = 4 * 60 * 60 * 1000L
+    private const val MAX_AGE_MS = 30 * 60 * 1000L // stream URLs are IP-bound and expire; 4h cache caused frequent 403s
     private class Entry(val info: StreamInfo, val loadedAt: Long)
     private val entries = ConcurrentHashMap<String, Entry>()
 
