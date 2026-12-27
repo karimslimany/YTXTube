@@ -144,7 +144,7 @@ fun ScreenHeader(
                 indication = null,
             ) { }
             .statusBarsPadding()
-            .padding(horizontal = ScreenHeaderHorizontal, vertical = 8.dp),
+            .padding(horizontal = ScreenHeaderHorizontal, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (brandMark) {
@@ -156,7 +156,7 @@ fun ScreenHeader(
             modifier = Modifier.weight(1f),
             fontFamily = RoundedHeavy,
             fontWeight = FontWeight.Bold,
-            fontSize = 22.sp,
+            fontSize = 20.sp,
             letterSpacing = (-0.5).sp,
             maxLines = 1,
         )
@@ -189,7 +189,7 @@ fun BrandMark() {
     Image(
         painter = painterResource(R.drawable.ic_brand),
         contentDescription = null,
-        modifier = Modifier.size(26.dp),
+        modifier = Modifier.size(24.dp),
     )
 }
 

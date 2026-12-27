@@ -293,7 +293,7 @@ enum class Tab(val defaultLabel: String, val icon: ImageVector, val selectedIcon
 }
 
 
-private val NavHeight = 64.dp
+private val NavHeight = 56.dp
 private val NavWidth = 368.dp
 private val NavLift = 10.dp
 private val MiniWidth = 368.dp
