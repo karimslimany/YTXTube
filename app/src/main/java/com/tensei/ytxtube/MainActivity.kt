@@ -125,14 +125,22 @@ import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
-    companion object { const val ACTION_PIP_AUDIO_ONLY = "com.tensei.ytxtube.PIP_AUDIO_ONLY" }
+    companion object {
+        const val ACTION_PIP_AUDIO_ONLY = "com.tensei.ytxtube.PIP_AUDIO_ONLY"
+        const val ACTION_PIP_NEXT = "com.tensei.ytxtube.PIP_NEXT"
+    }
     private var audioOnlyFromPip = false
     private val pipAudioReceiver = object : android.content.BroadcastReceiver() {
         override fun onReceive(context: android.content.Context?, intent: android.content.Intent?) {
-            // ReVanced-style: headphone under PiP -> close PiP, keep audio only.
-            audioOnlyFromPip = true
-            playerHolder?.setAudioOnly(true)
-            moveTaskToBack(true)
+            when (intent?.action) {
+                ACTION_PIP_NEXT -> playerHolder?.skipNext()
+                else -> {
+                    // ReVanced-style: headphone under PiP -> close PiP, keep audio only.
+                    audioOnlyFromPip = true
+                    playerHolder?.setAudioOnly(true)
+                    moveTaskToBack(true)
+                }
+            }
         }
     }
     private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
@@ -171,7 +179,14 @@ class MainActivity : ComponentActivity() {
         ) {
             notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
-        registerReceiver(pipAudioReceiver, android.content.IntentFilter(ACTION_PIP_AUDIO_ONLY), RECEIVER_NOT_EXPORTED)
+        registerReceiver(
+            pipAudioReceiver,
+            android.content.IntentFilter().apply {
+                addAction(ACTION_PIP_AUDIO_ONLY)
+                addAction(ACTION_PIP_NEXT)
+            },
+            RECEIVER_NOT_EXPORTED,
+        )
         setContent { YtxTubeTheme { YtxTubeApp() } }
     }
 
