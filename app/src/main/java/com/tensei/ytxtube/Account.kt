@@ -91,6 +91,8 @@ data class FeedPage(
     val channelHeader: ChannelHeaderMeta? = null,
     /** Shorts pulled from the same response, for the Home shelf. */
     val shorts: List<VideoItem> = emptyList(),
+    /** Channel community posts (text/images) carried by the same response. */
+    val posts: List<CommunityPost> = emptyList(),
 )
 
 
@@ -1808,7 +1810,7 @@ object InnerTube {
                 // The same response carries the Shorts shelf YouTube shows
                 // on Home — keep those Shorts for the shelf, out of the
                 // video list.
-                FeedPage(page.videos, page.next, shorts = parseShortsItems(root).take(8))
+                FeedPage(page.videos, page.next, shorts = parseShortsItems(root).take(8), posts = page.posts)
             }.getOrNull()
             if (personal != null && (personal.videos.isNotEmpty() || personal.next != null)) {
                 return@withContext personal
@@ -2420,7 +2422,7 @@ object InnerTube {
         // silently dropped and saved Shorts never showed up. Home opts out
         // and shows its Shorts in a dedicated shelf instead.
         if (includeShorts) parseShortsItems(root).forEach { videos.putIfAbsent(it.id, it) }
-        return FeedPage(videos.values.toList(), next)
+        return FeedPage(videos.values.toList(), next, posts = parseCommunity(root).posts)
     }
 
 
@@ -2527,7 +2529,12 @@ object InnerTube {
                     val published = obj.text("publishedTimeText")
                     val author = obj.text("authorText")
                     val avatar = pickChannelAvatarUrl(obj)
-                    val image = obj.optJSONObject("backstageAttachment")?.optJSONObject("backstageImageRenderer")?.optJSONObject("image")?.thumbnails()?.lastOrNull()
+                    val image = obj.optJSONObject("backstageAttachment")?.let { att ->
+                        att.optJSONObject("backstageImageRenderer")?.optJSONObject("image")?.thumbnails()?.lastOrNull()
+                            ?: att.optJSONObject("postMultiImageRenderer")?.optJSONArray("images")
+                                ?.optJSONObject(0)?.optJSONObject("backstageImageRenderer")
+                                ?.optJSONObject("image")?.thumbnails()?.lastOrNull()
+                    }
                     val likes = obj.text("voteCount") ?: obj.text("likeCount")
                     if (id.isNotBlank() && (text.isNotBlank() || image != null)) {
                         posts.add(CommunityPost(id, author.orEmpty(), avatar, text, image, published, likes))

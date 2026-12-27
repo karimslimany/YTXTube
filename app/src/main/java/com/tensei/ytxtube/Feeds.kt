@@ -71,6 +71,9 @@ class FeedState(
     /** Shorts shelf items carried by the first page (Home). */
     var shorts by mutableStateOf<List<VideoItem>>(emptyList())
         private set
+    /** Channel community posts woven into the feed, YouTube-style. */
+    var posts by mutableStateOf<List<CommunityPost>>(emptyList())
+        private set
     var loading by mutableStateOf(false)
         private set
     var error by mutableStateOf<String?>(null)
@@ -108,6 +111,7 @@ class FeedState(
                 .onSuccess {
                     lastLoadedAtMs = System.currentTimeMillis()
                     videos = it.videos
+                    posts = it.posts
                     if (it.shorts.isNotEmpty()) shorts = it.shorts
                     next = it.next
                     generation++
@@ -129,6 +133,8 @@ class FeedState(
                     val seen = videos.mapTo(HashSet()) { it.id }
                     val added = page.videos.filter { seen.add(it.id) }
                     videos = videos + added
+                    val seenPosts = posts.mapTo(HashSet()) { it.id }
+                    posts = posts + page.posts.filter { seenPosts.add(it.id) }
                     if (freshOnRefresh) added.forEach { v -> shown += v.id }
                     next = page.next
                 }
@@ -154,13 +160,13 @@ class FeedState(
             pages++
         }
         if (fresh.isEmpty()) return first
-        return FeedPage(fresh.values.toList(), token, shorts = first.shorts)
+        return FeedPage(fresh.values.toList(), token, shorts = first.shorts, posts = first.posts)
     }
 
     fun reset() {
         job?.cancel()
         shown.clear()
-        videos = emptyList(); shorts = emptyList(); next = null; loaded = false; loading = false; error = null
+        videos = emptyList(); shorts = emptyList(); posts = emptyList(); next = null; loaded = false; loading = false; error = null
     }
 
     private companion object {
@@ -269,32 +275,24 @@ fun FeedList(
     PullToRefresh(enabled = pullToRefresh, refreshing = feed.refreshing, onRefresh = feed::refresh, topPadding = indicatorTop) {
     LazyColumn(state = list, contentPadding = contentPadding) {
         header()
-        // YouTube weaves a Shorts shelf into Home after the first few
-        // videos; mirror that instead of mixing Shorts in as video cards.
+        // YouTube weaves a Shorts shelf and channel posts into Home;
+        // mirror that instead of mixing them in as video cards.
         val shelfAt = if (shortsShelf.isNotEmpty()) minOf(4, listVideos.size) else -1
-        if (shelfAt >= 0) {
-            items(listVideos.take(shelfAt), key = { it.id }) { video ->
+        var postIndex = 0
+        listVideos.chunked(6).forEachIndexed { chunkIndex, chunk ->
+            items(chunk, key = { it.id }) { video ->
                 VideoCard(
                     video,
                     onClick = { onOpen(video) },
                     modifier = Modifier.animateItem(),
                 )
             }
-            item(key = "shorts_shelf") { ShortsShelf(shortsShelf, onOpenShort) }
-            items(listVideos.drop(shelfAt), key = { it.id }) { video ->
-                VideoCard(
-                    video,
-                    onClick = { onOpen(video) },
-                    modifier = Modifier.animateItem(),
-                )
+            if (chunkIndex == 0 && shelfAt >= 0) {
+                item(key = "shorts_shelf") { ShortsShelf(shortsShelf, onOpenShort) }
             }
-        } else {
-            items(listVideos, key = { it.id }) { video ->
-                VideoCard(
-                    video,
-                    onClick = { onOpen(video) },
-                    modifier = Modifier.animateItem(),
-                )
+            feed.posts.getOrNull(postIndex)?.let { post ->
+                postIndex++
+                item(key = "post-" + post.id) { CommunityCard(post) }
             }
         }
         when {
