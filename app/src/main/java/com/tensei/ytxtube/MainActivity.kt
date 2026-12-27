@@ -968,7 +968,7 @@ fun YtxTubeApp() {
 
         val selectTab: (Tab) -> Unit = { selected ->
             when {
-                selected == Tab.Downloads -> openSettings = true
+                selected == Tab.Downloads -> tab = Tab.Library
 
                 selected == tab && openSearch -> openSearch = false
                 selected == tab && openChannel != null -> openChannel = null
