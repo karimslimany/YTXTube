@@ -1067,13 +1067,9 @@ fun ShortsScreen(
                         )
 
 
-                        if (duration > 0) {
-                            fun fmtTime(ms: Long): String {
-                                val sec = (ms / 1000).coerceAtLeast(0)
-                                return "%d:%02d".format(sec / 60, sec % 60)
-                            }
+                        item.uploaded?.takeIf { it.isNotBlank() }?.let { published ->
                             Text(
-                                "${fmtTime(if (scrubbing) scrubPosition else position)} / ${fmtTime(duration)}",
+                                published,
                                 color = Color.White.copy(alpha = 0.92f),
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
