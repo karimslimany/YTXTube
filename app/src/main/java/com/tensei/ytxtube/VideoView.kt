@@ -230,7 +230,7 @@ fun VideoContent(
     val currentInactiveTap by androidx.compose.runtime.rememberUpdatedState(onInactiveTap)
     fun toggleControls() { controlsVisible = !controlsVisible; touched() }
     fun seekStep(side: Int) {
-        val moved = state.seekBy(side * SeekStepMs)
+        val moved = state.seekBy(side * VideoGestureSettings.doubleTapSeekSeconds * 1_000L)
         burstSeconds += ((abs(moved) + 500) / 1000).toInt()
         burstTaps++
     }
@@ -609,12 +609,20 @@ fun VideoContent(
             }
             Box(Modifier.fillMaxSize().then(edge)) {
 
-                Box(
+                Row(
                     Modifier
                         .align(Alignment.TopEnd)
                         .then(if (fullscreen) Modifier.statusBarsPadding() else Modifier)
                         .padding(horizontal = 10.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    if (VideoGestureSettings.showLockButton) {
+                        GlassButton(Icons.Rounded.Lock, "Lock controls", enabled, size = 32.dp, iconSize = 20.dp, backdrop = videoBackdrop) {
+                            touched()
+                            controlsVisible = false
+                            state.setScreenLock(true)
+                        }
+                    }
                     GlassButton(Icons.Rounded.Settings, "Playback settings", enabled, size = 32.dp, iconSize = 20.dp, backdrop = videoBackdrop) {
                         touched()
                         state.sheet = PlayerSheet.Settings
@@ -1538,7 +1546,6 @@ private fun GlassPillButton(
     }
 }
 
-private const val SeekStepMs = 10_000L
 
 /** YouTube-style caption plate: black rounded box, white centred text, no chrome. */
 @Composable

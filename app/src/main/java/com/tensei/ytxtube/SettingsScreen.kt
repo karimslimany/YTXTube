@@ -1252,6 +1252,24 @@ private fun GeneralModificationContent(context: Context, onCheckUpdate: () -> Un
 
         HorizontalDivider(color = c.onSurface.copy(alpha = 0.08f))
 
+        SettingsRow(
+            icon = Icons.Rounded.Tune,
+            title = "Double-tap seek",
+            subtitle = "Skip ${VideoGestureSettings.doubleTapSeekSeconds} seconds per double tap. Tap to change",
+            onClick = { VideoGestureSettings.cycleDoubleTapSeekSeconds() },
+        )
+
+        HorizontalDivider(color = c.onSurface.copy(alpha = 0.08f))
+
+        SettingsSwitchRow(
+            title = "Lock controls button",
+            subtitle = "Show a lock button in the player; hold the lock pill to unlock",
+            checked = VideoGestureSettings.showLockButton,
+            onCheckedChange = { VideoGestureSettings.setShowLockButton(it) },
+        )
+
+        HorizontalDivider(color = c.onSurface.copy(alpha = 0.08f))
+
         SettingsSwitchRow(
             title = I18n.t("quick_player_controls", "Player speed & quality buttons"),
             subtitle = I18n.t("quick_player_controls_sub", "Show quick speed and quality icons next to fullscreen button"),
