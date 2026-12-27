@@ -341,16 +341,7 @@ fun UpdateOverlay(state: UpdateState, backdrop: Backdrop) {
                         .padding(22.dp)
                         .widthIn(max = 410.dp)
                         .clip(RoundedCornerShape(30.dp))
-                        .liquidGlass(
-                            backdrop,
-                            glassSpec(
-                                shape = RoundedCornerShape(30.dp),
-                                tint = glassFill(0.9f),
-                                blur = 26.dp,
-                                refractionHeight = 16.dp,
-                                refractionAmount = 24.dp,
-                            ),
-                        )
+                        .background(c.surfaceContainerHigh)
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
