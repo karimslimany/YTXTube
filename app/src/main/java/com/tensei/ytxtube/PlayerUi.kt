@@ -209,6 +209,7 @@ fun PlayerScreen(
     val top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     var descriptionOpen by remember(item.id) { mutableStateOf(false) }
+    var relatedChip by remember(item.id) { mutableStateOf("All") }
 
     val context = LocalContext.current
     var dominantColor by remember(item.id) { mutableStateOf(c.primaryContainer) }
@@ -415,7 +416,6 @@ fun PlayerScreen(
             ) {
                 item(key = "info") { VideoDetailsBlock(state, item, details, c, descriptionOpen, { descriptionOpen = !descriptionOpen }, isLiveStream) }
                 val allRelated = details?.related.orEmpty()
-                var relatedChip by remember(item.id) { mutableStateOf("All") }
                 val related = when {
                     relatedChip.startsWith("From ") -> allRelated.filter { it.channel.equals(item.channel, ignoreCase = true) }
                     relatedChip == "Related" -> allRelated.filter { !it.channel.equals(item.channel, ignoreCase = true) }
