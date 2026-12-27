@@ -635,6 +635,14 @@ object QualityPreference {
         prefs?.edit()?.putBoolean(KEY_HDR_ENABLED, enabled)?.apply()
     }
 
+    var mobileCapEnabled by mutableStateOf(true)
+        private set
+
+    fun setMobileCap(on: Boolean) {
+        mobileCapEnabled = on
+        prefs?.edit()?.putBoolean("mobile_cap_480", on)?.apply()
+    }
+
     var videoQualityMode by mutableStateOf(PlaybackQualityMode.AUTO)
         private set
 
@@ -661,6 +669,7 @@ object QualityPreference {
 
     fun init(context: Context) {
         prefs = context.getSharedPreferences("playback", Context.MODE_PRIVATE)
+        mobileCapEnabled = prefs?.getBoolean("mobile_cap_480", true) != false
         height = prefs?.getInt(KEY, 0)?.takeIf { it > 0 }?.takeIf { it in QUALITY_LADDER }
         hdr = prefs?.getBoolean(KEY_HDR, HdrSupport.isSupported) ?: HdrSupport.isSupported
         hdrEnabled = prefs?.getBoolean(KEY_HDR_ENABLED, HdrSupport.isSupported) ?: HdrSupport.isSupported
@@ -786,13 +795,17 @@ object StreamSelection {
             MediaFormat.WEBM -> 1
             else -> 2
         }
-        val chosen = QualityPreference.height
+        var chosen = QualityPreference.height
 
         // Auto uses the measured throughput, not the link speed: a Wi-Fi link can report
         // hundreds of megabits while the connection behind it cannot feed 4K. A manual
         // choice still wins and is honoured as the closest rendition at or below it.
         val hdr = QualityPreference.effectiveHdr
         val videoMode = QualityPreference.videoQualityMode
+        chosen = chosen ?: if (
+            QualityPreference.mobileCapEnabled && NetworkSpeed.isMetered() &&
+            videoMode != PlaybackQualityMode.SPECIFIC
+        ) 480 else null
         val candidates = usableVideos(info, hdr)
         val video = when {
             chosen != null -> {

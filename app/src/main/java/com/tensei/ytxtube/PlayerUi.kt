@@ -2020,6 +2020,39 @@ private fun VideoDetailsBlock(
                 )
             }
         }
+        // Chapters parsed from description timestamps.
+        val chapters = remember(details?.description) {
+            val regex = Regex("""(?m)^\s*(?:\d+:\d{2}(?::\d{2})?)\s*[-–—]?\s*(.+)$""")
+            details?.description?.lineSequence()?.mapNotNull { line ->
+                val m = regex.find(line) ?: return@mapNotNull null
+                val stamp = line.trim().takeWhile { it.isDigit() || it == ':' }
+                val parts = stamp.split(':').mapNotNull { it.toLongOrNull() }
+                if (parts.size !in 2..3) return@mapNotNull null
+                val ms = parts.fold(0L) { acc, v -> acc * 60 + v } * 1000
+                val title = m.groupValues[1].trim().takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                Triple(stamp, title, ms)
+            }?.toList().orEmpty()
+        }
+        if (chapters.size >= 3) {
+            Spacer(Modifier.height(12.dp))
+            androidx.compose.foundation.lazy.LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                items(chapters.size) { i ->
+                    val (stamp, title, ms) = chapters[i]
+                    Column(
+                        Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(c.surfaceVariant.copy(alpha = 0.55f))
+                            .pressable { state.seekTo(ms) }
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                    ) {
+                        Text(stamp, color = c.primary, fontWeight = FontWeight.ExtraBold, fontSize = 12.sp)
+                        Text(title, fontWeight = FontWeight.SemiBold, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+        }
         if (descriptionOpen && details != null) {
             LinkifiedText(
                 text = details.description,

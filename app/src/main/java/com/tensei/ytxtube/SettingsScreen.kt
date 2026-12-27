@@ -1321,6 +1321,15 @@ private fun GeneralModificationContent(context: Context) {
         HorizontalDivider(color = c.onSurface.copy(alpha = 0.08f))
 
         SettingsSwitchRow(
+            title = "Limit quality on mobile data",
+            subtitle = "Cap at 480p on metered networks; full quality on Wi-Fi",
+            checked = QualityPreference.mobileCapEnabled,
+            onCheckedChange = { QualityPreference.setMobileCap(it) },
+        )
+
+        HorizontalDivider(color = c.onSurface.copy(alpha = 0.08f))
+
+        SettingsSwitchRow(
             title = I18n.t("enable_liquid_mini_player", "Enable Liquid Mini Player"),
             subtitle = I18n.t("enable_liquid_mini_player_sub", "Use classic bottom bar miniplayer instead of floating draggable player"),
             checked = MiniPlayerSettings.useLiquidMiniPlayer,

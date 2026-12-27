@@ -91,6 +91,8 @@ object NetworkSpeed {
 
     fun recommendedHeight(): Int = sustainableHeight()
 
+    fun isMetered(): Boolean = runCatching { manager?.isActiveNetworkMetered == true }.getOrDefault(false)
+
     fun labelFor(height: Int): String = when {
         height >= 2160 -> "4K"
         height >= 1440 -> "QHD"
