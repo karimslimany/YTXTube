@@ -67,12 +67,12 @@ class PlayerState(private val scope: CoroutineScope) {
 
     var speed by mutableFloatStateOf(1f)
         private set
-    var loopEnabled by mutableStateOf(PlaybackPresets.loop)
+    var loopEnabled by mutableStateOf(PlaybackPresets.loopEnabled)
         private set
-    var shuffleEnabled by mutableStateOf(PlaybackPresets.shuffle)
+    var shuffleEnabled by mutableStateOf(PlaybackPresets.shuffleEnabled)
         private set
     var isMusicMode by mutableStateOf(false)
-    var autoPlayEnabled by mutableStateOf(PlaybackPresets.autoPlay)
+    var autoPlayEnabled by mutableStateOf(PlaybackPresets.autoPlayEnabled)
         private set
     var videoZoom by mutableFloatStateOf(1f)
 
@@ -89,7 +89,7 @@ class PlayerState(private val scope: CoroutineScope) {
             VideoAspectMode.FILL -> VideoAspectMode.STRETCH
             VideoAspectMode.STRETCH -> VideoAspectMode.FIT
         }
-        PlaybackPresets.setAspectMode(aspectMode)
+        PlaybackPresets.saveAspectMode(aspectMode)
         actionMessage = when (aspectMode) {
             VideoAspectMode.FILL -> "Zoomed to fill screen"
             VideoAspectMode.STRETCH -> "Stretched to fill screen"
@@ -1044,8 +1044,8 @@ class PlayerState(private val scope: CoroutineScope) {
 
     internal fun onConnected() {
         controller?.repeatMode =
-            if (PlaybackPresets.loop) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
-        controller?.shuffleModeEnabled = PlaybackPresets.shuffle
+            if (PlaybackPresets.loopEnabled) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+        controller?.shuffleModeEnabled = PlaybackPresets.shuffleEnabled
         syncFromPlayer()
         applyVideoTrack()
         controller?.videoSize?.let(::takeVideoSize)

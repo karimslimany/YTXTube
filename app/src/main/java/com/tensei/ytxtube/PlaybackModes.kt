@@ -88,41 +88,41 @@ object PlaybackPresets {
     private const val KEY_SHUFFLE = "shuffle_enabled"
     private var prefs: SharedPreferences? = null
 
-    var autoPlay by mutableStateOf(true)
+    var autoPlayEnabled by mutableStateOf(true)
         private set
-    var loop by mutableStateOf(false)
+    var loopEnabled by mutableStateOf(false)
         private set
     var aspectMode by mutableStateOf(VideoAspectMode.FIT)
         private set
-    var shuffle by mutableStateOf(false)
+    var shuffleEnabled by mutableStateOf(false)
         private set
 
     fun init(context: Context) {
         prefs = context.getSharedPreferences("playback", Context.MODE_PRIVATE)
-        autoPlay = prefs?.getBoolean(KEY_AUTOPLAY, true) ?: true
-        loop = prefs?.getBoolean(KEY_LOOP, false) == true
+        autoPlayEnabled = prefs?.getBoolean(KEY_AUTOPLAY, true) ?: true
+        loopEnabled = prefs?.getBoolean(KEY_LOOP, false) == true
         aspectMode = runCatching {
             VideoAspectMode.valueOf(prefs?.getString(KEY_ASPECT, null) ?: VideoAspectMode.FIT.name)
         }.getOrDefault(VideoAspectMode.FIT)
-        shuffle = prefs?.getBoolean(KEY_SHUFFLE, false) == true
+        shuffleEnabled = prefs?.getBoolean(KEY_SHUFFLE, false) == true
     }
 
     fun setAutoPlay(on: Boolean) {
-        autoPlay = on
+        autoPlayEnabled = on
         prefs?.edit()?.putBoolean(KEY_AUTOPLAY, on)?.apply()
     }
 
     fun setLoop(on: Boolean) {
-        loop = on
+        loopEnabled = on
         prefs?.edit()?.putBoolean(KEY_LOOP, on)?.apply()
     }
 
     fun setShuffle(on: Boolean) {
-        shuffle = on
+        shuffleEnabled = on
         prefs?.edit()?.putBoolean(KEY_SHUFFLE, on)?.apply()
     }
 
-    fun setAspectMode(mode: VideoAspectMode) {
+    fun saveAspectMode(mode: VideoAspectMode) {
         aspectMode = mode
         prefs?.edit()?.putString(KEY_ASPECT, mode.name)?.apply()
     }
