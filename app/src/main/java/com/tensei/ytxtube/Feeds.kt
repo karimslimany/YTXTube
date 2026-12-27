@@ -325,8 +325,9 @@ fun FeedList(
         val shelfAt = if (shortsShelf.isNotEmpty()) minOf(4, listVideos.size) else -1
         var postIndex = 0
         listVideos.chunked(6).forEachIndexed { chunkIndex, chunk ->
-            items(chunk, key = { it.id }) { video ->
-                VideoCard(video, onClick = { onOpen(video) }, modifier = Modifier.animateItem(), preview = video.id == previewId)
+            items(count = chunk.size, key = { chunk[it].id }) { index ->
+                val video = chunk[index]
+                VideoCard(video, onClick = { onOpen(video) }, preview = video.id == previewId)
             }
             if (chunkIndex == 0 && shelfAt >= 0) {
                 item(key = "shorts_shelf", span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) { ShortsShelf(shortsShelf, onOpenShort) }
