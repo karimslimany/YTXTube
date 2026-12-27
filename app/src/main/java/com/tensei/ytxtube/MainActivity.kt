@@ -329,7 +329,9 @@ fun YtxTubeApp() {
     var openSearch by remember { mutableStateOf(false) }
     var tab by rememberSaveable {
         mutableStateOf(
-            SessionStore.loadTab()?.let { runCatching { Tab.valueOf(it) }.getOrNull() } ?: Tab.Home,
+            // Shorts autoplay on entry, so a cold restore lands on Home instead.
+            SessionStore.loadTab()?.let { runCatching { Tab.valueOf(it) }.getOrNull() }
+                ?.takeIf { it != Tab.Shorts } ?: Tab.Home,
         )
     }
     var isShortsCommentsOpen by remember { mutableStateOf(false) }

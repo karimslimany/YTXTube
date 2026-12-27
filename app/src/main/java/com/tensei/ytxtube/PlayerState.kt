@@ -611,7 +611,7 @@ class PlayerState(private val scope: CoroutineScope) {
             queue = if (isMusicMode) musicQueue else queue,
             queueIndex = 0,
             positionMs = position,
-            wasPlaying = isPlaying,
+            wasPlaying = controller?.playWhenReady == true,
             expanded = expanded,
             isMusicMode = isMusicMode,
         )

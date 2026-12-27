@@ -133,7 +133,7 @@ class NewVideoReceiver : android.content.BroadcastReceiver() {
 /** Export/import settings + local subscriptions/playlists as one JSON file.
  *  Account cookies are never included. */
 object SettingsBackup {
-    private val skip = setOf("account", "secure", "new_video_alerts")
+    private val skip = setOf("account", "secure", "new_video_alerts", "session")
 
     fun export(context: Context): String {
         val root = org.json.JSONObject()
