@@ -265,7 +265,7 @@ object YouTube {
             likes = info.likeCount,
             subscribers = info.uploaderSubscriberCount,
             related = info.relatedItems.filterIsInstance<StreamInfoItem>().mapNotNull { it.toVideoItem() }.let { list ->
-                if (list.size >= 25) list
+                if (list.size >= 80) list
                 else (list + fetchFallbackRelated(id, info.name)).distinctBy { it.id }.filter { it.id != id }
             },
             playable = picked.isPlayable,
@@ -293,7 +293,7 @@ object YouTube {
                 }
             }
             var rounds = 0
-            while (token != null && fromFeed.size < 30 && rounds < 2) {
+            while (token != null && fromFeed.size < 80 && rounds < 6) {
                 rounds++
                 val more = runCatching {
                     InnerTube.postAny("next", org.json.JSONObject().put("continuation", token))
