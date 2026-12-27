@@ -154,11 +154,24 @@ class PipController(private val activity: ComponentActivity) {
     var videoBounds: Rect? = null
 
 
+    fun audioOnlyAction(): android.app.RemoteAction {
+        val intent = android.content.Intent(MainActivity.ACTION_PIP_AUDIO_ONLY).setPackage(activity.packageName)
+        val pending = android.app.PendingIntent.getBroadcast(
+            activity, 7, intent,
+            android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE,
+        )
+        return android.app.RemoteAction(
+            android.graphics.drawable.Icon.createWithResource(activity, R.drawable.ic_headphones),
+            "Audio only", "Audio only", pending,
+        )
+    }
+
     fun enter(videoAspect: Float): Boolean {
         if (!supported) return false
 
         val ratio = videoAspect.coerceIn(0.42f, 2.38f)
         val params = PictureInPictureParams.Builder()
+            .setActions(listOf(audioOnlyAction()))
             .setAspectRatio(Rational((ratio * 1000).toInt(), 1000))
             .apply {
                 videoBounds?.let { b -> setSourceRectHint(android.graphics.Rect(b.left.toInt(), b.top.toInt(), b.right.toInt(), b.bottom.toInt())) }
@@ -171,6 +184,7 @@ class PipController(private val activity: ComponentActivity) {
         if (!supported) return
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
             val builder = PictureInPictureParams.Builder()
+                .setActions(listOf(audioOnlyAction()))
                 .setAutoEnterEnabled(enabled)
             if (enabled) {
                 val ratio = videoAspect.coerceIn(0.42f, 2.38f)

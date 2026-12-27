@@ -125,6 +125,16 @@ import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
+    companion object { const val ACTION_PIP_AUDIO_ONLY = "com.tensei.ytxtube.PIP_AUDIO_ONLY" }
+    private var audioOnlyFromPip = false
+    private val pipAudioReceiver = object : android.content.BroadcastReceiver() {
+        override fun onReceive(context: android.content.Context?, intent: android.content.Intent?) {
+            // ReVanced-style: headphone under PiP -> close PiP, keep audio only.
+            audioOnlyFromPip = true
+            playerHolder?.setAudioOnly(true)
+            moveTaskToBack(true)
+        }
+    }
     private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
     internal var playerHolder: PlayerState? = null
     internal var shortsPlayerHolder: androidx.media3.exoplayer.ExoPlayer? = null
@@ -161,19 +171,32 @@ class MainActivity : ComponentActivity() {
         ) {
             notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
+        registerReceiver(pipAudioReceiver, android.content.IntentFilter(ACTION_PIP_AUDIO_ONLY), RECEIVER_NOT_EXPORTED)
         setContent { YtxTubeTheme { YtxTubeApp() } }
     }
 
     override fun onResume() {
         super.onResume()
         setHighestRefreshRate()
+        if (audioOnlyFromPip) {
+            audioOnlyFromPip = false
+            playerHolder?.setAudioOnly(false)
+        }
     }
 
     // Shorts keep playing audio-only in the background (no PiP).
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-        // Audio-only in background for both videos and Shorts; no PiP on Home.
+        val sp = shortsPlayerHolder
+        if (sp != null && sp.isPlaying) return // Shorts: audio-only background, as before
+        if (!PipSettings.enabled) return
+        val pip = pipController ?: return
+        if (!pip.supported) return
+        val p = playerHolder
+        if (p != null && p.isPlaying && !p.isMusicMode) {
+            pip.enter(p.videoAspect.takeIf { it > 0 } ?: (16f / 9f))
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -412,8 +435,13 @@ fun YtxTubeApp() {
     val isVideoPlaying = player.isPlaying && !player.isMusicMode
     val isShortsPlaying = (tab == Tab.Shorts || shortsEntry != null) && mainActivity?.shortsPlayerHolder?.isPlaying == true
 
-    // Leaving to Home = audio-only background playback, never auto PiP.
-    LaunchedEffect(Unit) { pip.updateAutoPip(false) }
+    LaunchedEffect(isVideoPlaying, isShortsPlaying, player.videoAspect) {
+        if (isVideoPlaying && !isShortsPlaying) {
+            pip.updateAutoPip(true, player.videoAspect.takeIf { it > 0 } ?: (16f / 9f))
+        } else {
+            pip.updateAutoPip(false)
+        }
+    }
 
     fun handleIntent(inIntent: Intent?) {
         val target = parseIncomingIntent(inIntent) ?: return
@@ -536,8 +564,16 @@ fun YtxTubeApp() {
         tab == Tab.Home && openPlaylist == null && openChannel == null &&
         !openSearch && !signingIn && !showFullscreen && shortsEntry == null && !updateState.visible
     BackHandler(enabled = canHandleRootBack) {
-        pip.updateAutoPip(false)
-        activity.moveTaskToBack(true)
+        if (isVideoPlaying && pip.supported) {
+            val entered = pip.enter(player.videoAspect.takeIf { it > 0 } ?: (16f / 9f))
+            if (!entered) {
+                pip.updateAutoPip(false)
+                activity.moveTaskToBack(true)
+            }
+        } else {
+            pip.updateAutoPip(false)
+            activity.moveTaskToBack(true)
+        }
     }
 
     val density = LocalDensity.current
