@@ -69,7 +69,7 @@ class PlayerState(private val scope: CoroutineScope) {
         private set
     var loopEnabled by mutableStateOf(PlaybackPresets.loop)
         private set
-    var shuffleEnabled by mutableStateOf(false)
+    var shuffleEnabled by mutableStateOf(PlaybackPresets.shuffle)
         private set
     var isMusicMode by mutableStateOf(false)
     var autoPlayEnabled by mutableStateOf(PlaybackPresets.autoPlay)
@@ -160,6 +160,7 @@ class PlayerState(private val scope: CoroutineScope) {
         val next = !player.shuffleModeEnabled
         player.shuffleModeEnabled = next
         shuffleEnabled = next
+        PlaybackPresets.setShuffle(next)
         actionMessage = if (shuffleEnabled) "Shuffle on" else "Shuffle off"
     }
 
@@ -1044,6 +1045,7 @@ class PlayerState(private val scope: CoroutineScope) {
     internal fun onConnected() {
         controller?.repeatMode =
             if (PlaybackPresets.loop) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+        controller?.shuffleModeEnabled = PlaybackPresets.shuffle
         syncFromPlayer()
         applyVideoTrack()
         controller?.videoSize?.let(::takeVideoSize)

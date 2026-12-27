@@ -82,9 +82,10 @@ object PlaybackSpeed {
  * launch silently turned it back on.
  */
 object PlaybackPresets {
-    private const val KEY_AUTOPLAY = "preset_autoplay"
-    private const val KEY_LOOP = "preset_loop"
-    private const val KEY_ASPECT = "preset_aspect"
+    private const val KEY_AUTOPLAY = "autoplay_enabled"
+    private const val KEY_LOOP = "loop_enabled"
+    private const val KEY_ASPECT = "aspect_mode"
+    private const val KEY_SHUFFLE = "shuffle_enabled"
     private var prefs: SharedPreferences? = null
 
     var autoPlay by mutableStateOf(true)
@@ -92,6 +93,8 @@ object PlaybackPresets {
     var loop by mutableStateOf(false)
         private set
     var aspectMode by mutableStateOf(VideoAspectMode.FIT)
+        private set
+    var shuffle by mutableStateOf(false)
         private set
 
     fun init(context: Context) {
@@ -101,6 +104,7 @@ object PlaybackPresets {
         aspectMode = runCatching {
             VideoAspectMode.valueOf(prefs?.getString(KEY_ASPECT, null) ?: VideoAspectMode.FIT.name)
         }.getOrDefault(VideoAspectMode.FIT)
+        shuffle = prefs?.getBoolean(KEY_SHUFFLE, false) == true
     }
 
     fun setAutoPlay(on: Boolean) {
@@ -111,6 +115,11 @@ object PlaybackPresets {
     fun setLoop(on: Boolean) {
         loop = on
         prefs?.edit()?.putBoolean(KEY_LOOP, on)?.apply()
+    }
+
+    fun setShuffle(on: Boolean) {
+        shuffle = on
+        prefs?.edit()?.putBoolean(KEY_SHUFFLE, on)?.apply()
     }
 
     fun setAspectMode(mode: VideoAspectMode) {

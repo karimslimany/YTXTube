@@ -171,6 +171,7 @@ internal class WatchTimeReporter(private val player: Player) : Player.Listener {
         val future = sessionFuture ?: return
         pings++
         val position = player.currentPosition.coerceAtLeast(0L) / 1000.0
+        val durationSec = (player.duration.takeIf { it > 0 } ?: 0L) / 1000.0
         val elapsed = (android.os.SystemClock.elapsedRealtime() - startedAt) / 1000.0
         val st = starts.toList()
         val et = ends.toList()
@@ -183,7 +184,7 @@ internal class WatchTimeReporter(private val player: Player) : Player.Listener {
                 Log.w(TAG, "no watch session for $id; history ping skipped")
                 return@execute
             }
-            runCatching { InnerTube.pingWatchtime(session, position, st, et, state, elapsed, final) }
+            runCatching { InnerTube.pingWatchtime(session, position, st, et, state, elapsed, final, durationSec) }
                 .onFailure { Log.w(TAG, "watchtime ping failed for $id", it) }
         }
     }

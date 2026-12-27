@@ -2088,53 +2088,170 @@ object InnerTube {
     }
 
 
-    class WatchSession(val videoId: String, val watchtimeUrl: String, val cpn: String)
+    class WatchSession(
+        val videoId: String,
+        val watchtimeUrl: String,
+        val cpn: String,
+        val clientName: String = "WEB",
+        val clientVersion: String = Account.clientVersion(),
+        val clientId: String = "1",
+        val flushIntervalMs: Long = 40_000L,
+    )
 
-    /**
-     * Open a server-side watch session (#54): fetch the playbackTracking
-     * URLs from an authenticated /player response and send the playback
-     * ping. The watchtime pings that follow are what write the video into
-     * the account's history, so it shows on other devices too.
-     *
-     * Failures used to be silent and final: a bot-checked /player response
-     * has no playbackTracking, and a failed playback ping threw away the
-     * whole session. Now the fetch retries once after refreshing the web
-     * config, the playback ping cannot kill the session, and every failure
-     * is logged with the playability status.
-     */
+    private data class TrackingFetch(
+        val tracking: JSONObject,
+        val clientName: String,
+        val clientVersion: String,
+        val clientId: String,
+    )
+
+    private fun fetchTrackingWithClient(
+        videoId: String,
+        clientName: String,
+        clientVersion: String,
+        clientId: String,
+        userAgent: String,
+        clientExtra: JSONObject = JSONObject(),
+    ): TrackingFetch? {
+        val lang = LanguageSettings.effectiveLanguageCode()
+        val country = LanguageSettings.effectiveCountryCode()
+        val prefCookie = "PREF=hl=$lang&gl=$country"
+        val cookies = Account.cookieHeader()
+        val cookieVal = when {
+            cookies.isBlank() -> prefCookie
+            cookies.contains("PREF=") -> cookies
+            else -> "$cookies; $prefCookie"
+        }
+        val clientObj = JSONObject()
+            .put("clientName", clientName)
+            .put("clientVersion", clientVersion)
+            .put("hl", lang)
+            .put("gl", country)
+            .apply {
+                Account.visitorData()?.let { put("visitorData", it) }
+                clientExtra.keys().forEach { k -> put(k, clientExtra.get(k)) }
+            }
+        val contextObj = JSONObject().put("client", clientObj).apply {
+            Account.activePageId?.let { put("user", JSONObject().put("onBehalfOfUser", it)) }
+        }
+        val body = JSONObject()
+            .put("videoId", videoId)
+            .put("context", contextObj)
+            .put("contentCheckOk", true)
+            .put("racyCheckOk", true)
+        val auth = Account.authorization()
+        val request = Request.Builder()
+            .url("${BASE}player?prettyPrint=false&hl=$lang&gl=$country")
+            .post(body.toString().toRequestBody(JSON_TYPE))
+            .header("User-Agent", userAgent)
+            .header("Accept-Language", "$lang-$country,$lang;q=0.9,en-US;q=0.8,en;q=0.7")
+            .header("Cookie", cookieVal)
+            .header("Origin", Account.ORIGIN)
+            .header("X-Origin", Account.ORIGIN)
+            .header("Referer", "${Account.ORIGIN}/watch?v=$videoId")
+            .header("X-Goog-AuthUser", "0")
+            .header("X-Youtube-Client-Name", clientId)
+            .header("X-Youtube-Client-Version", clientVersion)
+            .apply {
+                auth?.let { header("Authorization", it) }
+                Account.visitorData()?.let { header("X-Goog-Visitor-Id", it) }
+                if (auth != null) Account.activePageId?.let { header("X-Goog-PageId", it) }
+            }
+            .build()
+        return runCatching {
+            Net.client.newCall(request).execute().use { r ->
+                Account.absorbSetCookies(r.headers("Set-Cookie"))
+                if (!r.isSuccessful) {
+                    Log.w("YTXTube", "watch tracking $clientName HTTP ${r.code} for $videoId")
+                    return@use null
+                }
+                val json = JSONObject(r.body?.string().orEmpty())
+                val tracking = json.optJSONObject("playbackTracking")
+                if (tracking == null || !tracking.has("videostatsWatchtimeUrl")) {
+                    val status = json.optJSONObject("playabilityStatus")?.optString("status").orEmpty()
+                    Log.w("YTXTube", "watch tracking $clientName missing playbackTracking (status=$status) for $videoId")
+                    return@use null
+                }
+                TrackingFetch(tracking, clientName, clientVersion, clientId)
+            }
+        }.onFailure {
+            Log.w("YTXTube", "watch tracking $clientName failed for $videoId", it)
+        }.getOrNull()
+    }
+
+    private fun fetchPlaybackTracking(videoId: String): TrackingFetch? {
+        // WEB /player can return UNPLAYABLE with empty playbackTracking when
+        // no PoToken/sts is supplied, so fall back to ANDROID / IOS clients
+        // while keeping the signed-in auth headers so history binds to the account.
+        val webBody = JSONObject()
+            .put("videoId", videoId)
+            .put(
+                "playbackContext",
+                JSONObject().put("contentPlaybackContext", JSONObject().put("html5Preference", "HTML5_PREF_WANTS")),
+            )
+            .put("contentCheckOk", true)
+            .put("racyCheckOk", true)
+        val webTracking = runCatching { post("player", webBody).optJSONObject("playbackTracking") }
+            .onFailure { Log.w("YTXTube", "watch tracking WEB failed for $videoId", it) }
+            .getOrNull()
+        if (webTracking != null && webTracking.has("videostatsWatchtimeUrl")) {
+            return TrackingFetch(webTracking, "WEB", Account.clientVersion(), "1")
+        }
+        Log.i("YTXTube", "WEB playbackTracking unavailable for $videoId; falling back to ANDROID")
+        fetchTrackingWithClient(
+            videoId = videoId,
+            clientName = "ANDROID",
+            clientVersion = "20.10.38",
+            clientId = "3",
+            userAgent = "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip",
+            clientExtra = JSONObject().put("androidSdkVersion", 34),
+        )?.let { return it }
+
+        Log.i("YTXTube", "ANDROID playbackTracking unavailable for $videoId; falling back to IOS")
+        return fetchTrackingWithClient(
+            videoId = videoId,
+            clientName = "IOS",
+            clientVersion = "20.10.4",
+            clientId = "5",
+            userAgent = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_1 like Mac OS X;)",
+            clientExtra = JSONObject()
+                .put("deviceMake", "Apple")
+                .put("deviceModel", "iPhone16,2")
+                .put("osName", "iPhone")
+                .put("osVersion", "18.3.1.22D72"),
+        )
+    }
+
     fun startWatch(videoId: String, startSec: Double = 0.0): WatchSession? {
         if (Account.authorization() == null) {
             Log.w("YTXTubeHistory", "no SAPISID auth; cannot write online history for $videoId")
             return null
         }
-        repeat(2) { attempt ->
-            val root = runCatching { playerResponse(videoId) }
-                .onFailure { Log.w("YTXTubeHistory", "player fetch failed for $videoId", it) }
-                .getOrNull()
-            val tracking = root?.optJSONObject("playbackTracking")
-            val watchtime = tracking?.optJSONObject("videostatsWatchtimeUrl")
-                ?.optString("baseUrl")?.ifBlank { null }
-            if (watchtime != null) {
-                val cpn = (1..16).map { CPN_ALPHABET[Random.nextInt(CPN_ALPHABET.length)] }.joinToString("")
-                tracking.optJSONObject("videostatsPlaybackUrl")?.optString("baseUrl")
-                    ?.ifBlank { null }?.let { base ->
-                        val cmt = String.format(java.util.Locale.US, "%.3f", startSec)
-                        runCatching {
-                            ping(base, "ver=2&cpn=$cpn&cmt=$cmt&rt=0.000&lact=1&final=0")
-                        }.onFailure {
-                            Log.w("YTXTubeHistory", "playback ping failed for $videoId", it)
-                        }
-                    }
-                return WatchSession(videoId, watchtime, cpn)
-            }
-            val status = root?.optJSONObject("playabilityStatus")?.optString("status")
-            Log.w(
-                "YTXTubeHistory",
-                "no playbackTracking for $videoId (attempt ${attempt + 1}, status=$status)",
-            )
-            if (attempt == 0) runCatching { Account.refreshConfigIfStale(force = true) }
+        val fetched = fetchPlaybackTracking(videoId) ?: return null
+        val tracking = fetched.tracking
+        val cpn = (1..16).map { CPN_ALPHABET[Random.nextInt(CPN_ALPHABET.length)] }.joinToString("")
+        val lang = LanguageSettings.effectiveLanguageCode()
+        val country = LanguageSettings.effectiveCountryCode()
+        tracking.optJSONObject("videostatsPlaybackUrl")?.optString("baseUrl")?.ifBlank { null }?.let { base ->
+            val cmt = String.format(java.util.Locale.US, "%.3f", startSec)
+            val q = "ver=2&cpn=$cpn&cmt=$cmt&rt=0.000&rtn=0.000&state=playing&final=0" +
+                "&volume=100&muted=0&fs=0&c=${fetched.clientName}&cver=${fetched.clientVersion}&hl=$lang&cr=$country"
+            runCatching { ping(base, q, videoId, fetched.clientId, fetched.clientVersion) }
+                .onFailure { Log.w("YTXTube", "playback ping failed for $videoId", it) }
         }
-        return null
+        val watchtime = tracking.optJSONObject("videostatsWatchtimeUrl")?.optString("baseUrl")?.ifBlank { null } ?: return null
+        val serverFlushSec = tracking.optLong("videostatsDefaultFlushIntervalSeconds", 40L)
+        val flushMs = (serverFlushSec * 1000L).coerceIn(10_000L, 40_000L)
+        Log.i("YTXTube", "watch session started for $videoId via ${fetched.clientName}")
+        return WatchSession(
+            videoId = videoId,
+            watchtimeUrl = watchtime,
+            cpn = cpn,
+            clientName = fetched.clientName,
+            clientVersion = fetched.clientVersion,
+            clientId = fetched.clientId,
+            flushIntervalMs = flushMs,
+        )
     }
 
     fun pingWatchtime(
@@ -2145,50 +2262,95 @@ object InnerTube {
         state: String,
         elapsedSec: Double,
         final: Boolean,
+        durationSec: Double = 0.0,
     ) {
         fun f(x: Double) = String.format(java.util.Locale.US, "%.3f", x)
         val rt = f(elapsedSec)
-        val hl = LanguageSettings.effectiveLanguageCode()
-        val cr = LanguageSettings.effectiveCountryCode()
+        val lang = LanguageSettings.effectiveLanguageCode()
+        val country = LanguageSettings.effectiveCountryCode()
+        val hasLen = "len=" in session.watchtimeUrl
         val query = buildString {
             append("ver=2&cpn=").append(session.cpn)
             append("&cmt=").append(f(positionSec))
-            append("&st=").append(starts.joinToString(",") { f(it) })
-            append("&et=").append(ends.joinToString(",") { f(it) })
+            if (starts.isNotEmpty() && starts.size == ends.size) {
+                append("&st=").append(starts.joinToString(",") { f(it) })
+                append("&et=").append(ends.joinToString(",") { f(it) })
+            }
+            if (durationSec > 0.0 && !hasLen) append("&len=").append(f(durationSec))
             append("&state=").append(state)
             append("&rt=").append(rt).append("&rtn=").append(rt).append("&rti=").append(elapsedSec.toInt())
             append("&lact=").append(Random.nextInt(800, 4000))
-            append("&volume=100&muted=0&fs=0&hl=").append(hl).append("_").append(cr)
-            append("&cr=").append(cr).append("&c=WEB&cver=").append(Account.clientVersion())
+            append("&volume=100&muted=0&fs=0&hl=").append(lang).append("&cr=").append(country)
+            append("&c=").append(session.clientName).append("&cver=").append(session.clientVersion)
             if (final) append("&final=1")
         }
-        ping(session.watchtimeUrl, query)
+        ping(session.watchtimeUrl, query, session.videoId, session.clientId, session.clientVersion)
     }
 
-    private fun ping(base: String, query: String) {
-        // The watchtime ping is what WRITES history server-side (#54). It
-        // must carry the same auth headers as a normal InnerTube call;
-        // without Authorization YouTube can accept it (204) without
-        // attributing it to the account, so refuse to send it unauthenticated.
+    private fun ping(
+        base: String,
+        query: String,
+        videoId: String? = null,
+        clientId: String = "1",
+        clientVersion: String = Account.clientVersion(),
+    ) {
+        // The playback/watchtime pings are what WRITE history server-side (#54).
+        // Swap s.youtube.com -> www.youtube.com so SAPISIDHASH (bound to
+        // https://www.youtube.com) and first-party cookies are sent same-origin,
+        // with a fallback to the original URL if needed.
         val auth = Account.authorization()
             ?: throw IOException("no SAPISID auth for stats ping")
-        val request = Request.Builder().url(base + (if ('?' in base) "&" else "?") + query)
-            .header("User-Agent", Net.USER_AGENT)
-            .header("Cookie", Account.cookieHeader())
-            .header("Authorization", auth)
-            .header("Origin", Account.ORIGIN)
-            .header("X-Origin", Account.ORIGIN)
-            .header("Referer", Account.ORIGIN + "/")
-            .apply {
-                header("X-Goog-AuthUser", "0")
-                Account.activePageId?.let { header("X-Goog-PageId", it) }
-                Account.visitorData()?.let { header("X-Goog-Visitor-Id", it) }
+        val lang = LanguageSettings.effectiveLanguageCode()
+        val country = LanguageSettings.effectiveCountryCode()
+        val prefCookie = "PREF=hl=$lang&gl=$country"
+        val referer = if (!videoId.isNullOrBlank()) "${Account.ORIGIN}/watch?v=$videoId" else "${Account.ORIGIN}/"
+        val swapped = base.replace("https://s.youtube.com/", "${Account.ORIGIN}/")
+        val targets = if (swapped != base) listOf(swapped, base) else listOf(base)
+        var lastError: IOException? = null
+        for (target in targets) {
+            var refreshed = false
+            while (true) {
+                val cookies = Account.cookieHeader()
+                val cookieVal = when {
+                    cookies.isBlank() -> prefCookie
+                    cookies.contains("PREF=") -> cookies
+                    else -> "$cookies; $prefCookie"
+                }
+                val request = Request.Builder().url(target + (if ('?' in target) "&" else "?") + query)
+                    .header("User-Agent", Net.USER_AGENT)
+                    .header("Accept-Language", "$lang-$country,$lang;q=0.9,en-US;q=0.8,en;q=0.7")
+                    .header("Cookie", cookieVal)
+                    .header("Origin", Account.ORIGIN)
+                    .header("X-Origin", Account.ORIGIN)
+                    .header("Referer", referer)
+                    .header("X-Youtube-Client-Name", clientId)
+                    .header("X-Youtube-Client-Version", clientVersion)
+                    .apply {
+                        header("Authorization", auth)
+                        header("X-Goog-AuthUser", "0")
+                        Account.activePageId?.let { header("X-Goog-PageId", it) }
+                        Account.visitorData()?.let { header("X-Goog-Visitor-Id", it) }
+                    }
+                    .build()
+                val status = Net.client.newCall(request).execute().use { r ->
+                    Account.absorbSetCookies(r.headers("Set-Cookie"))
+                    r.code
+                }
+                when {
+                    status in 200..299 -> return
+                    (status == 401 || status == 403) && !refreshed -> {
+                        refreshed = true
+                        Account.refreshConfigIfStale(force = true)
+                    }
+                    else -> {
+                        lastError = IOException("stats ping $status for $target")
+                        Log.w("YTXTube", "stats ping $status for $videoId ($target)")
+                        break
+                    }
+                }
             }
-            .build()
-        Net.client.newCall(request).execute().use { r ->
-            Account.absorbSetCookies(r.headers("Set-Cookie"))
-            if (!r.isSuccessful) throw IOException("stats ping ${r.code}")
         }
+        lastError?.let { throw it }
     }
 
     private const val CPN_ALPHABET = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_"
