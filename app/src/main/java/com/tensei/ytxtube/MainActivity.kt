@@ -371,6 +371,7 @@ fun YtxTubeApp() {
     val morph = remember { PlayerMorph(scope) { expanded -> player.expanded = expanded } }
     var miniOffsetX by remember { mutableFloatStateOf(0f) }
     var miniOffsetY by remember { mutableFloatStateOf(0f) }
+    var miniDragging by remember { mutableStateOf(false) }
     LaunchedEffect(player.current?.id) {
         miniOffsetX = 0f
         miniOffsetY = 0f
@@ -887,6 +888,9 @@ fun YtxTubeApp() {
                         .padding(start = 0.dp, end = 0.dp, bottom = navTop)
                         .widthIn(max = MiniWidth)
                         .graphicsLayer {
+                            scaleX = if (miniDragging) 0.96f else 1f
+                            scaleY = if (miniDragging) 0.96f else 1f
+                            shadowElevation = if (miniDragging) 24f else 8f
                             translationY = dismiss.value
                             alpha = (if (showPlayer) 0f else 1f) * (1f - (dismiss.value / (dismissDistance * 1.6f)).coerceIn(0f, 1f))
                         }
@@ -930,12 +934,15 @@ fun YtxTubeApp() {
                         .widthIn(max = 200.dp)
                         .pointerInput(Unit) {
                             detectDragGestures(
+                                onDragStart = { miniDragging = true },
                                 onDragEnd = {
+                                    miniDragging = false
                                     val minX = -(screenW - cardWidthPx - 32.dp.toPx())
-                                    miniOffsetX = if (miniOffsetX < minX / 2f) minX else 0f
+                                    miniOffsetX = listOf(minX, minX / 2f, 0f).minByOrNull { kotlin.math.abs(it - miniOffsetX) } ?: 0f
                                     val minY = -(screenH - 240.dp.toPx())
-                                    miniOffsetY = if (miniOffsetY < minY / 2f) minY else 0f
+                                    miniOffsetY = listOf(minY, minY / 2f, 0f).minByOrNull { kotlin.math.abs(it - miniOffsetY) } ?: 0f
                                 },
+                                onDragCancel = { miniDragging = false },
                             ) { change, dragAmount ->
                                 change.consume()
                                 val minX = -(screenW - cardWidthPx - 32.dp.toPx())
@@ -947,6 +954,9 @@ fun YtxTubeApp() {
                             }
                         }
                         .graphicsLayer {
+                            scaleX = if (miniDragging) 0.96f else 1f
+                            scaleY = if (miniDragging) 0.96f else 1f
+                            shadowElevation = if (miniDragging) 24f else 8f
                             translationY = dismiss.value
                             alpha = (if (showPlayer) 0f else 1f) * (1f - (dismiss.value / (dismissDistance * 1.6f)).coerceIn(0f, 1f))
                         },
