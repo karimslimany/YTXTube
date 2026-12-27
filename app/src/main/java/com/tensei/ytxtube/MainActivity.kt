@@ -1162,23 +1162,15 @@ private fun NavPill(selected: Tab, onSelect: (Tab) -> Unit, modifier: Modifier =
     val c = MaterialTheme.colorScheme
     val view = LocalView.current
     val reduced = rememberReducedMotion()
-    val shape = RoundedCornerShape(32.dp)
+    val shape = RoundedCornerShape(0.dp)
 
     Surface(
         modifier = modifier
-            .widthIn(max = NavWidth)
             .height(NavHeight)
-            .fillMaxWidth()
-            .shadow(
-                elevation = 16.dp,
-                shape = shape,
-                clip = false,
-                ambientColor = Color.Black.copy(alpha = 0.20f),
-                spotColor = Color.Black.copy(alpha = 0.30f),
-            ),
+            .fillMaxWidth(),
         shape = shape,
-        color = c.surfaceContainerHigh,
-        tonalElevation = 6.dp,
+        color = c.surface,
+        tonalElevation = 0.dp,
     ) {
         Row(
             modifier = Modifier
@@ -1195,7 +1187,7 @@ private fun NavPill(selected: Tab, onSelect: (Tab) -> Unit, modifier: Modifier =
                     label = "tabContentColor",
                 )
                 val pillColor by animateColorAsState(
-                    if (active) c.onSurface.copy(alpha = 0.12f) else Color.Transparent,
+                    Color.Transparent,
                     animationSpec = tween(180),
                     label = "tabPillColor",
                 )
@@ -1232,7 +1224,7 @@ private fun NavPill(selected: Tab, onSelect: (Tab) -> Unit, modifier: Modifier =
                                 contentDescription = t.label,
                                 tint = contentColor,
                                 modifier = Modifier
-                                    .size(22.dp)
+                                    .size(26.dp)
                                     .graphicsLayer {
                                         scaleX = iconScale
                                         scaleY = iconScale

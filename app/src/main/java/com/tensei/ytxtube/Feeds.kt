@@ -258,7 +258,17 @@ fun FeedList(
 ) {
     val c = MaterialTheme.colorScheme
     val hiddenVersion = HiddenStore.version
-    val listVideos = (videos ?: feed.videos).filter { !HiddenStore.isHidden(it) }
+    var category by remember { mutableStateOf("Home") }
+    val allFeedVideos = (videos ?: feed.videos).filter { !HiddenStore.isHidden(it) }
+    val listVideos = when (category) {
+        "Live" -> allFeedVideos.filter { it.isLive }
+        "Podcasts" -> allFeedVideos.filter { it.durationSec >= 1200 }
+        "Music" -> allFeedVideos.filter {
+            val text = (it.title + " " + it.channel).lowercase()
+            "music" in text || "song" in text || "أغنية" in text || "موسيقى" in text
+        }
+        else -> allFeedVideos
+    }
     val scope = rememberCoroutineScope()
     LaunchedEffect(listVideos, channelAvatarSeed) {
         ChannelAvatars.resolve(scope, listVideos, channelAvatarSeed)
@@ -276,6 +286,27 @@ fun FeedList(
     PullToRefresh(enabled = pullToRefresh, refreshing = feed.refreshing, onRefresh = feed::refresh, topPadding = indicatorTop) {
     LazyColumn(state = list, contentPadding = contentPadding) {
         header()
+        item(key = "category_chips") {
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                items(listOf("Home", "Subs", "Music", "Live", "Podcasts")) { label ->
+                    val selected = category == label
+                    Text(
+                        label,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp,
+                        color = if (selected) c.surface else c.onSurface,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (selected) c.onSurface else c.surfaceVariant.copy(alpha = 0.55f))
+                            .clickable { category = label }
+                            .padding(horizontal = 16.dp, vertical = 9.dp),
+                    )
+                }
+            }
+        }
         // Channel posts appear between videos, like the regular YouTube app.
         val shelfAt = if (shortsShelf.isNotEmpty()) minOf(4, listVideos.size) else -1
         var postIndex = 0

@@ -32,6 +32,10 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.ThumbUp
+import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.ThumbUp
 import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material3.Icon
@@ -42,7 +46,12 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -64,7 +73,12 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import coil.compose.AsyncImage
@@ -362,15 +376,15 @@ fun VideoCard(video: VideoItem, onClick: () -> Unit, modifier: Modifier = Modifi
             .pressable(pressedScale = 0.98f, onLongClick = { menu(video) }, onClick = onClick)
             .padding(bottom = 16.dp),
     ) {
-        Box(Modifier.fillMaxWidth()) {
+        Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
             Thumbnail(
                 video.thumbnail,
                 Modifier.fillMaxWidth().aspectRatio(16f / 9f),
-                radius = 0,
+                radius = 14,
                 videoId = video.id,
             )
             DurationPill(video.durationSec, Modifier.align(Alignment.BottomEnd).padding(8.dp), isLive = video.isLive)
-            ResumeBar(video.id, Modifier.align(Alignment.BottomStart))
+            ResumeBar(video.id, Modifier.align(Alignment.BottomStart).padding(horizontal = 2.dp))
         }
         Row(
             modifier = Modifier
@@ -386,9 +400,9 @@ fun VideoCard(video: VideoItem, onClick: () -> Unit, modifier: Modifier = Modifi
             Column(Modifier.weight(1f)) {
                 Text(
                     video.title,
-                    fontWeight = FontWeight.Normal,
-                    fontSize = 15.sp,
-                    lineHeight = 20.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 16.sp,
+                    lineHeight = 21.sp,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -402,19 +416,44 @@ fun VideoCard(video: VideoItem, onClick: () -> Unit, modifier: Modifier = Modifi
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .pressable(onClick = { menu(video) }),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    Icons.Rounded.MoreVert,
-                    contentDescription = "Options",
-                    tint = c.onSurfaceVariant,
-                    modifier = Modifier.size(20.dp),
-                )
-            }
+        }
+        // YouTube-style action row: like / comment / save / more.
+        var liked by remember(video.id) { mutableStateOf(false) }
+        val scope = rememberCoroutineScope()
+        Row(
+            Modifier.fillMaxWidth().padding(start = 60.dp, end = 12.dp, top = 8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                if (liked) Icons.Rounded.ThumbUp else Icons.Outlined.ThumbUp,
+                contentDescription = "Like",
+                tint = c.onSurface,
+                modifier = Modifier.size(24.dp).pressable {
+                    liked = !liked
+                    if (Account.signedIn) scope.launch {
+                        runCatching { InnerTube.setLike(video.id, if (liked) LikeStatus.Like else LikeStatus.None) }
+                    }
+                },
+            )
+            Icon(
+                Icons.Outlined.ChatBubbleOutline,
+                contentDescription = "Comments",
+                tint = c.onSurface,
+                modifier = Modifier.size(24.dp).pressable { onClick() },
+            )
+            Icon(
+                Icons.Outlined.BookmarkBorder,
+                contentDescription = "Save",
+                tint = c.onSurface,
+                modifier = Modifier.size(24.dp).pressable { menu(video) },
+            )
+            Icon(
+                Icons.Rounded.MoreHoriz,
+                contentDescription = "Options",
+                tint = c.onSurface,
+                modifier = Modifier.size(24.dp).pressable { menu(video) },
+            )
         }
     }
 }
