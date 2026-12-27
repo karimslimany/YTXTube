@@ -932,6 +932,7 @@ fun YtxTubeApp() {
                         
                         .padding(start = 16.dp, end = 16.dp, bottom = navTop + MiniGap)
                         .widthIn(max = 200.dp)
+                        .offset { IntOffset(floatX.value.roundToInt(), floatY.value.roundToInt()) }
                         .pointerInput(screenW, screenH) {
                             val tracker = androidx.compose.ui.input.pointer.util.VelocityTracker()
                             detectDragGestures(
@@ -958,8 +959,7 @@ fun YtxTubeApp() {
                             }
                         }
                         .graphicsLayer {
-                            translationX = floatX.value
-                            translationY = floatY.value + dismiss.value
+                            translationY = dismiss.value
                             scaleX = if (floatDragging) 0.96f else 1f
                             scaleY = if (floatDragging) 0.96f else 1f
                             shadowElevation = if (floatDragging) 24f else 8f
