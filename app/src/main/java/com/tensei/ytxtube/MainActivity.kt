@@ -1210,8 +1210,9 @@ private fun NavPill(selected: Tab, onSelect: (Tab) -> Unit, modifier: Modifier =
 
     Surface(
         modifier = modifier
-            .height(NavHeight)
-            .fillMaxWidth(),
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .height(NavHeight),
         shape = shape,
         color = c.surface,
         tonalElevation = 0.dp,
@@ -1273,14 +1274,6 @@ private fun NavPill(selected: Tab, onSelect: (Tab) -> Unit, modifier: Modifier =
                                         scaleX = iconScale
                                         scaleY = iconScale
                                     },
-                            )
-                            Text(
-                                t.label,
-                                color = contentColor,
-                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                                fontSize = 10.sp,
-                                maxLines = 1,
-                                softWrap = false,
                             )
                         }
                     }
