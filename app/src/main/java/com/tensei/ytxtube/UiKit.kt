@@ -155,7 +155,7 @@ fun ScreenHeader(
             text = title,
             modifier = Modifier.weight(1f),
             fontWeight = FontWeight.Bold,
-            fontSize = 20.sp,
+            fontSize = 22.sp,
             letterSpacing = (-0.5).sp,
             maxLines = 1,
         )

@@ -624,7 +624,7 @@ object QualityPreference {
      * can turn HDR off entirely — in Auto as well as for a fixed quality —
      * without pinning a resolution. Defaults on for HDR-capable devices.
      */
-    var hdrEnabled by mutableStateOf(true)
+    var hdrEnabled by mutableStateOf(false)
         private set
 
     /** HDR is only ever used when the master switch, the pick and the device all allow it. */
@@ -672,7 +672,7 @@ object QualityPreference {
         mobileCapEnabled = prefs?.getBoolean("mobile_cap_480", true) != false
         height = prefs?.getInt(KEY, 0)?.takeIf { it > 0 }?.takeIf { it in QUALITY_LADDER }
         hdr = prefs?.getBoolean(KEY_HDR, HdrSupport.isSupported) ?: HdrSupport.isSupported
-        hdrEnabled = prefs?.getBoolean(KEY_HDR_ENABLED, HdrSupport.isSupported) ?: HdrSupport.isSupported
+        hdrEnabled = prefs?.getBoolean(KEY_HDR_ENABLED, false) ?: false
         videoQualityMode = PlaybackQualityMode.fromKey(prefs?.getString(KEY_VIDEO_MODE, "AUTO"))
         shortsQualityMode = PlaybackQualityMode.fromKey(prefs?.getString(KEY_SHORTS_MODE, "AUTO"))
         specificVideoHeight = prefs?.getInt(KEY_SPECIFIC_VIDEO, 0)?.takeIf { it > 0 }
