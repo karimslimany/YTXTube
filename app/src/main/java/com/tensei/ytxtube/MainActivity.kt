@@ -888,11 +888,7 @@ fun YtxTubeApp() {
                         .padding(start = 0.dp, end = 0.dp, bottom = navTop)
                         .widthIn(max = MiniWidth)
                         .graphicsLayer {
-                            translationX = miniOffsetX
-                            translationY = miniOffsetY + dismiss.value
-                            scaleX = if (miniDragging) 0.96f else 1f
-                            scaleY = if (miniDragging) 0.96f else 1f
-                            shadowElevation = if (miniDragging) 24f else 8f
+                            translationY = dismiss.value
                             alpha = (if (showPlayer) 0f else 1f) * (1f - (dismiss.value / (dismissDistance * 1.6f)).coerceIn(0f, 1f))
                         }
                         .draggable(
@@ -933,31 +929,8 @@ fun YtxTubeApp() {
                         
                         .padding(start = 16.dp, end = 16.dp, bottom = navTop + MiniGap)
                         .widthIn(max = 200.dp)
-                        .pointerInput(Unit) {
-                            detectDragGestures(
-                                onDragStart = { miniDragging = true },
-                                onDragEnd = {
-                                    miniDragging = false
-                                    val minX = -(screenW - cardWidthPx - 32.dp.toPx())
-                                    miniOffsetX = if (miniOffsetX < minX / 2f) minX else 0f
-                                },
-                                onDragCancel = { miniDragging = false },
-                            ) { change, dragAmount ->
-                                change.consume()
-                                val minX = -(screenW - cardWidthPx - 32.dp.toPx())
-                                val maxX = 0f
-                                miniOffsetX = (miniOffsetX + dragAmount.x).coerceIn(minX, maxX)
-                                val minY = -(screenH - 240.dp.toPx())
-                                val maxY = 0f
-                                miniOffsetY = (miniOffsetY + dragAmount.y).coerceIn(minY, maxY)
-                            }
-                        }
                         .graphicsLayer {
-                            translationX = miniOffsetX
-                            translationY = miniOffsetY + dismiss.value
-                            scaleX = if (miniDragging) 0.96f else 1f
-                            scaleY = if (miniDragging) 0.96f else 1f
-                            shadowElevation = if (miniDragging) 24f else 8f
+                            translationY = dismiss.value
                             alpha = (if (showPlayer) 0f else 1f) * (1f - (dismiss.value / (dismissDistance * 1.6f)).coerceIn(0f, 1f))
                         },
                 )
