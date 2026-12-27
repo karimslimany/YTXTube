@@ -253,7 +253,7 @@ fun HomeScreen(
                 onOpenShort = onOpenShorts,
                 header = {
                     if (!signedIn) {
-                        item(key = "anon_banner") {
+                        item(key = "anon_banner", span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
                             AnonHomeBanner(onSignIn = onSignIn, onSearch = onSearch)
                         }
                     }

@@ -240,7 +240,7 @@ fun FeedList(
     feed: FeedState,
     contentPadding: PaddingValues,
     onOpen: (VideoItem) -> Unit,
-    header: LazyListScope.() -> Unit = {},
+    header: androidx.compose.foundation.lazy.grid.LazyGridScope.() -> Unit = {},
     scrollToTop: Int = 0,
     pullToRefresh: Boolean = true,
 
@@ -293,9 +293,14 @@ fun FeedList(
     }
     LaunchedEffect(nearEnd, listVideos.size) { if (nearEnd && listVideos.isNotEmpty()) feed.loadMore() }
     PullToRefresh(enabled = pullToRefresh, refreshing = feed.refreshing, onRefresh = feed::refresh, topPadding = indicatorTop) {
-    LazyColumn(state = list, contentPadding = contentPadding) {
+    androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
+        columns = androidx.compose.foundation.lazy.grid.GridCells.Adaptive(320.dp),
+        state = androidx.compose.foundation.lazy.grid.rememberLazyGridState(),
+        contentPadding = contentPadding,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
         header()
-        item(key = "category_chips") {
+        item(key = "category_chips", span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
             LazyRow(
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -324,17 +329,17 @@ fun FeedList(
                 VideoCard(video, onClick = { onOpen(video) }, modifier = Modifier.animateItem(), preview = video.id == previewId)
             }
             if (chunkIndex == 0 && shelfAt >= 0) {
-                item(key = "shorts_shelf") { ShortsShelf(shortsShelf, onOpenShort) }
+                item(key = "shorts_shelf", span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) { ShortsShelf(shortsShelf, onOpenShort) }
             }
             feed.posts.getOrNull(postIndex)?.let { post ->
                 postIndex++
-                item(key = "post-" + post.id) { CommunityCard(post) }
+                item(key = "post-" + post.id, span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) { CommunityCard(post) }
             }
         }
         when {
 
 
-            feed.error != null && listVideos.isEmpty() -> item {
+            feed.error != null && listVideos.isEmpty() -> item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
                 EmptyState(
                     icon = Icons.Rounded.CloudOff,
                     title = "Couldn't load this",
@@ -342,7 +347,7 @@ fun FeedList(
                     action = { PillButton("Try again", { feed.refresh() }) },
                 )
             }
-            feed.loading || feed.hasMore -> item {
+            feed.loading || feed.hasMore -> item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
                 Box(Modifier.fillMaxWidth().padding(28.dp), Alignment.Center) {
                     CircularProgressIndicator(color = c.primary, strokeWidth = 4.dp, modifier = Modifier.size(32.dp))
                 }
