@@ -280,6 +280,11 @@ object YouTube {
     private suspend fun fetchFallbackRelated(id: String, title: String): List<VideoItem> {
         val parsed = runCatching {
             val next = InnerTube.postAny("next", org.json.JSONObject().put("videoId", id))
+            // Current WEB /next returns lockupViewModel items, not the old
+            // compactVideoRenderer; parseFeed already understands both.
+            val fromFeed = InnerTube.parseFeed(next, includeShorts = false).videos
+                .filter { it.id != id }
+            if (fromFeed.isNotEmpty()) return@runCatching fromFeed
             val list = mutableListOf<VideoItem>()
             next.walk { key, obj ->
                 if (key == "compactVideoRenderer" || key == "videoRenderer") {

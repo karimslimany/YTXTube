@@ -177,12 +177,25 @@ class PlayerState(private val scope: CoroutineScope) {
         }
     }
 
+    private val previousStack = ArrayDeque<VideoItem>()
+    private var navigatingBack = false
+
     fun skipPrevious() {
-        val player = controller ?: return
-        if (player.currentPosition > 3000) {
+        val player = controller
+        if (player != null && player.currentPosition > 3000) {
             player.seekTo(0)
-        } else {
-            player.seekTo(0)
+            return
+        }
+        val prev = previousStack.removeLastOrNull()
+        if (prev == null) {
+            player?.seekTo(0)
+            return
+        }
+        navigatingBack = true
+        try {
+            if (isMusicMode) openMusic(prev, expand = expanded) else open(prev, expand = expanded)
+        } finally {
+            navigatingBack = false
         }
     }
 
@@ -330,6 +343,7 @@ class PlayerState(private val scope: CoroutineScope) {
         runCatching { applyVideoTrack() }
         if (expand) expanded = true
         if (current?.id == item.id && error == null) return
+        if (!navigatingBack) current?.takeIf { it.id != item.id }?.let { previousStack.addLast(it) }
         known[item.id] = item
         show(item, startPlayback = true)
     }
@@ -349,6 +363,7 @@ class PlayerState(private val scope: CoroutineScope) {
         musicQueue = items.drop(index + 1).filter { it.id != item.id }
         if (expand) expanded = true
         if (current?.id == item.id && error == null) return
+        if (!navigatingBack) current?.takeIf { it.id != item.id }?.let { previousStack.addLast(it) }
         known[item.id] = item
         show(item, startPlayback = true)
     }

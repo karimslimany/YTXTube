@@ -86,6 +86,7 @@ import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.Replay10
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.ZoomIn
@@ -595,14 +596,25 @@ fun VideoContent(
             }
             Box(Modifier.fillMaxSize().then(edge)) {
 
+                Box(
+                    Modifier
+                        .align(Alignment.TopEnd)
+                        .then(if (fullscreen) Modifier.statusBarsPadding() else Modifier)
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                ) {
+                    GlassButton(Icons.Rounded.Settings, "Playback settings", enabled, size = 32.dp, iconSize = 20.dp, backdrop = videoBackdrop) {
+                        touched()
+                        state.sheet = PlayerSheet.Settings
+                    }
+                }
                 Row(
                     modifier = Modifier.align(Alignment.Center),
                     horizontalArrangement = Arrangement.spacedBy(if (fullscreen) 52.dp else 26.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     val skip = if (fullscreen) 50.dp else 43.dp
-                    GlassButton(Icons.Rounded.Replay10, "Back 10 seconds", enabled, size = skip, iconSize = skip * 0.6f, backdrop = videoBackdrop) {
-                        touched(); state.seekBy(-10_000)
+                    GlassButton(Icons.Rounded.SkipPrevious, "Previous video", enabled, size = skip, iconSize = skip * 0.6f, backdrop = videoBackdrop) {
+                        touched(); state.skipPrevious()
                     }
                     val playGlass = Modifier.liquidGlass(
                         videoBackdrop,
@@ -625,8 +637,8 @@ fun VideoContent(
                         backdrop = playGlass,
                         glass = true,
                     ) { touched(); state.togglePlay() }
-                    GlassButton(Icons.Rounded.Forward10, "Forward 10 seconds", enabled, size = skip, iconSize = skip * 0.6f, backdrop = videoBackdrop) {
-                        touched(); state.seekBy(10_000)
+                    GlassButton(Icons.Rounded.SkipNext, "Next video", enabled, size = skip, iconSize = skip * 0.6f, backdrop = videoBackdrop) {
+                        touched(); state.skipNext()
                     }
                 }
                 Column(
@@ -673,6 +685,15 @@ fun VideoContent(
                             ) { touched(); state.sheet = PlayerSheet.Quality }
                             Spacer(Modifier.width(6.dp))
                         }
+                        GlassButton(
+                            if (fullscreen) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
+                            if (fullscreen) "Exit fullscreen" else "Fullscreen",
+                            enabled,
+                            size = 34.dp,
+                            iconSize = 22.dp,
+                            tinted = false,
+                            backdrop = videoBackdrop,
+                        ) { onToggleFullscreen() }
                     }
                 }
             }
