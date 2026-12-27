@@ -163,6 +163,7 @@ object Account {
     private val cookies = linkedMapOf<String, String>()
     private var clientVersion = FALLBACK_CLIENT_VERSION
     private var visitorData: String? = null
+    private var signatureTimestamp: Int? = null
 
     fun init(context: Context) {
         val s = SecureStore(context, "account")
@@ -679,9 +680,17 @@ object Account {
                 val html = r.body?.string().orEmpty()
                 Regex("\"INNERTUBE_CLIENT_VERSION\":\"([^\"]+)\"").find(html)?.groupValues?.get(1)?.let { clientVersion = it }
                 Regex("\"VISITOR_DATA\":\"([^\"]+)\"").find(html)?.groupValues?.get(1)?.let { visitorData = it }
+                // Homepage ytcfg carries STS (e.g. 20802001); the /player
+                // signatureTimestamp is its leading part (20802). Without it
+                // WEB /player answers UNPLAYABLE with no playbackTracking,
+                // so watch history never binds to the account (#54).
+                Regex("\"STS\":(\d+)").find(html)?.groupValues?.get(1)?.toLongOrNull()?.let { sts ->
+                    signatureTimestamp = if (sts >= 1_000_000L) (sts / 1000L).toInt() else sts.toInt()
+                }
             }
             store?.put(KEY_CLIENT_VERSION, clientVersion)
             store?.put(KEY_VISITOR, visitorData)
+            signatureTimestamp?.let { store?.put(KEY_STS, it.toString()) }
             store?.put(KEY_CONFIG_AT, System.currentTimeMillis().toString())
         }
     }
@@ -707,6 +716,15 @@ object Account {
 
     internal fun clientVersion() = clientVersion
     internal fun visitorData() = visitorData
+
+    /** Player signature timestamp for WEB /player; refreshes config if unknown. */
+    internal fun signatureTimestamp(): Int? {
+        if (signatureTimestamp == null) {
+            signatureTimestamp = store?.get(KEY_STS)?.toIntOrNull()
+        }
+        if (signatureTimestamp == null) refreshClientConfig()
+        return signatureTimestamp
+    }
 
     internal fun cookieHeader(): String = synchronized(cookies) { cookies.entries.joinToString("; ") { "${it.key}=${it.value}" } }
 
@@ -758,6 +776,7 @@ object Account {
     private const val KEY_COOKIES = "cookies"
     private const val KEY_CLIENT_VERSION = "client_version"
     private const val KEY_VISITOR = "visitor"
+    private const val KEY_STS = "signature_timestamp"
     private const val KEY_CONFIG_AT = "config_refreshed_at"
     private const val KEY_NAME = "name"
     private const val KEY_HANDLE = "handle"
@@ -2180,22 +2199,36 @@ object InnerTube {
     }
 
     private fun fetchPlaybackTracking(videoId: String): TrackingFetch? {
-        // WEB /player can return UNPLAYABLE with empty playbackTracking when
-        // no PoToken/sts is supplied, so fall back to ANDROID / IOS clients
-        // while keeping the signed-in auth headers so history binds to the account.
-        val webBody = JSONObject()
-            .put("videoId", videoId)
-            .put(
-                "playbackContext",
-                JSONObject().put("contentPlaybackContext", JSONObject().put("html5Preference", "HTML5_PREF_WANTS")),
-            )
-            .put("contentCheckOk", true)
-            .put("racyCheckOk", true)
-        val webTracking = runCatching { post("player", webBody).optJSONObject("playbackTracking") }
-            .onFailure { Log.w("YTXTube", "watch tracking WEB failed for $videoId", it) }
-            .getOrNull()
-        if (webTracking != null && webTracking.has("videostatsWatchtimeUrl")) {
-            return TrackingFetch(webTracking, "WEB", Account.clientVersion(), "1")
+        // WEB /player returns UNPLAYABLE with no playbackTracking unless the
+        // request carries a current signatureTimestamp (sts). That was the
+        // #54 root cause: tracking fell back to ANDROID/IOS sessions whose
+        // pings are not bound to the signed-in account, so history stayed
+        // local-only. Prefer WEB (account-bound); refresh sts once if stale.
+        fun webTracking(): JSONObject? {
+            val webBody = JSONObject()
+                .put("videoId", videoId)
+                .put(
+                    "playbackContext",
+                    JSONObject().put(
+                        "contentPlaybackContext",
+                        JSONObject()
+                            .put("html5Preference", "HTML5_PREF_WANTS")
+                            .apply { Account.signatureTimestamp()?.let { put("signatureTimestamp", it) } },
+                    ),
+                )
+                .put("contentCheckOk", true)
+                .put("racyCheckOk", true)
+            return runCatching { post("player", webBody).optJSONObject("playbackTracking") }
+                .onFailure { Log.w("YTXTube", "watch tracking WEB failed for $videoId", it) }
+                .getOrNull()
+        }
+        var tracking = webTracking()
+        if (tracking == null || !tracking.has("videostatsWatchtimeUrl")) {
+            Account.refreshConfigIfStale(force = true)
+            tracking = webTracking()
+        }
+        if (tracking != null && tracking.has("videostatsWatchtimeUrl")) {
+            return TrackingFetch(tracking, "WEB", Account.clientVersion(), "1")
         }
         Log.i("YTXTube", "WEB playbackTracking unavailable for $videoId; falling back to ANDROID")
         fetchTrackingWithClient(
@@ -2337,7 +2370,10 @@ object InnerTube {
                     r.code
                 }
                 when {
-                    status in 200..299 -> return
+                    status in 200..299 -> {
+                        Log.i("YTXTubeHistory", "stats ping ok ($status) for $videoId")
+                        return
+                    }
                     (status == 401 || status == 403) && !refreshed -> {
                         refreshed = true
                         Account.refreshConfigIfStale(force = true)
