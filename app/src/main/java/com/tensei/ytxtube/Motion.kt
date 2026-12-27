@@ -51,11 +51,13 @@ object Motion {
 @Composable
 fun rememberReducedMotion(): Boolean {
     val context = LocalContext.current
-    return remember(context) {
+    val systemReduced = remember(context) {
         runCatching {
             Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
         }.getOrDefault(1f) == 0f
     }
+    // Battery/heat saver also calms animations down.
+    return systemReduced || PowerSaver.active
 }
 
 /** YouTube-ish blue, visible on light, dark and video surfaces. */

@@ -1278,10 +1278,11 @@ fun rememberPlayerState(): PlayerState {
         }
     }
 
-    LaunchedEffect(state.isPlaying) {
+    LaunchedEffect(state.isPlaying, PowerSaver.active) {
         while (isActive && state.isPlaying) {
             state.syncFromPlayer()
-            delay(500)
+            // Battery/heat saver: poll position half as often.
+            delay(if (PowerSaver.active) 1_000 else 500)
         }
     }
     return state

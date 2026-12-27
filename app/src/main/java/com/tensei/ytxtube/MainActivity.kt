@@ -347,6 +347,7 @@ fun YtxTubeApp() {
     // feed requests and per-Short extraction.
     LaunchedEffect(Unit) {
         kotlinx.coroutines.delay(2_000)
+        if (PowerSaver.active) return@LaunchedEffect
         runCatching {
             val page = InnerTube.shorts()
             if (page.videos.isNotEmpty()) {
