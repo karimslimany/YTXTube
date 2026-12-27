@@ -154,8 +154,14 @@ fun ScreenHeader(
         Text(
             text = title,
             modifier = Modifier.weight(1f),
+            fontFamily = androidx.compose.ui.text.font.FontFamily(
+                androidx.compose.ui.text.font.Font(
+                    androidx.compose.ui.text.font.DeviceFontFamilyName("sans-serif-condensed"),
+                    weight = FontWeight.Bold,
+                ),
+            ),
             fontWeight = FontWeight.Bold,
-            fontSize = 22.sp,
+            fontSize = 24.sp,
             letterSpacing = (-0.5).sp,
             maxLines = 1,
         )
