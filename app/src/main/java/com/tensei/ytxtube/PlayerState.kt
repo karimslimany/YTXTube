@@ -960,6 +960,7 @@ class PlayerState(private val scope: CoroutineScope) {
 
     fun beginHoldSpeed(): Boolean {
         val player = controller ?: return false
+        if (holdSpeedLocked) { unlockHoldSpeed(); return false }
         if (scrubDragging || speedBeforeHold != null) return false
         if (!player.isPlaying) return false
         speedBeforeHold = player.playbackParameters.speed

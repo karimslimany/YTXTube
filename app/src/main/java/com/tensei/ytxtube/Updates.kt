@@ -219,7 +219,8 @@ class UpdateState(private val scope: CoroutineScope) {
                 val name = asset.optString("name")
                 if (!name.endsWith(".apk", ignoreCase = true)) continue
                 val candidate = asset.optString("browser_download_url")
-                if (candidate.isBlank()) continue
+                // Only ever install APKs from the project's own GitHub releases.
+                if (!candidate.startsWith("https://github.com/Koustubh12345/YTXTube/releases/download/")) continue
                 if (apkUrl == null || name.equals("YTXTube.apk", ignoreCase = true)) {
                     apkUrl = candidate
                     size = asset.optLong("size")

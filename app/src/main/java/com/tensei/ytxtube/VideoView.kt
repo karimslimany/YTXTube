@@ -557,7 +557,7 @@ fun VideoContent(
         if (!scrubbing) {
             SeekBurstPill(burstSide, burstSeconds, burstTaps, burstActive, fullscreen)
         }
-        if (state.holdSpeedActive) {
+        if (state.holdSpeedActive && !state.holdSpeedLocked) {
             HoldSpeedPill(
                 locked = state.holdSpeedLocked,
                 modifier = Modifier.align(Alignment.TopCenter).padding(top = 12.dp),

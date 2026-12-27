@@ -759,19 +759,30 @@ fun ShortsScreen(
                                         val event = withTimeoutOrNull(200) { awaitPointerEvent() }
                                         if (event == null) {
                                             // Held still: 2x, like YouTube.
+                                            // Holding again while locked unlocks.
                                             if (!moved && !holding) {
                                                 holding = true
-                                                is2xSpeed = true
-                                                exo.setPlaybackSpeed(2.0f)
+                                                if (is2xLocked) {
+                                                    is2xLocked = false
+                                                    is2xSpeed = false
+                                                    exo.setPlaybackSpeed(1.0f)
+                                                } else {
+                                                    is2xSpeed = true
+                                                    exo.setPlaybackSpeed(2.0f)
+                                                }
                                             }
                                             continue
                                         }
                                         val change = event.changes.firstOrNull { it.id == down.id } ?: break
                                         val dx = change.position.x - down.position.x
                                         val dy = change.position.y - down.position.y
-                                        if (holding && !is2xLocked && dy > 90f) {
-                                            // Swipe down while holding locks 2x.
-                                            is2xLocked = true
+                                        if (holding) {
+                                            // Consume so the pager does not change
+                                            // page while swipe-down locks 2x.
+                                            change.consume()
+                                            if (!is2xLocked && is2xSpeed && dy > 90f) {
+                                                is2xLocked = true
+                                            }
                                         }
                                         if (!holding && (kotlin.math.abs(dx) > 24f || kotlin.math.abs(dy) > 24f)) {
                                             moved = true
@@ -831,7 +842,7 @@ fun ShortsScreen(
                         )
                     }
 
-                    if ((is2xSpeed || is2xLocked) && index == page) {
+                    if (is2xSpeed && !is2xLocked && index == page) {
                         Box(
                             modifier = Modifier
                                 .align(Alignment.TopCenter)
