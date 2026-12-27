@@ -1228,6 +1228,7 @@ private fun ShortsTopBar(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .padding(WindowInsets.statusBars.asPaddingValues())
             .padding(horizontal = 6.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
