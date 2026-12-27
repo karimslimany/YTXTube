@@ -276,6 +276,14 @@ fun FeedList(
     val list = rememberScrollToTop(scrollToTop)
 
     LaunchedEffect(feed.generation, filterScrollKey) { list.scrollToItem(0) }
+    val previewId by remember {
+        derivedStateOf {
+            if (NetworkSpeed.isMetered()) null
+            else list.layoutInfo.visibleItemsInfo
+                .firstOrNull { it.offset >= -50 && it.key is String && listVideos.any { v -> v.id == it.key } }
+                ?.key as? String
+        }
+    }
     val nearEnd by remember {
         derivedStateOf {
             val last = list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
@@ -312,7 +320,7 @@ fun FeedList(
         var postIndex = 0
         listVideos.chunked(6).forEachIndexed { chunkIndex, chunk ->
             items(chunk, key = { it.id }) { video ->
-                VideoCard(video, onClick = { onOpen(video) }, modifier = Modifier.animateItem())
+                VideoCard(video, onClick = { onOpen(video) }, modifier = Modifier.animateItem(), preview = video.id == previewId)
             }
             if (chunkIndex == 0 && shelfAt >= 0) {
                 item(key = "shorts_shelf") { ShortsShelf(shortsShelf, onOpenShort) }
