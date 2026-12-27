@@ -1,6 +1,7 @@
 package com.tensei.ytxtube
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -317,7 +318,16 @@ fun FeedList(
                         color = c.onSurface,
                         modifier = Modifier
                             .clip(RoundedCornerShape(50))
-                            .background(if (selected) c.onSurface.copy(alpha = 0.18f) else Color.Transparent)
+                            .background(if (selected) Color(0xFF2A1218).copy(alpha = 0.85f) else Color.Transparent)
+                            .then(
+                                if (selected) Modifier.border(
+                                    1.dp,
+                                    androidx.compose.ui.graphics.Brush.horizontalGradient(
+                                        listOf(Color(0xFFFF4D6D).copy(alpha = 0.55f), Color(0xFF8E2434).copy(alpha = 0.35f)),
+                                    ),
+                                    RoundedCornerShape(50),
+                                ) else Modifier,
+                            )
                             .clickable { category = label }
                             .padding(horizontal = 16.dp, vertical = 9.dp),
                     )
