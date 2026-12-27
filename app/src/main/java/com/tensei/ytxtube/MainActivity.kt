@@ -304,7 +304,7 @@ fun YtxTubeApp() {
     val c = MaterialTheme.colorScheme
     val player = rememberPlayerState()
     val scope = rememberCoroutineScope()
-    val appContext = androidx.compose.ui.platform.LocalContext.current
+    val updateContext = androidx.compose.ui.platform.LocalContext.current
     val updateState = remember { UpdateState(scope) }
     LaunchedEffect(Unit) {
         kotlinx.coroutines.delay(1400)
@@ -312,7 +312,7 @@ fun YtxTubeApp() {
     }
     LaunchedEffect(updateState.message) {
         updateState.message?.let {
-            android.widget.Toast.makeText(appContext, it, android.widget.Toast.LENGTH_LONG).show()
+            android.widget.Toast.makeText(updateContext, it, android.widget.Toast.LENGTH_LONG).show()
             updateState.message = null
         }
     }
