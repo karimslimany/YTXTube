@@ -87,6 +87,7 @@ import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Pause
@@ -1025,6 +1026,27 @@ fun MiniPlayer(
 
                 Box(
                     modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 6.dp)
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .background(if (AudioOnly.enabled) c.primary.copy(alpha = 0.85f) else Color.Black.copy(alpha = 0.65f))
+                        .pressable(onClick = {
+                            touched()
+                            state.setAudioOnly(!AudioOnly.enabled)
+                        }),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Headphones,
+                        contentDescription = "Audio only",
+                        tint = Color.White,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
                         .align(Alignment.TopEnd)
                         .padding(end = 6.dp, top = 6.dp)
                         .size(28.dp)
@@ -1101,6 +1123,22 @@ private fun RowScope.MiniDetails(state: PlayerState, interactive: Boolean) {
                 )
             }
             Spacer(Modifier.width(2.dp))
+
+            Box(
+                Modifier
+                    .size(38.dp)
+                    .clip(CircleShape)
+                    .background(if (AudioOnly.enabled) c.primary.copy(alpha = 0.18f) else Color.Transparent)
+                    .pressable(enabled = interactive, onClick = { state.setAudioOnly(!AudioOnly.enabled) }),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    Icons.Rounded.Headphones,
+                    "Audio only",
+                    tint = if (AudioOnly.enabled) c.primary else c.onSurfaceVariant,
+                    modifier = Modifier.size(21.dp)
+                )
+            }
 
             Box(
                 Modifier

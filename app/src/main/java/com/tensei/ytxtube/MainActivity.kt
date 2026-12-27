@@ -169,23 +169,14 @@ class MainActivity : ComponentActivity() {
         setHighestRefreshRate()
     }
 
-    override fun onPause() {
-        super.onPause()
-        shortsPlayerHolder?.pause()
-    }
-
-    override fun onStop() {
-        super.onStop()
-        shortsPlayerHolder?.pause()
-    }
+    // Shorts keep playing audio-only in the background (no PiP).
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
         if (!PipSettings.enabled) return
         val sp = shortsPlayerHolder
         if (sp != null && sp.isPlaying) {
-            // Shorts should not enter PiP or play in background
-            sp.pause()
+            // Shorts: audio-only background playback, never PiP.
             return
         }
         val pip = pipController ?: return
