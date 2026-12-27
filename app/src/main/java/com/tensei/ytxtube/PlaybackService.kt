@@ -389,6 +389,7 @@ private class StreamRecoverer(
 
     private companion object {
         const val PROGRESS_MS = 30_000L
+        const val MAX_ATTEMPTS = 3
     }
 }
 
