@@ -254,24 +254,6 @@ fun SettingsScreen(
                             }
                         }
                     )
-                    SettingsRow(
-                        icon = Icons.Rounded.FileDownload,
-                        title = I18n.t("check_updates", "Check for updates"),
-                        subtitle = I18n.t("check_updates_sub", "New GitHub releases install from inside the app"),
-                        onClick = {
-                            if (checkingUpdate) return@SettingsRow
-                            checkingUpdate = true
-                            updateFeedback = null
-                            scope.launch {
-                                val start = System.currentTimeMillis()
-                                onCheckUpdate()
-                                val elapsed = System.currentTimeMillis() - start
-                                if (elapsed < 1200) delay(1200 - elapsed)
-                                checkingUpdate = false
-                                updateFeedback = "You're on the latest version (${BuildConfig.VERSION_NAME})"
-                            }
-                        },
-                    )
                     val openRepo: (String) -> Unit = { url ->
                         runCatching {
                             context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))

@@ -135,7 +135,7 @@ class MainActivity : ComponentActivity() {
         override fun onReceive(context: android.content.Context?, intent: android.content.Intent?) {
             when (intent?.action) {
                 ACTION_PIP_NEXT -> playerHolder?.skipNext()
-                ACTION_PIP_PREVIOUS -> playerHolder?.skipPrevious()
+                ACTION_PIP_PREVIOUS -> playerHolder?.togglePlay()
                 else -> {
                     // ReVanced-style: headphone under PiP -> close PiP, keep audio only.
                     audioOnlyFromPip = true
@@ -324,14 +324,9 @@ fun YtxTubeApp() {
 
     var channelState by remember { mutableStateOf<ChannelState?>(null) }
     val playlistFeed = remember(openPlaylist?.id) { openPlaylist?.let { lib.playlistFeed(it.id) } }
-    val updateState = remember { UpdateState(scope) }
     val appFlipRotation = remember { androidx.compose.animation.core.Animatable(0f) }
     val appContext = LocalContext.current
 
-    LaunchedEffect(Unit) {
-        kotlinx.coroutines.delay(1_400)
-        updateState.check()
-    }
     // Warm the Shorts feed + the first few stream extractions in the
     // background so opening the Shorts tab is instant instead of waiting on
     // feed requests and per-Short extraction.
@@ -356,13 +351,6 @@ fun YtxTubeApp() {
             runCatching { tvBarFocus.requestFocus() }
         }
     }
-    LaunchedEffect(updateState.message) {
-        updateState.message?.let { message ->
-            android.widget.Toast.makeText(appContext, message, android.widget.Toast.LENGTH_SHORT).show()
-            updateState.message = null
-        }
-    }
-
     val scrollToTop = remember { mutableStateMapOf<Tab, Int>() }
     val reduced = rememberReducedMotion()
     val morph = remember { PlayerMorph(scope) { expanded -> player.expanded = expanded } }
@@ -577,11 +565,10 @@ fun YtxTubeApp() {
         mainActivity?.shortsPlayerHolder?.pause()
         shortsEntry = null
     }
-    BackHandler(enabled = updateState.visible) { updateState.dismiss() }
 
     val canHandleRootBack = !player.expanded && !openSettings && !openAllSubscriptions &&
         tab == Tab.Home && openPlaylist == null && openChannel == null &&
-        !openSearch && !signingIn && !showFullscreen && shortsEntry == null && !updateState.visible
+        !openSearch && !signingIn && !showFullscreen && shortsEntry == null
     BackHandler(enabled = canHandleRootBack) {
         if (isVideoPlaying && pip.supported) {
             val entered = pip.enter(player.videoAspect.takeIf { it > 0 } ?: (16f / 9f))
@@ -842,7 +829,6 @@ fun YtxTubeApp() {
                     }
                 },
                 contentPadding = PaddingValues(bottom = navBottom),
-                onCheckUpdate = { updateState.check(manual = true) },
             )
         }
 
@@ -1148,7 +1134,6 @@ fun YtxTubeApp() {
             }
         }
 
-        UpdateOverlay(updateState, pageBackdrop)
         }
     }
 }
