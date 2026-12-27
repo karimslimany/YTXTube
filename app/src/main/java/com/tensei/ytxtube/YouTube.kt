@@ -434,7 +434,7 @@ object YouTube {
 
 
 
-    private fun uploadedText(textual: String?, date: DateWrapper?): String? {
+    fun uploadedText(textual: String?, date: DateWrapper?): String? {
         val then = date?.offsetDateTime()?.toInstant()
         if (then != null) return relativeTime(then)
         if (textual != null) {

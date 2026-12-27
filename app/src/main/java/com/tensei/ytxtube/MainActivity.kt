@@ -129,7 +129,7 @@ class MainActivity : ComponentActivity() {
         const val ACTION_PIP_AUDIO_ONLY = "com.tensei.ytxtube.PIP_AUDIO_ONLY"
         const val ACTION_PIP_NEXT = "com.tensei.ytxtube.PIP_NEXT"
     }
-    private var audioOnlyFromPip = false
+    internal var audioOnlyFromPip = false
     private val pipAudioReceiver = object : android.content.BroadcastReceiver() {
         override fun onReceive(context: android.content.Context?, intent: android.content.Intent?) {
             when (intent?.action) {
@@ -138,6 +138,7 @@ class MainActivity : ComponentActivity() {
                     // ReVanced-style: headphone under PiP -> close PiP, keep audio only.
                     audioOnlyFromPip = true
                     playerHolder?.setAudioOnly(true)
+                    playerHolder?.controller?.play()
                     moveTaskToBack(true)
                 }
             }
@@ -496,7 +497,7 @@ fun YtxTubeApp() {
         onDispose { mainActivity?.intentHandler = null }
     }
 
-    pip.Bind(onClosed = { player.controller?.pause() })
+    pip.Bind(onClosed = { if (mainActivity?.audioOnlyFromPip != true) player.controller?.pause() })
     val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     val isTabletOrTv = TvMode.isTv || LocalConfiguration.current.smallestScreenWidthDp >= 600
 

@@ -352,7 +352,10 @@ fun ShortsScreen(
     val inPip = pip?.active == true
 
     DisposableEffect(exo) {
-        (context as? MainActivity)?.shortsPlayerHolder = exo
+        (context as? MainActivity)?.also { act ->
+            act.shortsPlayerHolder = exo
+            act.playerHolder?.controller?.pause()
+        }
         onDispose {
             if ((context as? MainActivity)?.shortsPlayerHolder == exo) {
                 (context as? MainActivity)?.shortsPlayerHolder = null
@@ -1067,7 +1070,9 @@ fun ShortsScreen(
                         )
 
 
-                        item.uploaded?.takeIf { it.isNotBlank() }?.let { published ->
+                        (item.uploaded?.takeIf { it.isNotBlank() }
+                            ?: info?.let { YouTube.uploadedText(it.textualUploadDate, it.uploadDate) })
+                            ?.let { published ->
                             Text(
                                 published,
                                 color = Color.White.copy(alpha = 0.92f),
