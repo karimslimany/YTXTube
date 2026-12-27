@@ -372,6 +372,16 @@ fun YtxTubeApp() {
     var miniOffsetX by remember { mutableFloatStateOf(0f) }
     var miniOffsetY by remember { mutableFloatStateOf(0f) }
     var miniDragging by remember { mutableStateOf(false) }
+    val miniAnimX by androidx.compose.animation.core.animateFloatAsState(
+        miniOffsetX,
+        androidx.compose.animation.core.spring(dampingRatio = 0.85f, stiffness = 300f),
+        label = "miniX",
+    )
+    val miniAnimY by androidx.compose.animation.core.animateFloatAsState(
+        miniOffsetY,
+        androidx.compose.animation.core.spring(dampingRatio = 0.85f, stiffness = 300f),
+        label = "miniY",
+    )
     LaunchedEffect(player.current?.id) {
         miniOffsetX = 0f
         miniOffsetY = 0f
@@ -929,19 +939,7 @@ fun YtxTubeApp() {
                     showVideo = !showPlayer && !showFullscreen,
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
-                        .offset {
-                            val animX = if (miniDragging) miniOffsetX else androidx.compose.animation.core.animateFloatAsState(
-                                miniOffsetX,
-                                androidx.compose.animation.core.spring(dampingRatio = 0.85f, stiffness = 300f),
-                                label = "miniX",
-                            ).value
-                            val animY = if (miniDragging) miniOffsetY else androidx.compose.animation.core.animateFloatAsState(
-                                miniOffsetY,
-                                androidx.compose.animation.core.spring(dampingRatio = 0.85f, stiffness = 300f),
-                                label = "miniY",
-                            ).value
-                            IntOffset(animX.roundToInt(), animY.roundToInt())
-                        }
+                        .offset { IntOffset(miniAnimX.roundToInt(), miniAnimY.roundToInt()) }
                         .padding(start = 16.dp, end = 16.dp, bottom = navTop + MiniGap)
                         .widthIn(max = 200.dp)
                         .pointerInput(Unit) {
