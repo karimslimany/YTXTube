@@ -386,12 +386,16 @@ fun VideoCard(video: VideoItem, onClick: () -> Unit, modifier: Modifier = Modifi
             .padding(bottom = 16.dp),
     ) {
         Box(Modifier.fillMaxWidth()) {
-            Thumbnail(
-                video.thumbnail,
-                Modifier.fillMaxWidth().aspectRatio(16f / 9f),
-                radius = 0,
-                videoId = video.id,
-            )
+            if (preview) {
+                InlinePreview(video, Modifier.fillMaxWidth().aspectRatio(16f / 9f))
+            } else {
+                Thumbnail(
+                    video.thumbnail,
+                    Modifier.fillMaxWidth().aspectRatio(16f / 9f),
+                    radius = 0,
+                    videoId = video.id,
+                )
+            }
             DurationPill(video.durationSec, Modifier.align(Alignment.BottomEnd).padding(8.dp), isLive = video.isLive)
             ResumeBar(video.id, Modifier.align(Alignment.BottomStart).padding(horizontal = 2.dp))
         }
@@ -662,5 +666,77 @@ fun CommunityCard(post: CommunityPost, modifier: Modifier = Modifier) {
         }
         Spacer(Modifier.height(12.dp))
         Box(Modifier.fillMaxWidth().height(1.dp).background(c.outlineVariant.copy(alpha = 0.3f)))
+    }
+}
+
+/** Inline muted autoplay preview (Wi-Fi only) with mute / pin shortcuts. */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+@Composable
+fun InlinePreview(video: VideoItem, modifier: Modifier = Modifier) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var muted by remember(video.id) { mutableStateOf(true) }
+    var pinned by remember(video.id) { mutableStateOf(false) }
+    val exo = remember(video.id) {
+        androidx.media3.exoplayer.ExoPlayer.Builder(context).build().apply {
+            volume = 0f
+            repeatMode = androidx.media3.common.Player.REPEAT_MODE_ONE
+        }
+    }
+    DisposableEffect(video.id) { onDispose { exo.release() } }
+    LaunchedEffect(video.id) {
+        val info = withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching { StreamCache.getOrLoad(video.id) }.getOrNull()
+        } ?: return@LaunchedEffect
+        val picked = StreamSelection.pick(info)
+        fun source(url: String): androidx.media3.exoplayer.source.MediaSource {
+            val item = androidx.media3.common.MediaItem.Builder().setUri(url).setMediaId(video.id).build()
+            return androidx.media3.exoplayer.source.ProgressiveMediaSource.Factory(
+                MediaCache.dataSourceFactory(context),
+            ).createMediaSource(item)
+        }
+        val mediaSource = when {
+            picked.muxed?.content?.isNotBlank() == true -> source(picked.muxed.content)
+            picked.video?.content?.isNotBlank() == true && picked.audio?.content?.isNotBlank() == true ->
+                androidx.media3.exoplayer.source.MergingMediaSource(
+                    source(picked.video.content), source(picked.audio.content),
+                )
+            else -> null
+        } ?: return@LaunchedEffect
+        exo.setMediaSource(mediaSource)
+        exo.prepare()
+        exo.play()
+    }
+    LaunchedEffect(muted) { exo.volume = if (muted) 0f else 1f }
+    Box(modifier.background(Color.Black)) {
+        androidx.compose.ui.viewinterop.AndroidView(
+            factory = { ctx -> android.view.SurfaceView(ctx).also { exo.setVideoSurfaceView(it) } },
+            modifier = Modifier.fillMaxSize(),
+        )
+        Column(
+            Modifier.align(Alignment.TopEnd).padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            PreviewShortcutIcon(if (muted) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp) { muted = !muted }
+            PreviewShortcutIcon(Icons.Rounded.PushPin, active = pinned) { pinned = !pinned }
+        }
+    }
+}
+
+@Composable
+private fun PreviewShortcutIcon(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    active: Boolean = false,
+    onClick: () -> Unit,
+) {
+    Box(
+        Modifier
+            .size(44.dp)
+            .clip(CircleShape)
+            .background(if (active) Color.White else Color.Black.copy(alpha = 0.55f))
+            .pressable { onClick() },
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(icon, contentDescription = null, tint = if (active) Color.Black else Color.White, modifier = Modifier.size(22.dp))
     }
 }
