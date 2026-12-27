@@ -48,6 +48,7 @@ class PlayerState(private val scope: CoroutineScope) {
     var current by mutableStateOf<VideoItem?>(null)
         private set
     var details by mutableStateOf<VideoDetails?>(null)
+    val chapters: List<Chapter> get() = Chapters.parse(details?.description)
         private set
     var loading by mutableStateOf(false)
         private set

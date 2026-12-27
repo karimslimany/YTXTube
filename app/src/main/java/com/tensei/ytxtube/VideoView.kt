@@ -757,6 +757,7 @@ fun VideoContent(
             Scrubber(
                 segments = segments,
                 positionMs = state.positionMs,
+                chapterStarts = state.chapters.map { it.startMs },
                 bufferedMs = state.bufferedMs,
                 durationMs = state.durationMs,
                 enabled = interactive,
@@ -783,6 +784,33 @@ fun VideoContent(
             )
         }
         if (scrubbing && scrubPreviewMs != null) {
+            val chapter = Chapters.at(state.chapters, scrubPreviewMs)
+            val hapticView = androidx.compose.ui.platform.LocalView.current
+            var lastChapter by remember { mutableStateOf<String?>(null) }
+            LaunchedEffect(chapter?.title) {
+                if (chapter != null && lastChapter != null && lastChapter != chapter.title) {
+                    hapticView.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
+                }
+                lastChapter = chapter?.title
+            }
+            if (chapter != null) {
+                Box(
+                    Modifier
+                        .align(Alignment.Center)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.72f))
+                        .padding(horizontal = 20.dp, vertical = 12.dp)
+                        .zIndex(12f),
+                ) {
+                    Text(
+                        chapter.title + "  " + formatDuration(scrubPreviewMs),
+                        color = Color.White,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                    )
+                }
+            }
             Box(
                 Modifier
                     .align(Alignment.BottomCenter)
@@ -1712,6 +1740,7 @@ private val FullscreenScrubKnobDragging = 6.dp
 @Composable
 private fun Scrubber(
     segments: List<SponsorBlock.Segment>,
+    chapterStarts: List<Long> = emptyList(),
     positionMs: Long,
     bufferedMs: Long,
     durationMs: Long,
@@ -1813,6 +1842,10 @@ private fun Scrubber(
         drawRoundRect(track, Offset(left, y), Size(trackW, trackH), r)
         drawRoundRect(buffered, Offset(left, y), Size(trackW * bufferedFraction, trackH), r)
         drawRoundRect(playedColor, Offset(left, y), Size(trackW * playedFraction.coerceAtLeast(0f), trackH), r)
+        chapterStarts.forEach { start ->
+            val x = left + trackW * (start.toFloat() / duration).coerceIn(0f, 1f)
+            drawRect(Color.Black, Offset(x - 1.5f, y), Size(3f, trackH))
+        }
         segments.forEach { seg ->
             val x0 = left + trackW * (seg.startMs.toFloat() / duration).coerceIn(0f, 1f)
             val x1 = left + trackW * (seg.endMs.toFloat() / duration).coerceIn(0f, 1f)

@@ -219,3 +219,25 @@ object QueueStore {
         }
     }
 }
+
+data class Chapter(val title: String, val startMs: Long)
+
+/** Chapters from description timestamps; empty when the video has none. */
+object Chapters {
+    fun parse(description: String?): List<Chapter> {
+        if (description.isNullOrBlank()) return emptyList()
+        val regex = Regex("""(?m)^\s*(\d+:\d{2}(?::\d{2})?)\s*[-–—]?\s*(.+)$""")
+        val list = description.lineSequence().mapNotNull { line ->
+            val m = regex.find(line) ?: return@mapNotNull null
+            val parts = m.groupValues[1].split(':').mapNotNull { it.toLongOrNull() }
+            if (parts.size !in 2..3) return@mapNotNull null
+            val ms = parts.fold(0L) { acc, v -> acc * 60 + v } * 1000
+            val title = m.groupValues[2].trim().takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            Chapter(title, ms)
+        }.toList().sortedBy { it.startMs }
+        return if (list.size >= 3 && list.first().startMs <= 10_000) list else emptyList()
+    }
+
+    fun at(chapters: List<Chapter>, positionMs: Long): Chapter? =
+        chapters.lastOrNull { it.startMs <= positionMs }
+}
