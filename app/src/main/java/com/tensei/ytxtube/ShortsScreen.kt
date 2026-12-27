@@ -976,7 +976,7 @@ fun ShortsScreen(
                                 .align(Alignment.BottomEnd)
                                 .padding(
                                     end = 8.dp,
-                                    bottom = bottomInset + 22.dp,
+                                    bottom = bottomInset + 10.dp,
                                 ),
                             item = item,
                             info = info,
@@ -1034,7 +1034,7 @@ fun ShortsScreen(
                                 .padding(
                                     start = 16.dp,
                                     end = 82.dp,
-                                    bottom = bottomInset + 20.dp,
+                                    bottom = bottomInset + 10.dp,
                                 ),
                             item = item,
                             info = info,
@@ -1080,7 +1080,7 @@ fun ShortsScreen(
                                 fontWeight = FontWeight.SemiBold,
                                 modifier = Modifier
                                     .align(Alignment.BottomStart)
-                                    .padding(start = 12.dp, bottom = bottomInset + 34.dp)
+                                    .padding(start = 12.dp, bottom = bottomInset + 24.dp)
                                     .clip(RoundedCornerShape(50))
                                     .background(Color.Black.copy(alpha = 0.45f))
                                     .padding(horizontal = 8.dp, vertical = 3.dp),
@@ -1093,7 +1093,7 @@ fun ShortsScreen(
                                 Modifier
                                     .align(Alignment.BottomStart)
                                     .fillMaxWidth()
-                                    .padding(bottom = bottomInset + 2.dp)
+                                    .padding(bottom = bottomInset + 0.dp)
                                     .height(20.dp)
                                     .pointerInput(duration) {
                                         awaitEachGesture {

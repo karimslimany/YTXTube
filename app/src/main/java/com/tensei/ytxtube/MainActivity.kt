@@ -721,7 +721,7 @@ fun YtxTubeApp() {
                     onBack = { tab = Tab.Home },
                     onSignIn = { signingIn = true },
                     onSearch = { openSearch = true },
-                    bottomInset = navTop + 12.dp,
+                    bottomInset = 0.dp,
                     active = openChannel == null && !openSearch && !openSettings,
                     onOpenChannel = { url ->
                         player.expanded = false
@@ -980,7 +980,7 @@ fun YtxTubeApp() {
                     onBack = { shortsEntry = null },
                     onSignIn = { signingIn = true },
                     onSearch = { openSearch = true },
-                    bottomInset = 12.dp,
+                    bottomInset = 0.dp,
                     startItem = entry,
                     active = openChannel == null && !openSearch,
                     onOpenChannel = { url ->
