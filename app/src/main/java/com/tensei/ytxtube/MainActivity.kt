@@ -969,28 +969,9 @@ fun YtxTubeApp() {
             exit = slideOutVertically(tween(200, easing = Motion.Emphasized)) { it } + fadeOut(tween(140)),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .padding(start = 16.dp, end = 16.dp, bottom = stackBottom + NavLift)
-                .widthIn(max = NavWidth)
-                .fillMaxWidth(),
+            modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
         ) {
-            // The bar renders only the visible tabs (Shorts can be hidden by
-            // the suggestions toggle), so the indicator index and the tab
-            // count must come from that same filtered list — using the full
-            // Tab.entries here shifted the pill one slot off its tab.
-            val visibleTabs = Tab.entries.filter { it != Tab.Shorts || ShortsSuggestionSettings.enabled }
-            LiquidBottomBar(
-                selectedTabIndex = { visibleTabs.indexOf(tab).coerceAtLeast(0) },
-                onTabSelected = { index -> visibleTabs.getOrNull(index)?.let(selectTab) },
-                backdrop = pageBackdrop,
-                tabsCount = visibleTabs.size,
-                isDarkSurface = tab == Tab.Shorts,
-                modifier = Modifier.fillMaxWidth(),
-                focusRequester = tvBarFocus,
-            ) {
-                visibleTabs.forEach { t ->
-                    LiquidNavTab(t, t == tab, isDarkSurface = tab == Tab.Shorts) { selectTab(t) }
-                }
-            }
+            NavPill(selected = tab, onSelect = { selectTab(it) }, modifier = Modifier.fillMaxWidth())
         }
 
 
