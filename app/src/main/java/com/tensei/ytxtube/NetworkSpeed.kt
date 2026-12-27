@@ -102,8 +102,8 @@ object NetworkSpeed {
         else -> "${height}p"
     }
 
-    private const val HEADROOM = 0.65f
-    private const val UNKNOWN_KBPS = 3_000
+    private const val HEADROOM = 0.9f
+    private const val UNKNOWN_KBPS = 8_000
     private const val LINK_ONLY_CAP_KBPS = 20_000
     private const val MIN_BUDGET_KBPS = 300
 

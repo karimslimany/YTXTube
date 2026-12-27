@@ -222,64 +222,6 @@ fun SettingsScreen(
                     )
                 }
 
-                SettingsSectionHeader(I18n.t("about", "About"))
-                SettingsCard {
-                    SettingsRow(
-                        icon = Icons.Rounded.Info,
-                        title = I18n.t("version", "Version"),
-                        subtitle = "YTXTube ${BuildConfig.VERSION_NAME}",
-                        trailing = {
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(Color(0xFF132818))
-                                    .padding(horizontal = 10.dp, vertical = 5.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(6.dp)
-                                            .clip(CircleShape)
-                                            .background(Color(0xFF2ECC71))
-                                    )
-                                    Spacer(Modifier.width(5.dp))
-                                    Text(
-                                        text = I18n.t("up_to_date", "Up to date"),
-                                        color = Color(0xFF2ECC71),
-                                        fontWeight = FontWeight.SemiBold,
-                                        fontSize = 11.sp,
-                                    )
-                                }
-                            }
-                        }
-                    )
-                    val openRepo: (String) -> Unit = { url ->
-                        runCatching {
-                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                        }
-                    }
-                    val ytxRepo = "https://github.com/Koustubh12345/YTXTube"
-                    SettingsRow(
-                        icon = Icons.Rounded.Code,
-                        title = I18n.t("open_source", "Open Source"),
-                        subtitle = I18n.t("open_source_sub", "View source code on GitHub"),
-                        onClick = { openRepo(ytxRepo) },
-                    )
-                    val telegram = "https://t.me/getthefckoutofheree"
-                    val openTelegram: () -> Unit = {
-                        val app = Intent(Intent.ACTION_VIEW, Uri.parse("tg://resolve?domain=getthefckoutofheree"))
-                        val web = Intent(Intent.ACTION_VIEW, Uri.parse(telegram))
-                        runCatching { context.startActivity(app) }
-                            .onFailure { runCatching { context.startActivity(web) } }
-                    }
-                    SettingsRow(
-                        icon = Icons.Rounded.Person,
-                        title = I18n.t("developer", "Developer"),
-                        subtitle = "@getthefckoutofheree",
-                        onClick = openTelegram,
-                    )
-                }
             }
         }
 

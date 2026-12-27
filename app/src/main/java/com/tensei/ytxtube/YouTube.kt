@@ -893,7 +893,7 @@ object StreamSelection {
         // ORIGINAL: otherwise the untagged bucket may BE the original audio
         // and dropping it would leave only dubs to choose from (#57).
         val hasExplicitOriginal = usable.any { it.audioTrackType == AudioTrackType.ORIGINAL }
-        usable.sortedByDescending { it.averageBitrate }.forEach { stream ->
+        usable.sortedByDescending { maxOf(it.averageBitrate, it.bitrate) }.forEach { stream ->
             val key = audioTrackKey(stream)
             if (named && hasExplicitOriginal && key == "default") return@forEach
             byKey.putIfAbsent(key, stream)
@@ -901,8 +901,7 @@ object StreamSelection {
         return byKey.values
             .sortedWith(
                 compareBy<AudioStream> { if (it.audioTrackType == null || it.audioTrackType == AudioTrackType.ORIGINAL) 0 else 1 }
-                    .thenBy { if (it.format == MediaFormat.M4A) 0 else 1 }
-                    .thenByDescending { it.averageBitrate },
+                    .thenByDescending { maxOf(it.averageBitrate, it.bitrate) },
             )
             .map { stream ->
                 val original = stream.audioTrackType == null || stream.audioTrackType == AudioTrackType.ORIGINAL

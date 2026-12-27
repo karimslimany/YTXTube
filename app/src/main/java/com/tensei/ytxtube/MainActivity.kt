@@ -442,6 +442,7 @@ fun YtxTubeApp() {
     val isVideoPlaying = player.isPlaying && !player.isMusicMode
     val isShortsPlaying = (tab == Tab.Shorts || shortsEntry != null) && mainActivity?.shortsPlayerHolder?.isPlaying == true
 
+    LaunchedEffect(player.isPlaying) { pip.setPlaying(player.isPlaying) }
     LaunchedEffect(isVideoPlaying, isShortsPlaying, player.videoAspect) {
         if (isVideoPlaying && !isShortsPlaying) {
             pip.updateAutoPip(true, player.videoAspect.takeIf { it > 0 } ?: (16f / 9f))

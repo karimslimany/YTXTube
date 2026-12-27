@@ -152,6 +152,22 @@ class PipController(private val activity: ComponentActivity) {
     val supported = activity.packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
 
     var videoBounds: Rect? = null
+    var playing: Boolean = true
+        private set
+
+    fun setPlaying(value: Boolean) {
+        if (playing == value) return
+        playing = value
+        if (active && supported) {
+            runCatching {
+                activity.setPictureInPictureParams(
+                    PictureInPictureParams.Builder()
+                        .setActions(listOf(audioOnlyAction(), previousAction(), nextAction()))
+                        .build(),
+                )
+            }
+        }
+    }
 
 
     fun audioOnlyAction(): android.app.RemoteAction {
@@ -185,8 +201,13 @@ class PipController(private val activity: ComponentActivity) {
             android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE,
         )
         return android.app.RemoteAction(
-            android.graphics.drawable.Icon.createWithResource(activity, R.drawable.ic_play_pause),
-            "Play/Pause", "Play or pause", pending,
+            android.graphics.drawable.Icon.createWithResource(
+                activity,
+                if (playing) R.drawable.ic_pause else R.drawable.ic_play_pause,
+            ),
+            if (playing) "Pause" else "Play",
+            if (playing) "Pause" else "Play",
+            pending,
         )
     }
 
