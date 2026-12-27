@@ -939,9 +939,7 @@ fun YtxTubeApp() {
                                 onDragEnd = {
                                     miniDragging = false
                                     val minX = -(screenW - cardWidthPx - 32.dp.toPx())
-                                    miniOffsetX = listOf(minX, minX / 2f, 0f).minByOrNull { kotlin.math.abs(it - miniOffsetX) } ?: 0f
-                                    val minY = -(screenH - 240.dp.toPx())
-                                    miniOffsetY = listOf(minY, minY / 2f, 0f).minByOrNull { kotlin.math.abs(it - miniOffsetY) } ?: 0f
+                                    miniOffsetX = if (miniOffsetX < minX / 2f) minX else 0f
                                 },
                                 onDragCancel = { miniDragging = false },
                             ) { change, dragAmount ->
@@ -950,7 +948,7 @@ fun YtxTubeApp() {
                                 val maxX = 0f
                                 miniOffsetX = (miniOffsetX + dragAmount.x).coerceIn(minX, maxX)
                                 val minY = -(screenH - 240.dp.toPx())
-                                val maxY = 80.dp.toPx()
+                                val maxY = 0f
                                 miniOffsetY = (miniOffsetY + dragAmount.y).coerceIn(minY, maxY)
                             }
                         }
