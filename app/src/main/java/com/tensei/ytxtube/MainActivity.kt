@@ -888,8 +888,7 @@ fun YtxTubeApp() {
                         .padding(start = 0.dp, end = 0.dp, bottom = navTop)
                         .widthIn(max = MiniWidth)
                         .graphicsLayer {
-                            translationX = if (floatDragging) floatX.value else 0f
-                            translationY = (if (floatDragging) floatY.value else 0f) + dismiss.value
+                            translationY = dismiss.value
                             alpha = (if (showPlayer) 0f else 1f) * (1f - (dismiss.value / (dismissDistance * 1.6f)).coerceIn(0f, 1f))
                         }
                         .draggable(
