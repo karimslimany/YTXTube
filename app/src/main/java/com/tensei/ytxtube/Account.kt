@@ -718,7 +718,7 @@ object Account {
     internal fun visitorData() = visitorData
 
     /** Player signature timestamp for WEB /player; refreshes config if unknown. */
-    internal fun signatureTimestamp(): Int? {
+    internal fun playerSignatureTimestamp(): Int? {
         if (signatureTimestamp == null) {
             signatureTimestamp = store?.get(KEY_STS)?.toIntOrNull()
         }
@@ -2213,7 +2213,7 @@ object InnerTube {
                         "contentPlaybackContext",
                         JSONObject()
                             .put("html5Preference", "HTML5_PREF_WANTS")
-                            .apply { Account.signatureTimestamp()?.let { put("signatureTimestamp", it) } },
+                            .apply { Account.playerSignatureTimestamp()?.let { put("signatureTimestamp", it) } },
                     ),
                 )
                 .put("contentCheckOk", true)
