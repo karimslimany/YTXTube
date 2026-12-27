@@ -222,11 +222,11 @@ class UpdateState(private val scope: CoroutineScope) {
                 val candidate = asset.optString("browser_download_url")
                 // Only ever install APKs from the project's own GitHub releases.
                 if (!candidate.startsWith("https://github.com/karimslimany/YTXTube/releases/download/")) continue
-                if (apkUrl == null || name.equals("YTXTube.apk", ignoreCase = true)) {
+                if (apkUrl == null || name.equals("Premium.apk", ignoreCase = true)) {
                     apkUrl = candidate
                     size = asset.optLong("size")
                 }
-                if (name.equals("YTXTube.apk", ignoreCase = true)) break
+                if (name.equals("Premium.apk", ignoreCase = true)) break
             }
             val url = apkUrl ?: return null
             return UpdateInfo(
@@ -245,7 +245,7 @@ class UpdateState(private val scope: CoroutineScope) {
         onProgress: (Float) -> Unit,
     ): File {
         val dir = File(context.cacheDir, "updates").apply { mkdirs() }
-        val target = File(dir, "YTXTube.apk")
+        val target = File(dir, "Premium.apk")
         if (target.exists()) target.delete()
         val request = Request.Builder()
             .url(update.apkUrl)
@@ -395,27 +395,6 @@ fun UpdateOverlay(state: UpdateState, backdrop: Backdrop) {
                         }
                     }
 
-                    Spacer(Modifier.height(16.dp))
-                    Text(
-                        "What's new",
-                        color = c.onSurface,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        update?.notes?.trim()?.ifBlank { RELEASE_NOTES } ?: RELEASE_NOTES,
-                        color = c.onSurface.copy(alpha = 0.92f),
-                        fontSize = 13.5.sp,
-                        lineHeight = 20.sp,
-                        maxLines = 9,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 172.dp)
-                            .verticalScroll(rememberScrollState()),
-                    )
-
                     state.error?.let { message ->
                         Spacer(Modifier.height(12.dp))
                         Text(
@@ -439,7 +418,7 @@ fun UpdateOverlay(state: UpdateState, backdrop: Backdrop) {
                         )
                         Spacer(Modifier.height(7.dp))
                         Text(
-                            "${(state.progress * 100).toInt()}% · downloading YTXTube.apk",
+                            "${(state.progress * 100).toInt()}% · downloading Premium.apk",
                             color = c.onSurfaceVariant,
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.Medium,
