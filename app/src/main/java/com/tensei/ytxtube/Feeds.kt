@@ -308,7 +308,7 @@ fun FeedList(
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                items(listOf("+", "Home", "Subs", "Music", "Live", "Podcasts")) { label ->
+                items(listOf("Home", "Subs", "Music", "Live", "Podcasts")) { label ->
                     val selected = category == label
                     Text(
                         label,
