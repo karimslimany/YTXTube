@@ -1068,6 +1068,24 @@ fun ShortsScreen(
 
 
                         if (duration > 0) {
+                            fun fmtTime(ms: Long): String {
+                                val sec = (ms / 1000).coerceAtLeast(0)
+                                return "%d:%02d".format(sec / 60, sec % 60)
+                            }
+                            Text(
+                                "${fmtTime(if (scrubbing) scrubPosition else position)} / ${fmtTime(duration)}",
+                                color = Color.White.copy(alpha = 0.92f),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier
+                                    .align(Alignment.BottomStart)
+                                    .padding(start = 12.dp, bottom = bottomInset + 34.dp)
+                                    .clip(RoundedCornerShape(50))
+                                    .background(Color.Black.copy(alpha = 0.45f))
+                                    .padding(horizontal = 8.dp, vertical = 3.dp),
+                            )
+                        }
+                        if (duration > 0) {
                             val shownPosition = if (scrubbing) scrubPosition else position
                             val fraction = (shownPosition.toFloat() / duration).coerceIn(0f, 1f)
                             Canvas(
