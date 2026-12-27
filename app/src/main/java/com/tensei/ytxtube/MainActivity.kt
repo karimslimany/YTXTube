@@ -372,16 +372,6 @@ fun YtxTubeApp() {
     var miniOffsetX by remember { mutableFloatStateOf(0f) }
     var miniOffsetY by remember { mutableFloatStateOf(0f) }
     var miniDragging by remember { mutableStateOf(false) }
-    val miniAnimX by androidx.compose.animation.core.animateFloatAsState(
-        miniOffsetX,
-        androidx.compose.animation.core.spring(dampingRatio = 0.85f, stiffness = 300f),
-        label = "miniX",
-    )
-    val miniAnimY by androidx.compose.animation.core.animateFloatAsState(
-        miniOffsetY,
-        androidx.compose.animation.core.spring(dampingRatio = 0.85f, stiffness = 300f),
-        label = "miniY",
-    )
     LaunchedEffect(player.current?.id) {
         miniOffsetX = 0f
         miniOffsetY = 0f
@@ -898,10 +888,11 @@ fun YtxTubeApp() {
                         .padding(start = 0.dp, end = 0.dp, bottom = navTop)
                         .widthIn(max = MiniWidth)
                         .graphicsLayer {
+                            translationX = miniOffsetX
+                            translationY = miniOffsetY + dismiss.value
                             scaleX = if (miniDragging) 0.96f else 1f
                             scaleY = if (miniDragging) 0.96f else 1f
                             shadowElevation = if (miniDragging) 24f else 8f
-                            translationY = dismiss.value
                             alpha = (if (showPlayer) 0f else 1f) * (1f - (dismiss.value / (dismissDistance * 1.6f)).coerceIn(0f, 1f))
                         }
                         .draggable(
@@ -939,7 +930,7 @@ fun YtxTubeApp() {
                     showVideo = !showPlayer && !showFullscreen,
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
-                        .offset { IntOffset(miniAnimX.roundToInt(), miniAnimY.roundToInt()) }
+                        
                         .padding(start = 16.dp, end = 16.dp, bottom = navTop + MiniGap)
                         .widthIn(max = 200.dp)
                         .pointerInput(Unit) {
@@ -964,10 +955,11 @@ fun YtxTubeApp() {
                             }
                         }
                         .graphicsLayer {
+                            translationX = miniOffsetX
+                            translationY = miniOffsetY + dismiss.value
                             scaleX = if (miniDragging) 0.96f else 1f
                             scaleY = if (miniDragging) 0.96f else 1f
                             shadowElevation = if (miniDragging) 24f else 8f
-                            translationY = dismiss.value
                             alpha = (if (showPlayer) 0f else 1f) * (1f - (dismiss.value / (dismissDistance * 1.6f)).coerceIn(0f, 1f))
                         },
                 )
