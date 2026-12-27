@@ -369,7 +369,7 @@ fun PlayerScreen(
                         contentPadding = PaddingValues(bottom = bottom + 32.dp),
                     ) {
                         item(key = "wideMoreTitle") { SectionTitle("More videos") }
-                        val related = details?.related.orEmpty().filterNot(HiddenStore::isHidden)
+                        val related = details?.related.orEmpty()
                         if (related.isNotEmpty()) {
                             items(related, key = { "wide-rel-" + it.id }) { video ->
                                 Box(Modifier.padding(horizontal = 14.dp, vertical = 2.dp)) { VideoRow(video, onClick = { onOpen(video) }) }
@@ -415,7 +415,7 @@ fun PlayerScreen(
                 contentPadding = PaddingValues(bottom = bottom + 32.dp),
             ) {
                 item(key = "info") { VideoDetailsBlock(state, item, details, c, descriptionOpen, { descriptionOpen = !descriptionOpen }, isLiveStream) }
-                val allRelated = details?.related.orEmpty().filterNot(HiddenStore::isHidden)
+                val allRelated = details?.related.orEmpty()
                 val related = when {
                     relatedChip.startsWith("From ") -> allRelated.filter { it.channel.equals(item.channel, ignoreCase = true) }
                     relatedChip == "Related" -> allRelated.filter { !it.channel.equals(item.channel, ignoreCase = true) }

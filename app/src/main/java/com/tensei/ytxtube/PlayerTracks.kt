@@ -98,52 +98,20 @@ object CaptionPreference {
  */
 object VideoGestureSettings {
     private const val KEY_ENABLED = "video_gestures"
-    private const val KEY_SEEK_SECONDS = "double_tap_seek_seconds"
-    private const val KEY_SHOW_LOCK = "show_lock_button"
-
-    /** Choices offered for the double-tap seek step. */
-    val seekChoices = listOf(5, 10, 15, 20, 30)
 
     private var prefs: SharedPreferences? = null
 
     var enabled by mutableStateOf(true)
         private set
 
-    /** Seconds skipped per double-tap side tap. */
-    var doubleTapSeekSeconds by mutableStateOf(10)
-        private set
-
-    /** Show the lock-controls button in the player chrome. */
-    var showLockButton by mutableStateOf(false)
-        private set
-
     fun init(context: Context) {
         prefs = context.getSharedPreferences("playback", Context.MODE_PRIVATE)
         enabled = prefs?.getBoolean(KEY_ENABLED, true) ?: true
-        doubleTapSeekSeconds = (prefs?.getInt(KEY_SEEK_SECONDS, 10) ?: 10)
-            .takeIf { it in seekChoices } ?: 10
-        showLockButton = prefs?.getBoolean(KEY_SHOW_LOCK, false) ?: false
     }
 
     fun set(on: Boolean) {
         enabled = on
         prefs?.edit()?.putBoolean(KEY_ENABLED, on)?.apply()
-    }
-
-    fun setDoubleTapSeekSeconds(seconds: Int) {
-        if (seconds !in seekChoices) return
-        doubleTapSeekSeconds = seconds
-        prefs?.edit()?.putInt(KEY_SEEK_SECONDS, seconds)?.apply()
-    }
-
-    fun cycleDoubleTapSeekSeconds() {
-        val next = seekChoices[(seekChoices.indexOf(doubleTapSeekSeconds) + 1) % seekChoices.size]
-        setDoubleTapSeekSeconds(next)
-    }
-
-    fun setShowLockButton(on: Boolean) {
-        showLockButton = on
-        prefs?.edit()?.putBoolean(KEY_SHOW_LOCK, on)?.apply()
     }
 }
 

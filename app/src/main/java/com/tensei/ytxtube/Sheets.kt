@@ -126,9 +126,9 @@ fun VideoOptionsSheet(video: VideoItem, player: PlayerState, onDismiss: () -> Un
             player.actionMessage = "Video hidden"
             onDismiss()
         }
-        OptionRow(Icons.Rounded.Close, "Block channel") {
-            HiddenStore.hideChannel(video)
-            player.actionMessage = "Channel blocked"
+        OptionRow(Icons.Rounded.Close, "Hide channel") {
+            HiddenStore.hideChannel(video.channel)
+            player.actionMessage = "Channel hidden"
             onDismiss()
         }
         OptionRow(Icons.Rounded.Share, "Share") {
