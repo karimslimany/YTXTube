@@ -2059,10 +2059,12 @@ object InnerTube {
                     else -> like
                 }
                 "subscribeButtonRenderer" -> {
-                    if (obj.has("subscribed")) subscribed = obj.optBoolean("subscribed")
-                    obj.optString("channelId").ifBlank { null }?.let { channelId = it }
+                    // First one is this video's channel; later ones belong
+                    // to related videos and overwrote it with false.
+                    if (subscribed == null && obj.has("subscribed")) subscribed = obj.optBoolean("subscribed")
+                    if (channelId == null) obj.optString("channelId").ifBlank { null }?.let { channelId = it }
                 }
-                "subscriptionStateEntity" -> if (obj.has("subscribed")) subscribed = obj.optBoolean("subscribed")
+                "subscriptionStateEntity" -> if (subscribed == null && obj.has("subscribed")) subscribed = obj.optBoolean("subscribed")
                 "videoOwnerRenderer" -> obj.optJSONObject("navigationEndpoint")?.optJSONObject("browseEndpoint")
                     ?.optString("browseId")?.takeIf { it.startsWith("UC") }?.let { if (channelId == null) channelId = it }
             }

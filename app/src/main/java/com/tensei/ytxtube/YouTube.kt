@@ -265,7 +265,7 @@ object YouTube {
             likes = info.likeCount,
             subscribers = info.uploaderSubscriberCount,
             related = info.relatedItems.filterIsInstance<StreamInfoItem>().mapNotNull { it.toVideoItem() }.let { list ->
-                if (list.size >= 12) list
+                if (list.size >= 25) list
                 else (list + fetchFallbackRelated(id, info.name)).distinctBy { it.id }.filter { it.id != id }
             },
             playable = picked.isPlayable,
@@ -284,7 +284,30 @@ object YouTube {
             // Current WEB /next returns lockupViewModel items, not the old
             // compactVideoRenderer; parseFeed already understands both.
             val fromFeed = InnerTube.parseFeed(next, includeShorts = false).videos
-                .filter { it.id != id }
+                .filter { it.id != id }.toMutableList()
+            // Follow the secondary-results continuation for a full list.
+            var token: String? = null
+            next.walk { key, obj ->
+                if (token == null && key == "continuationCommand") {
+                    token = obj.optString("token").ifBlank { null }
+                }
+            }
+            var rounds = 0
+            while (token != null && fromFeed.size < 30 && rounds < 2) {
+                rounds++
+                val more = runCatching {
+                    InnerTube.postAny("next", org.json.JSONObject().put("continuation", token))
+                }.getOrNull() ?: break
+                fromFeed += InnerTube.parseFeed(more, includeShorts = false).videos
+                    .filter { v -> v.id != id && fromFeed.none { it.id == v.id } }
+                var nextToken: String? = null
+                more.walk { key, obj ->
+                    if (nextToken == null && key == "continuationCommand") {
+                        nextToken = obj.optString("token").ifBlank { null }
+                    }
+                }
+                token = nextToken?.takeIf { it != token }
+            }
             if (fromFeed.isNotEmpty()) return@runCatching fromFeed
             val list = mutableListOf<VideoItem>()
             next.walk { key, obj ->
