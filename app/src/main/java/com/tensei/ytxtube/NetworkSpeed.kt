@@ -4,7 +4,6 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
-import android.os.Build
 
 /**
  * Small, dependency-free bandwidth estimate for the "Auto" quality mode.
@@ -117,14 +116,20 @@ object NetworkSpeed {
         if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) return true
         if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
             // Judge a VPN by the network underneath it, not by the tunnel.
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                val underlying = caps.underlyingNetworks.orEmpty()
-                if (underlying.isNotEmpty()) {
-                    return underlying.any { net ->
-                        cm.getNetworkCapabilities(net)?.let { isCellular(cm, it) } == true
-                    }
+            // getUnderlyingNetworks() is a system API, so instead look at the
+            // other internet networks: Wi-Fi/Ethernet underneath means the
+            // tunnel rides Wi-Fi even if mobile data is also switched on.
+            val underneath = cm.allNetworks.mapNotNull { cm.getNetworkCapabilities(it) }
+                .filter {
+                    it.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                        !it.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
                 }
-            }
+            if (underneath.any {
+                    it.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                        it.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+                }
+            ) return false
+            if (underneath.any { it.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) }) return true
             return cm.isActiveNetworkMetered
         }
         return false
