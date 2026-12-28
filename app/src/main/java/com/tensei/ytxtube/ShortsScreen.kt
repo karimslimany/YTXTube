@@ -43,20 +43,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.material.icons.rounded.MoreHoriz
-import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.Autorenew
-import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.ThumbDown
 import androidx.compose.material.icons.rounded.VolumeOff
 import androidx.compose.material.icons.rounded.VolumeUp
-import androidx.compose.material.icons.outlined.BookmarkBorder
-import androidx.compose.material.icons.outlined.FavoriteBorder
-import androidx.compose.material.icons.automirrored.outlined.Reply
-import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.ThumbDown
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -84,6 +75,12 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
@@ -434,11 +431,6 @@ fun ShortsScreen(
         }
     }
 
-    fun pauseForOverlay() {
-        overlayWasPlaying = exo.playWhenReady
-        if (overlayWasPlaying) exo.pause()
-    }
-
     fun resumeAfterOverlayPanel() {
         if (overlayWasPlaying && active) exo.playWhenReady = true
         overlayWasPlaying = false
@@ -638,9 +630,12 @@ fun ShortsScreen(
                 }
             }
         } else {
+            val pagerFraction by animateFloatAsState(
+                if (commentsOpen) 0.38f else 1f, tween(300), label = "pagerFraction",
+            )
             VerticalPager(
                 state = pager,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.fillMaxWidth().fillMaxHeight(pagerFraction).align(Alignment.TopCenter),
                 beyondViewportPageCount = 1,
                 pageSpacing = 0.dp,
             ) { index ->
@@ -1031,11 +1026,8 @@ fun ShortsScreen(
                             }
                     }
 
-                    if (index == page && !inPip) {
+                    if (index == page && !inPip && !commentsOpen) {
                         ShortsTopBar(
-                            onSparkles = {
-                                Toast.makeText(context, "AI summary isn't available yet.", Toast.LENGTH_SHORT).show()
-                            },
                             onSearch = onSearch,
                             menuOpen = menuOpen,
                             onMenuOpenChange = { menuOpen = it },
@@ -1051,14 +1043,14 @@ fun ShortsScreen(
                         )
                     }
 
-                    if (index == page && !inPip) {
+                    if (index == page && !inPip && !commentsOpen) {
                         val currentLikeCount = if (likeCount >= 0) (likeCount + likeBump).coerceAtLeast(0L) else if (liked) 1L else -1L
                         ShortsRail(
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)
                                 .padding(
                                     end = 8.dp,
-                                    bottom = bottomPad + 14.dp,
+                                    bottom = bottomPad + 36.dp,
                                 ),
                             item = item,
                             info = info,
@@ -1091,7 +1083,6 @@ fun ShortsScreen(
                             },
                             onShare = { share(item) },
                             onComments = {
-                                pauseForOverlay()
                                 comments.load(item.id)
                                 commentsOpen = true
                             },
@@ -1136,7 +1127,7 @@ fun ShortsScreen(
                                 .padding(
                                     start = 16.dp,
                                     end = 76.dp,
-                                    bottom = bottomPad + 14.dp,
+                                    bottom = bottomPad + 36.dp,
                                 ),
                             item = item,
                             info = info,
@@ -1181,7 +1172,7 @@ fun ShortsScreen(
                                 Modifier
                                     .align(Alignment.BottomStart)
                                     .fillMaxWidth()
-                                    .padding(bottom = bottomPad + 6.dp)
+                                    .padding(bottom = bottomPad + 4.dp)
                                     .height(20.dp)
                                     .pointerInput(duration) {
                                         awaitEachGesture {
@@ -1275,7 +1266,7 @@ fun ShortsScreen(
         if (commentsOpen) {
             CommentsPanel(
                 state = comments,
-                partialTop = 0.dp,
+                partialTop = LocalConfiguration.current.screenHeightDp.dp * 0.38f,
                 onClose = {
                     commentsOpen = false
                     resumeAfterOverlayPanel()
@@ -1288,9 +1279,96 @@ fun ShortsScreen(
     }
 }
 
+
+// One consistent outlined icon set for Shorts, drawn with a single
+// stroke width and optical size like the original YouTube rail,
+// instead of mismatched Material glyphs.
+private enum class ShortsGlyph { Heart, Comment, Bookmark, Share, Remix, Search, More }
+
+@Composable
+private fun ShortsGlyphIcon(
+    glyph: ShortsGlyph,
+    tint: Color,
+    filled: Boolean = false,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier) {
+        val u = size.width / 24f
+        fun x(v: Float) = v * u
+        val stroke = Stroke(width = 1.85f * u, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        fun draw(path: Path, fill: Boolean = false) {
+            if (fill) drawPath(path, tint) else drawPath(path, tint, style = stroke)
+        }
+        when (glyph) {
+            ShortsGlyph.Heart -> draw(Path().apply {
+                moveTo(x(12f), x(20.3f))
+                cubicTo(x(7f), x(16.3f), x(3.6f), x(13.1f), x(3.6f), x(9.7f))
+                cubicTo(x(3.6f), x(7.1f), x(5.5f), x(5.2f), x(7.9f), x(5.2f))
+                cubicTo(x(9.5f), x(5.2f), x(11f), x(6f), x(12f), x(7.2f))
+                cubicTo(x(13f), x(6f), x(14.5f), x(5.2f), x(16.1f), x(5.2f))
+                cubicTo(x(18.5f), x(5.2f), x(20.4f), x(7.1f), x(20.4f), x(9.7f))
+                cubicTo(x(20.4f), x(13.1f), x(17f), x(16.3f), x(12f), x(20.3f))
+                close()
+            }, fill = filled)
+            ShortsGlyph.Comment -> {
+                draw(Path().apply {
+                    moveTo(x(6f), x(4.5f))
+                    lineTo(x(18f), x(4.5f))
+                    quadraticBezierTo(x(19.5f), x(4.5f), x(19.5f), x(6f))
+                    lineTo(x(19.5f), x(14f))
+                    quadraticBezierTo(x(19.5f), x(15.5f), x(18f), x(15.5f))
+                    lineTo(x(9.8f), x(15.5f))
+                    lineTo(x(5f), x(19.5f))
+                    lineTo(x(5f), x(6f))
+                    quadraticBezierTo(x(5f), x(4.5f), x(6f), x(4.5f))
+                    close()
+                })
+                drawLine(tint, Offset(x(8.6f), x(9f)), Offset(x(15.4f), x(9f)), strokeWidth = 1.85f * u, cap = StrokeCap.Round)
+                drawLine(tint, Offset(x(8.6f), x(12.2f)), Offset(x(13.2f), x(12.2f)), strokeWidth = 1.85f * u, cap = StrokeCap.Round)
+            }
+            ShortsGlyph.Bookmark -> draw(Path().apply {
+                moveTo(x(7f), x(4f))
+                lineTo(x(17f), x(4f))
+                lineTo(x(17f), x(20f))
+                lineTo(x(12f), x(16.2f))
+                lineTo(x(7f), x(20f))
+                close()
+            }, fill = filled)
+            ShortsGlyph.Share -> draw(Path().apply {
+                moveTo(x(13.5f), x(4.5f))
+                lineTo(x(20f), x(11f))
+                lineTo(x(13.5f), x(17.5f))
+                lineTo(x(13.5f), x(13.6f))
+                cubicTo(x(9f), x(13.6f), x(6f), x(15.2f), x(4.5f), x(18.8f))
+                cubicTo(x(4.8f), x(12.6f), x(7.6f), x(9.1f), x(13.5f), x(8.6f))
+                close()
+            })
+            ShortsGlyph.Remix -> {
+                val rect = Rect(x(5.2f), x(5.2f), x(18.8f), x(18.8f))
+                draw(Path().apply { arcTo(rect, 195f, 145f, false) })
+                draw(Path().apply {
+                    moveTo(x(18.2f), x(6.1f)); lineTo(x(18.1f), x(9.9f)); lineTo(x(14.7f), x(8.7f))
+                })
+                draw(Path().apply { arcTo(rect, 15f, 145f, false) })
+                draw(Path().apply {
+                    moveTo(x(5.8f), x(17.9f)); lineTo(x(5.9f), x(14.1f)); lineTo(x(9.3f), x(15.3f))
+                })
+            }
+            ShortsGlyph.Search -> {
+                drawCircle(tint, radius = x(6f), center = Offset(x(10.8f), x(10.8f)), style = stroke)
+                drawLine(tint, Offset(x(15.3f), x(15.3f)), Offset(x(20f), x(20f)), strokeWidth = 1.85f * u, cap = StrokeCap.Round)
+            }
+            ShortsGlyph.More -> {
+                for (cx in listOf(5.5f, 12f, 18.5f)) {
+                    drawCircle(tint, radius = x(1.55f), center = Offset(x(cx), x(12f)))
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun ShortsTopBar(
-    onSparkles: () -> Unit,
     onSearch: () -> Unit,
     menuOpen: Boolean,
     onMenuOpenChange: (Boolean) -> Unit,
@@ -1309,11 +1387,10 @@ private fun ShortsTopBar(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.End,
     ) {
-        ShortsCircleButton(Icons.Rounded.AutoAwesome, "AI summary", onSparkles)
-        ShortsCircleButton(Icons.Rounded.Search, "Search", onSearch)
+        ShortsCircleButton(ShortsGlyph.Search, "Search", onSearch)
         Box {
             ShortsCircleButton(
-                Icons.Rounded.MoreHoriz,
+                ShortsGlyph.More,
                 "More options",
                 { onMenuOpenChange(true) },
                 loading = refreshing,
@@ -1363,7 +1440,7 @@ private fun ShortsTopBar(
 
 @Composable
 private fun ShortsCircleButton(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    glyph: ShortsGlyph,
     label: String,
     onClick: () -> Unit,
     loading: Boolean = false,
@@ -1383,7 +1460,7 @@ private fun ShortsCircleButton(
                 strokeWidth = 2.dp,
             )
         } else {
-            Icon(icon, contentDescription = label, tint = Color.White, modifier = Modifier.size(26.dp))
+            ShortsGlyphIcon(glyph, Color.White, modifier = Modifier.size(27.dp))
         }
     }
 }
@@ -1413,25 +1490,27 @@ private fun ShortsRail(
         // Image rail: bare thin outlined icons, no circle background,
         // count/label tight underneath each icon.
         ShortsAction(
-            icon = if (liked) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder,
+            glyph = ShortsGlyph.Heart,
             label = countLabel(likeCount, I18n.t("like", "Like")),
             tint = if (liked) Color(0xFFFF0033) else Color.White,
+            filled = liked,
             active = liked,
             onClick = onLike,
         )
         ShortsAction(
-            Icons.Outlined.ChatBubbleOutline,
+            ShortsGlyph.Comment,
             countLabel(commentCount, I18n.t("comments", "Comments")),
             onClick = onComments,
         )
         ShortsAction(
-            icon = if (saved) Icons.Rounded.Bookmark else Icons.Outlined.BookmarkBorder,
+            glyph = ShortsGlyph.Bookmark,
             label = I18n.t(if (saved) "saved" else "save", if (saved) "Saved" else "Save"),
+            filled = saved,
             active = saved,
             onClick = onSave,
         )
-        ShortsAction(Icons.AutoMirrored.Outlined.Reply, I18n.t("share", "Share"), onClick = onShare)
-        ShortsAction(Icons.Rounded.Autorenew, I18n.t("remix", "Remix"), onClick = onRemix)
+        ShortsAction(ShortsGlyph.Share, I18n.t("share", "Share"), onClick = onShare)
+        ShortsAction(ShortsGlyph.Remix, I18n.t("remix", "Remix"), onClick = onRemix)
         // Audio/channel thumbnail: small rounded square with a music
         // badge, as at the bottom of the image rail.
         Box(
@@ -1473,9 +1552,10 @@ private fun ShortsRail(
 
 @Composable
 private fun ShortsAction(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    glyph: ShortsGlyph,
     label: String,
     tint: Color = Color.White,
+    filled: Boolean = false,
     active: Boolean = false,
     onClick: () -> Unit,
 ) {
@@ -1490,12 +1570,12 @@ private fun ShortsAction(
             .pressable(onClick = onClick)
             .padding(horizontal = 6.dp, vertical = 2.dp),
     ) {
-        Icon(
-            icon,
-            contentDescription = label,
-            tint = tint,
+        ShortsGlyphIcon(
+            glyph,
+            tint,
+            filled = filled,
             modifier = Modifier
-                .size(30.dp)
+                .size(29.dp)
                 .graphicsLayer {
                     scaleX = scale
                     scaleY = scale
