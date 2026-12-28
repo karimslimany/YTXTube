@@ -58,7 +58,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
@@ -252,16 +251,23 @@ class UpdateState(private val scope: CoroutineScope) {
                     if (name.equals("Premium.apk", ignoreCase = true)) break
                 }
                 val url = apkUrl ?: continue
+                // The release body is the changelog (generated from the
+                // commits in that release by the workflow). Older releases
+                // carry a fixed generic body; treat that as no notes so
+                // the commit-subject fallback below fills real changes.
+                val bodyNotes = json.optString("body").trim()
+                    .takeUnless { it.contains("Fixed Shorts — plays instantly") }
+                    .orEmpty()
                 best = UpdateInfo(
                     version = version,
                     tag = tag,
-                    notes = "",
+                    notes = bodyNotes,
                     apkUrl = url,
                     sizeBytes = size,
                 )
             }
             val found = best ?: return@use null
-            if (isNewer(found.version, BuildConfig.VERSION_NAME)) {
+            if (isNewer(found.version, BuildConfig.VERSION_NAME) && found.notes.isBlank()) {
                 found.copy(notes = latestChanges())
             } else {
                 found
@@ -286,29 +292,51 @@ class UpdateState(private val scope: CoroutineScope) {
                 val xml = response.body?.string().orEmpty()
                 var best: UpdateInfo? = null
                 val tagPattern = Regex("/(v\\d+(?:\\.\\d+)+)")
-                for (match in tagPattern.findAll(xml)) {
-                    val tag = match.groupValues[1]
+                // Each Atom entry carries the release body in <content>;
+                // keep it as the changelog so this fallback path shows
+                // What's New too, not just the version.
+                for (entry in xml.split("<entry>").drop(1)) {
+                    val tag = tagPattern.find(entry)?.groupValues?.get(1) ?: continue
                     val version = tag.removePrefix("v").trim()
                     val currentBest = best
                     if (currentBest != null && !isNewer(version, currentBest.version)) continue
+                    val rawContent = Regex("(?s)<content[^>]*>(.*?)</content>")
+                        .find(entry)?.groupValues?.get(1).orEmpty()
+                    val notes = rawContent
+                        .replace("&lt;", "<").replace("&gt;", ">")
+                        .replace("&quot;", "\"").replace("&#39;", "'")
+                        .replace("&amp;", "&")
+                        .replace(Regex("(?i)<br\\s*/?>|</p>|</li>"), "\n")
+                        .replace(Regex("<[^>]+>"), "")
+                        .lineSequence().map { it.trim() }.filter { it.isNotBlank() }
+                        .joinToString("\n")
+                        .takeUnless { it.contains("Fixed Shorts — plays instantly") }
+                        .orEmpty()
                     best = UpdateInfo(
                         version = version,
                         tag = tag,
-                        notes = "",
+                        notes = notes,
                         apkUrl = "https://github.com/karimslimany/YTXTube/releases/download/$tag/YTXTube.apk",
                         sizeBytes = 0L,
                     )
                 }
-                best
+                val found = best
+                if (found != null && isNewer(found.version, BuildConfig.VERSION_NAME) && found.notes.isBlank()) {
+                    found.copy(notes = latestChanges())
+                } else {
+                    found
+                }
             }
         }.getOrNull()
     }
 
     private fun latestChanges(): String {
+        val bust = System.currentTimeMillis()
         val request = Request.Builder()
-            .url("https://api.github.com/repos/karimslimany/YTXTube/commits?sha=fix/original-audio-online-history-modern-player&per_page=8")
+            .url("https://api.github.com/repos/karimslimany/YTXTube/commits?sha=fix/original-audio-online-history-modern-player&per_page=8&_=$bust")
             .header("Accept", "application/vnd.github+json")
-            .header("User-Agent", "Premium/${BuildConfig.VERSION_NAME}")
+            .header("Cache-Control", "no-cache")
+            .header("User-Agent", "YTXTube/${BuildConfig.VERSION_NAME}")
             .build()
         return runCatching {
             Net.client.newCall(request).execute().use { response ->
@@ -491,9 +519,7 @@ fun UpdateOverlay(state: UpdateState, backdrop: Backdrop) {
                             color = c.onSurface.copy(alpha = 0.92f),
                             fontSize = 13.5.sp,
                             lineHeight = 20.sp,
-                            maxLines = 9,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.fillMaxWidth().heightIn(max = 172.dp).verticalScroll(rememberScrollState()),
+                            modifier = Modifier.fillMaxWidth().heightIn(max = 220.dp).verticalScroll(rememberScrollState()),
                         )
                     }
 
