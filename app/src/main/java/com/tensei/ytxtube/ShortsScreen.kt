@@ -55,8 +55,8 @@ import androidx.compose.material.icons.rounded.ThumbUp
 import androidx.compose.material.icons.rounded.VolumeOff
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material.icons.outlined.Download
-import androidx.compose.material.icons.outlined.ModeComment
-import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.automirrored.outlined.Reply
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.ThumbDown
 import androidx.compose.material.icons.outlined.ThumbUp
 import androidx.compose.material3.CircularProgressIndicator
@@ -615,7 +615,7 @@ fun ShortsScreen(
     // Progress/details/rail sit above the system navigation bar, not
     // under it: callers pass 0, so add the real nav inset here.
     val navInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val bottomPad = bottomInset + navInset
+    val bottomPad = bottomInset + maxOf(navInset, 18.dp)
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         if (feed.videos.isEmpty()) {
@@ -986,7 +986,7 @@ fun ShortsScreen(
                                 .align(Alignment.BottomEnd)
                                 .padding(
                                     end = 8.dp,
-                                    bottom = bottomPad + 24.dp,
+                                    bottom = bottomPad + 30.dp,
                                 ),
                             item = item,
                             info = info,
@@ -1058,10 +1058,12 @@ fun ShortsScreen(
                                 .padding(
                                     start = 16.dp,
                                     end = 82.dp,
-                                    bottom = bottomPad + 24.dp,
+                                    bottom = bottomPad + 30.dp,
                                 ),
                             item = item,
                             info = info,
+                            published = item.uploaded?.takeIf { it.isNotBlank() }
+                                ?: info?.let { YouTube.uploadedText(it.textualUploadDate, it.uploadDate) },
                             subscribed = subscribed,
                             onSubscribe = {
                                 if (!requireSignIn()) return@ShortsDetails
@@ -1101,7 +1103,7 @@ fun ShortsScreen(
                                 Modifier
                                     .align(Alignment.BottomStart)
                                     .fillMaxWidth()
-                                    .padding(bottom = bottomPad + 2.dp)
+                                    .padding(bottom = bottomPad + 6.dp)
                                     .height(20.dp)
                                     .pointerInput(duration) {
                                         awaitEachGesture {
@@ -1149,13 +1151,11 @@ fun ShortsScreen(
                                     strokeWidth = stroke,
                                     cap = StrokeCap.Round,
                                 )
-                                if (scrubbing) {
-                                    drawCircle(
-                                        Color(0xFFFF0033),
-                                        radius = 5.5.dp.toPx(),
-                                        center = Offset(size.width * fraction, y),
-                                    )
-                                }
+                                drawCircle(
+                                    Color(0xFFFF0033),
+                                    radius = if (scrubbing) 5.5.dp.toPx() else 3.5.dp.toPx(),
+                                    center = Offset(size.width * fraction, y),
+                                )
                             }
                         }
                     }
@@ -1307,7 +1307,7 @@ private fun ShortsRail(
     Column(
         modifier = modifier,
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         // YouTube rail: outlined icon when inactive, filled when active,
         // so a tap is unmistakable.
@@ -1323,8 +1323,8 @@ private fun ShortsRail(
             active = disliked,
             onClick = onDislike,
         )
-        ShortsAction(Icons.Outlined.ModeComment, I18n.t("comments", "Comments"), onClick = onComments)
-        ShortsAction(Icons.Outlined.Share, I18n.t("share", "Share"), onClick = onShare)
+        ShortsAction(Icons.Outlined.ChatBubbleOutline, I18n.t("comments", "Comments"), onClick = onComments)
+        ShortsAction(Icons.AutoMirrored.Outlined.Reply, I18n.t("share", "Share"), onClick = onShare)
         ShortsAction(Icons.Outlined.Download, I18n.t("download", "Download"), onClick = onDownload)
     }
 }
@@ -1345,7 +1345,7 @@ private fun ShortsAction(
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Box(
             Modifier
-                .size(48.dp)
+                .size(44.dp)
                 .graphicsLayer {
                     scaleX = scale
                     scaleY = scale
@@ -1355,13 +1355,13 @@ private fun ShortsAction(
                 .background(Color.White.copy(alpha = if (active) 0.28f else 0.14f)),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(24.dp))
+            Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(22.dp))
         }
-        Spacer(Modifier.height(4.dp))
+        Spacer(Modifier.height(2.dp))
         Text(
             label,
             color = Color.White,
-            fontSize = 12.sp,
+            fontSize = 11.5.sp,
             fontWeight = FontWeight.Medium,
             maxLines = 1,
         )
@@ -1373,6 +1373,7 @@ private fun ShortsDetails(
     modifier: Modifier,
     item: VideoItem,
     info: StreamInfo?,
+    published: String?,
     subscribed: Boolean,
     onSubscribe: () -> Unit,
     onOpenChannel: () -> Unit,
@@ -1443,6 +1444,14 @@ private fun ShortsDetails(
                 fontSize = 11.5.sp,
                 fontWeight = FontWeight.SemiBold,
             )
+            if (!published.isNullOrBlank()) {
+                Text(
+                    "  ·  $published",
+                    color = Color.White.copy(alpha = 0.75f),
+                    fontSize = 11.5.sp,
+                    maxLines = 1,
+                )
+            }
         }
     }
 }
