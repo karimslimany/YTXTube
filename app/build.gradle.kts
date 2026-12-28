@@ -15,33 +15,26 @@ android {
         applicationId = "com.tensei.ytxtube"
         minSdk = 24
         targetSdk = 36
-        versionCode = 2384
-        versionName = "2.3.6.28"
+        versionCode = 2385
+        versionName = "2.3.6.29"
     }
 
     signingConfigs {
         create("release") {
-            // Preferred: private keystore supplied only via CI secrets
-            // (YTXTUBE_KEYSTORE_BASE64 + passwords). The committed
-            // release.keystore is the legacy fallback until Karim adds the
-            // secrets; once they exist this branch signs with the private
-            // key and the committed file + fallback passwords get deleted.
-            val secretKeystore = System.getenv("YTXTUBE_KEYSTORE_BASE64")?.takeIf { it.isNotBlank() }?.let { encoded ->
-                val decoded = Base64.getDecoder().decode(encoded)
-                val tmp = File(rootDir, "app/build/signing/release.jks")
-                tmp.parentFile.mkdirs()
-                tmp.writeBytes(decoded)
-                tmp
-            }
-            val keystoreFile = secretKeystore ?: file("release.keystore")
-            if (keystoreFile.exists()) {
-                storeFile = keystoreFile
-                storePassword = System.getenv("YTXTUBE_KEYSTORE_PASSWORD")
-                    ?: System.getenv("KEYSTORE_PASSWORD") ?: "android"
-                keyAlias = System.getenv("YTXTUBE_KEY_ALIAS")
-                    ?: System.getenv("KEY_ALIAS") ?: "androiddebugkey"
-                keyPassword = System.getenv("YTXTUBE_KEY_PASSWORD")
-                    ?: System.getenv("KEY_PASSWORD") ?: "android"
+            // Release signing ONLY from CI secrets. No committed keystore,
+            // no fallback passwords: build fails clearly if secrets missing.
+            val b64 = System.getenv("YTXTUBE_KEYSTORE_BASE64")
+            val ksPass = System.getenv("YTXTUBE_KEYSTORE_PASSWORD")
+            val alias = System.getenv("YTXTUBE_KEY_ALIAS")
+            val keyPass = System.getenv("YTXTUBE_KEY_PASSWORD")
+            if (!b64.isNullOrBlank()) {
+                val ksFile = File(rootDir, "app/build/signing/release.jks")
+                ksFile.parentFile.mkdirs()
+                ksFile.writeBytes(Base64.getDecoder().decode(b64.trim()))
+                storeFile = ksFile
+                storePassword = ksPass ?: error("YTXTUBE_KEYSTORE_PASSWORD is missing")
+                keyAlias = alias ?: error("YTXTUBE_KEY_ALIAS is missing")
+                keyPassword = keyPass ?: error("YTXTUBE_KEY_PASSWORD is missing")
                 enableV1Signing = false
                 enableV2Signing = true
                 enableV3Signing = true
@@ -62,9 +55,7 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            signingConfig = signingConfigs.findByName("release")?.takeIf {
-                !System.getenv("YTXTUBE_KEYSTORE_BASE64").isNullOrBlank() || file("release.keystore").exists()
-            } ?: signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName("release")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
