@@ -214,7 +214,18 @@ object Downloads {
         prefs.edit().remove(KEY_CUSTOM_DIR).apply()
     }
 
-    fun fileFor(name: String): File = File(dir, name)
+    // A video id is only ever [A-Za-z0-9_-]; anything else (restored or
+    // tampered state) must never reach a file path unsanitized.
+    private fun safeId(id: String): String =
+        id.replace(Regex("[^A-Za-z0-9_-]"), "_").take(64).ifBlank { "video" }
+
+    /** Canonical-path guard: the resolved file must stay inside [dir]. */
+    fun fileFor(name: String): File {
+        val base = dir.canonicalFile
+        val candidate = File(base, name).canonicalFile
+        require(candidate.path.startsWith(base.path + File.separator)) { "Invalid download path" }
+        return candidate
+    }
 
 
     suspend fun options(id: String): List<DownloadOption> = withContext(Dispatchers.IO) {
@@ -1192,15 +1203,15 @@ object Downloads {
             .replace(Regex("\\s+"), " ")
             .trim()
             .take(64)
-            .ifBlank { video.id }
-        if (height == 0) return "$safe [Audio] ${video.id}.m4a"
+            .ifBlank { safeId(video.id) }
+        if (height == 0) return "$safe [Audio] ${safeId(video.id)}.m4a"
         val hdrTag = if (hdr) " HDR" else ""
         val extension = if (container == "webm") "webm" else "mp4"
-        return "$safe [${height}p$hdrTag] ${video.id}.$extension"
+        return "$safe [${height}p$hdrTag] ${safeId(video.id)}.$extension"
     }
 
     private fun workFile(task: DownloadTask, kind: String): File =
-        File(dir, "${task.videoId}_${task.height}_$kind.part")
+        fileFor("${safeId(task.videoId)}_${task.height}_$kind.part")
 
     private fun deleteWork(task: DownloadTask) {
         workFile(task, "video").delete()
@@ -1344,7 +1355,7 @@ object Downloads {
         runCatching {
             withContext(Dispatchers.IO) {
                 val thumbsDir = File(dir, "thumbs").apply { mkdirs() }
-                val out = File(thumbsDir, "${task.videoId}.jpg")
+                val out = File(thumbsDir, "${safeId(task.videoId)}.jpg")
                 if (!out.exists() || out.length() == 0L) {
                     val request = Request.Builder().url(url).header("User-Agent", Net.USER_AGENT).build()
                     downloadClient.newCall(request).execute().use { response ->

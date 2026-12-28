@@ -12,18 +12,33 @@ android {
         applicationId = "com.tensei.ytxtube"
         minSdk = 24
         targetSdk = 36
-        versionCode = 2383
-        versionName = "2.3.6.27"
+        versionCode = 2384
+        versionName = "2.3.6.28"
     }
 
     signingConfigs {
         create("release") {
-            val keystoreFile = file("release.keystore")
+            // Preferred: private keystore supplied only via CI secrets
+            // (YTXTUBE_KEYSTORE_BASE64 + passwords). The committed
+            // release.keystore is the legacy fallback until Karim adds the
+            // secrets; once they exist this branch signs with the private
+            // key and the committed file + fallback passwords get deleted.
+            val secretKeystore = System.getenv("YTXTUBE_KEYSTORE_BASE64")?.takeIf { it.isNotBlank() }?.let { encoded ->
+                val decoded = java.util.Base64.getDecoder().decode(encoded)
+                val tmp = java.io.File(layout.buildDirectory.get().asFile, "signing/release.jks")
+                tmp.parentFile.mkdirs()
+                tmp.writeBytes(decoded)
+                tmp
+            }
+            val keystoreFile = secretKeystore ?: file("release.keystore")
             if (keystoreFile.exists()) {
                 storeFile = keystoreFile
-                storePassword = System.getenv("KEYSTORE_PASSWORD") ?: "android"
-                keyAlias = System.getenv("KEY_ALIAS") ?: "androiddebugkey"
-                keyPassword = System.getenv("KEY_PASSWORD") ?: "android"
+                storePassword = System.getenv("YTXTUBE_KEYSTORE_PASSWORD")
+                    ?: System.getenv("KEYSTORE_PASSWORD") ?: "android"
+                keyAlias = System.getenv("YTXTUBE_KEY_ALIAS")
+                    ?: System.getenv("KEY_ALIAS") ?: "androiddebugkey"
+                keyPassword = System.getenv("YTXTUBE_KEY_PASSWORD")
+                    ?: System.getenv("KEY_PASSWORD") ?: "android"
                 enableV1Signing = false
                 enableV2Signing = true
                 enableV3Signing = true

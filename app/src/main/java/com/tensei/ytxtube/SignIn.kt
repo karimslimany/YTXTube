@@ -158,7 +158,8 @@ fun SignInScreen(onDone: () -> Unit, onCancel: () -> Unit) {
                             ) cookies.getCookie(url).orEmpty() else ""
                             val header = listOf(c1, c2, c3, c4, c5).filter { it.isNotBlank() }.joinToString("; ")
                             if (!Account.looksSignedIn(header)) return
-                            if (!url.contains("youtube.com") && !header.contains("LOGIN_INFO") && !header.contains("SAPISID")) return
+                            val onYouTube = urlHost == "youtube.com" || urlHost.endsWith(".youtube.com")
+                            if (!onYouTube && !header.contains("LOGIN_INFO") && !header.contains("SAPISID")) return
                             finishing = true
                             view.evaluateJavascript(
                                 """(function(){ try { var m = document.body.innerText.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/); return m ? m[0] : ''; } catch(e){ return ''; } })()"""

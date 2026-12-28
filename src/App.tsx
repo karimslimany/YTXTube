@@ -42,6 +42,7 @@ import { buildCleanDownloadFilename, extractYouTubeId } from './utils/formatters
 import {
   fetchFeedVideos,
   fetchMusicFeed,
+  clientIdHeaders,
   fetchServerDownloadJobs,
   fetchShortsFeed,
   fetchVideoDetails,
@@ -837,7 +838,7 @@ export default function App() {
       try {
         const res = await fetch('/api/downloads', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', ...clientIdHeaders() },
           body: JSON.stringify({
             videoId: video.id,
             title: video.title,
@@ -872,7 +873,7 @@ export default function App() {
         setClientDownloadJobs((prev) => prev.filter((j) => j.id !== jobId));
         return;
       }
-      await fetch(`/api/downloads/${encodeURIComponent(jobId)}`, { method: 'DELETE' }).catch(() => {});
+      await fetch(`/api/downloads/${encodeURIComponent(jobId)}`, { method: 'DELETE', headers: clientIdHeaders() }).catch(() => {});
       setServerDownloadJobs((prev) => prev.filter((j) => j.id !== jobId));
     },
     [clientDownloadJobs]

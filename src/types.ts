@@ -128,6 +128,7 @@ export interface DownloadJob {
   fileName: string;
   createdAt: number;
   directUrl?: string;
+  fileUrl?: string;
   error?: string;
 }
 

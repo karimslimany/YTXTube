@@ -25,6 +25,9 @@ object WatchHistory {
         YTXTubeApplication.appContext.getSharedPreferences(PREFS, android.content.Context.MODE_PRIVATE)
     }
 
+    // Same AES-256-GCM AndroidKeyStore store as account cookies.
+    private val secure by lazy { SecureStore(YTXTubeApplication.appContext, PREFS) }
+
     var videos by mutableStateOf<List<VideoItem>>(emptyList())
         private set
 
@@ -33,7 +36,12 @@ object WatchHistory {
     fun load() {
         if (loaded) return
         loaded = true
-        val raw = prefs.getString(KEY, null) ?: return
+        val stored = prefs.getString(KEY, null) ?: return
+        // Legacy plaintext starts with '['; anything else is SecureStore
+        // ciphertext. Read legacy first, then persist() rewrites it
+        // encrypted below, so no history is lost in migration.
+        val legacy = stored.trimStart().startsWith("[")
+        val raw = if (legacy) stored else secure.get(KEY) ?: return
         runCatching {
             val array = JSONArray(raw)
             val out = ArrayList<VideoItem>(array.length())
@@ -57,6 +65,7 @@ object WatchHistory {
             }
             videos = out
         }
+        if (legacy && videos.isNotEmpty()) persist()
     }
 
     fun record(video: VideoItem) {
@@ -95,7 +104,7 @@ object WatchHistory {
                         .put("short", item.isShort),
                 )
             }
-            prefs.edit().putString(KEY, array.toString()).apply()
+            secure.put(KEY, array.toString())
         }
     }
 }

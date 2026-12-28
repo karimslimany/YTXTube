@@ -77,6 +77,7 @@ data class UpdateInfo(
     val notes: String,
     val apkUrl: String,
     val sizeBytes: Long,
+    val sha256: String = "",
 )
 
 /**
@@ -237,6 +238,7 @@ class UpdateState(private val scope: CoroutineScope) {
                 val assets = json.optJSONArray("assets") ?: continue
                 var apkUrl: String? = null
                 var size = 0L
+                var digest = ""
                 for (i in 0 until assets.length()) {
                     val asset = assets.optJSONObject(i) ?: continue
                     val name = asset.optString("name")
@@ -247,6 +249,10 @@ class UpdateState(private val scope: CoroutineScope) {
                     if (apkUrl == null || name.equals("Premium.apk", ignoreCase = true)) {
                         apkUrl = candidate
                         size = asset.optLong("size")
+                        // GitHub publishes the asset digest as "sha256:<hex>".
+                        digest = asset.optString("digest")
+                            .removePrefix("sha256:").trim().lowercase()
+                            .takeIf { it.matches(Regex("[0-9a-f]{64}")) }.orEmpty()
                     }
                     if (name.equals("Premium.apk", ignoreCase = true)) break
                 }
@@ -264,6 +270,7 @@ class UpdateState(private val scope: CoroutineScope) {
                     notes = bodyNotes,
                     apkUrl = url,
                     sizeBytes = size,
+                    sha256 = digest,
                 )
             }
             val found = best ?: return@use null
@@ -413,6 +420,24 @@ class UpdateState(private val scope: CoroutineScope) {
         if (update.sizeBytes > 0L && target.length() != update.sizeBytes) {
             target.delete()
             error("Download size mismatch")
+        }
+        // Verify SHA-256 against the digest GitHub published for the
+        // release asset before the APK ever reaches the installer. The
+        // Atom fallback carries no digest; there the size check above and
+        // the fixed github.com URL prefix are the available guards.
+        if (update.sha256.isNotBlank()) {
+            val actual = java.security.MessageDigest.getInstance("SHA-256").let { md ->
+                target.inputStream().use { input ->
+                    val buf = ByteArray(64 * 1024)
+                    var n: Int
+                    while (input.read(buf).also { n = it } > 0) md.update(buf, 0, n)
+                }
+                md.digest().joinToString("") { "%02x".format(it) }
+            }
+            if (!actual.equals(update.sha256, ignoreCase = true)) {
+                target.delete()
+                error("Download checksum mismatch")
+            }
         }
         return target
     }
