@@ -416,6 +416,7 @@ fun ShortsScreen(
     var likeTouched by remember { mutableStateOf(false) }
     val comments = remember { CommentsState(scope) }
     var commentsOpen by remember { mutableStateOf(false) }
+    var commentsLoadedId by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(commentsOpen) { onCommentsOpenChange(commentsOpen) }
     var overlayWasPlaying by remember { mutableStateOf(false) }
     var scrubbing by remember { mutableStateOf(false) }
@@ -507,8 +508,19 @@ fun ShortsScreen(
         menuOpen = false
         likeTouched = false
         commentsOpen = false
+        comments.clearFor(currentId)
         scrubbing = false
 
+        // Prefetch the comments page in the background so the rail can
+        // show the real comment count (and the sheet opens instantly)
+        // without delaying playback start.
+        launch {
+            delay(700)
+            if (current?.id == currentId) {
+                commentsLoadedId = currentId
+                comments.load(currentId)
+            }
+        }
         launch {
             val count = withContext(Dispatchers.IO) { fetchDislikeCount(currentId) }
             if (current?.id == currentId) dislikes = count
@@ -1049,7 +1061,7 @@ fun ShortsScreen(
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)
                                 .padding(
-                                    end = 8.dp,
+                                    end = 18.dp,
                                     bottom = bottomPad + 36.dp,
                                 ),
                             item = item,
@@ -1083,7 +1095,10 @@ fun ShortsScreen(
                             },
                             onShare = { share(item) },
                             onComments = {
-                                comments.load(item.id)
+                                if (commentsLoadedId != item.id) {
+                                    commentsLoadedId = item.id
+                                    comments.load(item.id)
+                                }
                                 commentsOpen = true
                             },
                             onSave = {
@@ -1495,7 +1510,7 @@ private fun ShortsRail(
         // count/label tight underneath each icon.
         ShortsAction(
             glyph = ShortsGlyph.Heart,
-            label = countLabel(likeCount, I18n.t("like", "Like")),
+            label = countLabel(likeCount),
             tint = if (liked) Color(0xFFFF0033) else Color.White,
             filled = liked,
             active = liked,
@@ -1503,18 +1518,18 @@ private fun ShortsRail(
         )
         ShortsAction(
             ShortsGlyph.Comment,
-            countLabel(commentCount, I18n.t("comments", "Comments")),
+            countLabel(commentCount),
             onClick = onComments,
         )
         ShortsAction(
             glyph = ShortsGlyph.Bookmark,
-            label = I18n.t(if (saved) "saved" else "save", if (saved) "Saved" else "Save"),
+            label = "",
             filled = saved,
             active = saved,
             onClick = onSave,
         )
-        ShortsAction(ShortsGlyph.Share, I18n.t("share", "Share"), onClick = onShare)
-        ShortsAction(ShortsGlyph.Remix, I18n.t("remix", "Remix"), onClick = onRemix)
+        ShortsAction(ShortsGlyph.Share, "", onClick = onShare)
+        ShortsAction(ShortsGlyph.Remix, "", onClick = onRemix)
         // Audio/channel thumbnail: small rounded square with a music
         // badge, as at the bottom of the image rail.
         Box(
@@ -1586,13 +1601,19 @@ private fun ShortsAction(
                 },
         )
         Spacer(Modifier.height(3.dp))
-        Text(
-            label,
-            color = Color.White,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.Medium,
-            maxLines = 1,
-        )
+        if (label.isEmpty()) {
+            // Reserve the count line's height so every icon keeps the
+            // same spacing whether or not YouTube provides a count.
+            Spacer(Modifier.height(16.dp))
+        } else {
+            Text(
+                label,
+                color = Color.White,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+            )
+        }
     }
 }
 
@@ -1698,11 +1719,10 @@ private fun ShortsDetails(
     }
 }
 
-private fun countLabel(value: Long, fallback: String = "Like"): String = when {
-    value < 0 -> fallback
+private fun countLabel(value: Long): String = when {
+    value < 0 -> ""
     value >= 1_000_000 -> String.format("%.1fM", value / 1_000_000f).replace(".0M", "M")
     value >= 1_000 -> String.format("%.1fK", value / 1_000f).replace(".0K", "K")
-    value <= 0 -> fallback
     else -> value.toString()
 }
 
