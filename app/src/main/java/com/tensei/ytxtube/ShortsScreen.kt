@@ -2,6 +2,7 @@ package com.tensei.ytxtube
 
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.view.TextureView
 import android.widget.Toast
 import androidx.activity.enableEdgeToEdge
@@ -108,6 +109,13 @@ import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.dash.DashMediaSource
+import androidx.media3.exoplayer.dash.manifest.AdaptationSet
+import androidx.media3.exoplayer.dash.manifest.DashManifest
+import androidx.media3.exoplayer.dash.manifest.DashManifestParser
+import androidx.media3.exoplayer.dash.manifest.Period
+import androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.MergingMediaSource
@@ -123,7 +131,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import org.schabi.newpipe.extractor.services.youtube.dashmanifestcreators.YoutubeProgressiveDashManifestCreator
 import org.schabi.newpipe.extractor.stream.StreamInfo
+import java.io.ByteArrayInputStream
 
 
 @Stable
@@ -579,13 +589,14 @@ fun ShortsScreen(
         current?.let { WatchHistory.recordShort(it) }
     }
 
-    // Resolve several Shorts ahead while this one plays and hand them to Media3's
-    // preload manager. It buffers the first seconds of each source in rank order;
+    // Resolve only the next Short while this one plays and hand it to Media3's
+    // preload manager. Preloading several ahead stole bandwidth from the playing
+    // Short and dragged its quality down; one slice is the whole head start.
     // a swipe then adopts that wrapped source instead of rebuilding it. Keyed on
     // the pager's TARGET page so the incoming Short is already buffered when
     // the snap lands, not started after it.
     LaunchedEffect(feed.videos, targetPage) {
-        val upcoming = feed.videos.drop(targetPage + 1).take(6)
+        val upcoming = feed.videos.drop(targetPage + 1).take(1)
         val keep = upcoming.mapTo(HashSet()) { it.id }
         feed.videos.getOrNull(targetPage)?.let { keep.add(it.id) }
         preload.setCurrentPlayingIndex(targetPage)
@@ -1784,14 +1795,14 @@ private class ShortsPreloader(context: Context) {
     private val loadControl = DefaultLoadControl.Builder()
         .setAllocator(DefaultAllocator(true, 64 * 1024))
         .setBufferDurationsMs(
-            500,
-            6_000,
-            150,
+            4_000,
+            15_000,
             300,
+            800,
         )
         .setBackBuffer(2_000, true)
         .setPrioritizeTimeOverSizeThresholds(true)
-        .setTargetBufferBytes(12 * 1024 * 1024)
+        .setTargetBufferBytes(24 * 1024 * 1024)
         .build()
 
     @Volatile
@@ -1804,11 +1815,7 @@ private class ShortsPreloader(context: Context) {
             // from the current page. The immediate next Short gets the deepest
             // head start, the ones after it progressively less.
             val distance = (rank - currentIndex).coerceAtLeast(1)
-            val targetMs = when (distance) {
-                1 -> 5_000L
-                2 -> 3_000L
-                else -> 1_500L
-            }
+            val targetMs = 4_000L
             DefaultPreloadManager.PreloadStatus.specifiedRangeLoaded(targetMs)
         },
     )
@@ -1819,7 +1826,21 @@ private class ShortsPreloader(context: Context) {
     private val manager = builder.build()
 
     val player: ExoPlayer = builder.buildExoPlayer(
-        ExoPlayer.Builder(context).setBandwidthMeter(PlaybackBandwidth.get()),
+        ExoPlayer.Builder(context)
+            .setBandwidthMeter(PlaybackBandwidth.get())
+            .setTrackSelector(
+                DefaultTrackSelector(
+                    context,
+                    AdaptiveTrackSelection.Factory(1_000, 20_000, 15_000, 0.85f),
+                ).apply {
+                    setParameters(
+                        buildUponParameters()
+                            .setAllowVideoMixedDecoderSupportAdaptiveness(true)
+                            .setAllowVideoNonSeamlessAdaptiveness(true)
+                            .setExceedRendererCapabilitiesIfNecessary(false),
+                    )
+                },
+            ),
     ).apply {
         videoScalingMode = C.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING
         repeatMode = Player.REPEAT_MODE_ONE
@@ -1937,13 +1958,64 @@ private fun createStreamSource(context: Context, stream: Stream, mediaId: String
 private fun shortsSource(context: Context, info: StreamInfo, mediaId: String): MediaSource? {
     val picked = StreamSelection.pickShorts(info)
 
+    // Auto/HIGH play an adaptive ladder instead of one fixed rendition: a fixed
+    // pick made from a momentary estimate stayed at 360p for the whole Short,
+    // while the ladder climbs as real throughput is measured. Auto caps at
+    // 1080p (480p on metered data when the toggle is on); HIGH goes to 2160p.
+    val mode = QualityPreference.shortsQualityMode
+    val audio = picked.audio
+    if (
+        QualityPreference.height == null && audio != null && info.duration > 0 &&
+        (mode == PlaybackQualityMode.AUTO || mode == PlaybackQualityMode.HIGH)
+    ) {
+        val maxTier = when {
+            mode == PlaybackQualityMode.HIGH -> 2160
+            QualityPreference.mobileCapEnabled && NetworkSpeed.isMetered() -> 480
+            else -> 1080
+        }
+        val ladder = StreamSelection.autoLadder(info, maxTier)
+        val manifests = ladder.mapNotNull { stream ->
+            runCatching {
+                val xml = YoutubeProgressiveDashManifestCreator.fromProgressiveStreamingUrl(
+                    stream.content, stream.itagItem!!, info.duration,
+                )
+                DashManifestParser().parse(
+                    Uri.parse(stream.content), ByteArrayInputStream(xml.toByteArray()),
+                )
+            }.getOrNull()
+        }
+        if (manifests.size >= 2) {
+            val representations =
+                manifests.map { it.getPeriod(0).adaptationSets[0].representations[0] }
+            val base = manifests.first()
+            val manifest = DashManifest(
+                base.availabilityStartTimeMs, base.durationMs, base.minBufferTimeMs, false,
+                C.TIME_UNSET, C.TIME_UNSET, C.TIME_UNSET, C.TIME_UNSET, null, null, null, null,
+                listOf(
+                    Period(
+                        "0", 0,
+                        listOf(
+                            AdaptationSet(
+                                0, C.TRACK_TYPE_VIDEO, representations,
+                                emptyList(), emptyList(), emptyList(),
+                            ),
+                        ),
+                    ),
+                ),
+            )
+            val mediaItem = MediaItem.Builder().setMediaId(mediaId).build()
+            val videoSource = DashMediaSource.Factory(MediaCache.dataSourceFactory(context))
+                .createMediaSource(manifest, mediaItem)
+            return MergingMediaSource(videoSource, createStreamSource(context, audio, mediaId))
+        }
+    }
+
     val muxed = picked.muxed
     if (muxed != null && !muxed.content.isNullOrBlank()) {
         return createStreamSource(context, muxed, mediaId)
     }
 
     val video = picked.video
-    val audio = picked.audio
     if (video != null && audio != null && !video.content.isNullOrBlank() && !audio.content.isNullOrBlank()) {
         val videoSource = createStreamSource(context, video, mediaId)
         val audioSource = createStreamSource(context, audio, mediaId)

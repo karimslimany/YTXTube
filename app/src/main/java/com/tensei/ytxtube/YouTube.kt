@@ -1,6 +1,8 @@
 package com.tensei.ytxtube
 
 import android.content.Context
+import android.media.MediaCodecList
+import android.os.Build
 import android.content.SharedPreferences
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
@@ -759,6 +761,35 @@ object StreamSelection {
 
     private const val MAX_TIER = 2160
 
+    // Hardware decoder presence decides codec preference: VP9/AV1 give the same
+    // picture for far fewer bits than AVC, but only when decoded in hardware;
+    // software decoding would trade bandwidth for heat and battery.
+    private val hwDecoders: Set<String> by lazy {
+        runCatching {
+            MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
+                .filter { !it.isEncoder }
+                .filter {
+                    Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || it.isHardwareAccelerated
+                }
+                .flatMap { it.supportedTypes.asList() }
+                .map { it.lowercase(Locale.US) }
+                .toSet()
+        }.getOrDefault(emptySet())
+    }
+
+    /** Higher is more bitrate-efficient on this device. */
+    private fun codecRank(stream: VideoStream): Int {
+        val codec = stream.codec?.lowercase(Locale.US).orEmpty()
+        return when {
+            codec.startsWith("vp9") || codec.startsWith("vp09") ->
+                if ("video/x-vnd.on2.vp9" in hwDecoders) 3 else 0
+            codec.startsWith("av01") ->
+                if ("video/av01" in hwDecoders) 2 else 0
+            codec.startsWith("avc") -> 1
+            else -> 0
+        }
+    }
+
     data class Picked(val video: VideoStream?, val audio: AudioStream?, val muxed: VideoStream?, val hlsUrl: String? = null) {
         val isPlayable get() = (video != null && audio != null) || muxed != null || !hlsUrl.isNullOrBlank()
 
@@ -790,8 +821,9 @@ object StreamSelection {
         val hls = info.hlsUrl?.ifBlank { null }
 
         fun formatRank(format: MediaFormat?) = when (format) {
-            MediaFormat.MPEG_4 -> 0
-            MediaFormat.WEBM -> 1
+            // VP9/WebM first when hardware-decoded: same quality, fewer bits.
+            MediaFormat.WEBM -> if ("video/x-vnd.on2.vp9" in hwDecoders) 0 else 1
+            MediaFormat.MPEG_4 -> if ("video/x-vnd.on2.vp9" in hwDecoders) 1 else 0
             else -> 2
         }
         var chosen = QualityPreference.height
@@ -947,7 +979,7 @@ object StreamSelection {
             compareBy<VideoStream> { it.tier() }
                 .thenBy { if (hdr && HdrSupport.isHdr(it)) 1 else 0 }
                 .thenBy { it.fps }
-                .thenBy { if (it.format == MediaFormat.WEBM) 1 else 0 }
+                .thenBy { codecRank(it) }
                 .thenBy { it.bitrate }
 
         fun lowest(): Comparator<VideoStream> =
@@ -1058,7 +1090,9 @@ object StreamSelection {
             .map { (_, sameTier) ->
                 sameTier.maxWith(
                     compareBy<VideoStream> { if (hdr && HdrSupport.isHdr(it)) 2 else 0 }
-                        .thenBy { it.fps * 100_000L + it.bitrate },
+                        .thenBy { codecRank(it) }
+                        .thenBy { it.fps }
+                        .thenBy { it.bitrate },
                 )
             }
             .sortedBy { it.tier() }

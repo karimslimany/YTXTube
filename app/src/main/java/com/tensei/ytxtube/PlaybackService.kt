@@ -76,11 +76,14 @@ class PlaybackService : MediaLibraryService() {
             .setTrackSelector(
                 DefaultTrackSelector(
                     this,
+                    // Upshift after 1 s of headroom; only downshift when the buffer
+                    // cannot cover the next 30 s, so a momentary dip on a healthy
+                    // buffer never drops quality. 0.85 of the estimate is spendable.
                     AdaptiveTrackSelection.Factory(
- 2_000,
- 25_000,
- 25_000,
- 0.9f,
+                        1_000,
+                        30_000,
+                        25_000,
+                        0.85f,
                     ),
                 ).apply {
 
@@ -100,11 +103,13 @@ class PlaybackService : MediaLibraryService() {
 
             .setLoadControl(
                 DefaultLoadControl.Builder()
-                    // Start after a quarter second, keep a 30 s runway and a 10 s rewind
-                    // buffer. The old 15 s/50 s/1 s policy is what made every open sit on
-                    // a spinner before the first frame.
+                    // Start after 1 s, keep a 20-60 s runway and a 10 s rewind buffer.
+                    // The old 2.5 s minimum buffer left the ABR no runway: any dip
+                    // forced a downshift or a stall. Playback still starts fast
+                    // because bufferForPlaybackMs stays small.
                     .setAllocator(androidx.media3.exoplayer.upstream.DefaultAllocator(true, 64 * 1024))
-                    .setBufferDurationsMs(2_500, 30_000, 250, 750)
+                    .setBufferDurationsMs(20_000, 60_000, 1_000, 2_500)
+                    .setTargetBufferBytes(64 * 1024 * 1024)
                     .setBackBuffer(10_000, false)
                     .setPrioritizeTimeOverSizeThresholds(true)
                     .build(),
@@ -536,7 +541,7 @@ private class YouTubeMediaSourceFactory(context: Context) : MediaSource.Factory 
         if (useAdaptive && picked.audio != null) {
             val adaptive = adaptiveVideo(info, mediaItem)
             if (adaptive != null) {
-                Log.i("YTXTube", "media source ${mediaItem.mediaId}: adaptive video ($qualityMode) up to ${if (qualityMode == PlaybackQualityMode.HIGH) 2160 else NetworkSpeed.linkHeight()}p + audio itag ${picked.audio.itag}")
+                Log.i("YTXTube", "media source ${mediaItem.mediaId}: adaptive video ($qualityMode) + audio itag ${picked.audio.itag}")
                 return MergingMediaSource(true, true, adaptive, source(picked.audio, info.duration, mediaItem))
             }
         }
@@ -569,11 +574,15 @@ private class YouTubeMediaSourceFactory(context: Context) : MediaSource.Factory 
 
     private fun adaptiveVideo(info: org.schabi.newpipe.extractor.stream.StreamInfo, mediaItem: MediaItem): MediaSource? {
         val durationSec = info.duration.takeIf { it > 0 } ?: return null
-        // Build the ladder up to what the link itself could carry and let ExoPlayer's
-        // bandwidth meter choose the starting rung. It starts conservatively and climbs
-        // as real throughput is measured, so fast connections still reach high quality.
-        // HIGH mode (#48) ignores the link estimate and ladders to the best tier.
-        val maxTier = if (QualityPreference.videoQualityMode == PlaybackQualityMode.HIGH) 2160 else NetworkSpeed.linkHeight()
+        // Build the full ladder and let ExoPlayer's bandwidth meter choose the rung
+        // from measured throughput. The ladder used to be capped by the link-layer
+        // speed, which on cellular reports far below the real throughput and pinned
+        // Auto at 360p/480p. Only the user's own caps bound it now: the 480p
+        // mobile-data toggle, otherwise the best tier.
+        val maxTier = if (
+            QualityPreference.mobileCapEnabled && NetworkSpeed.isMetered() &&
+            QualityPreference.videoQualityMode != PlaybackQualityMode.HIGH
+        ) 480 else 2160
         val ladder = StreamSelection.autoLadder(info, maxTier)
         val manifests = ladder.mapNotNull { stream ->
             runCatching {

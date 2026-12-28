@@ -49,8 +49,12 @@ object NetworkSpeed {
     fun sustainableKbps(): Int {
         val link = refresh()
         val measured = PlaybackBandwidth.measuredKbps()
+        // Measured throughput wins outright. The link-layer figure is NOT a ceiling:
+        // on cellular it routinely reports 1-3 Mbps on connections that actually
+        // sustain far more, and capping by it pinned playback at 360p/480p while
+        // the original app used the real throughput. Link speed is only a fallback
+        // before anything has been measured.
         val raw = when {
-            measured > 0 && link > 0 -> minOf(measured, link)
             measured > 0 -> measured
             link > 0 -> minOf(link, LINK_ONLY_CAP_KBPS)
             else -> UNKNOWN_KBPS
@@ -73,20 +77,6 @@ object NetworkSpeed {
     fun typicalKbps(height: Int): Int {
         val nearest = TIER_KBPS.keys.minByOrNull { kotlin.math.abs(it - height) } ?: 720
         return TIER_KBPS[nearest] ?: 3_000
-    }
-
-    /** The link-layer ceiling, used to bound adaptive ladders without capping them by a guess. */
-    fun linkHeight(): Int {
-        val kbps = refresh()
-        return when {
-            kbps <= 0 -> 1080
-            kbps < 1_500 -> 360
-            kbps < 3_000 -> 480
-            kbps < 6_000 -> 720
-            kbps < 12_000 -> 1080
-            kbps < 24_000 -> 1440
-            else -> 2160
-        }
     }
 
     fun recommendedHeight(): Int = sustainableHeight()
