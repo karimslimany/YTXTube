@@ -580,26 +580,26 @@ private fun SubscribeButton(subscribed: Boolean, onClick: () -> Unit) {
     val reduced = rememberReducedMotion()
 
 
-    val radius by animateDpAsState(19.dp, if (reduced) tween(0) else spring(dampingRatio = 0.6f, stiffness = 500f), label = "subShape")
+    val radius by animateDpAsState(17.dp, if (reduced) tween(0) else spring(dampingRatio = 0.6f, stiffness = 500f), label = "subShape")
     Row(
         modifier = Modifier
             .squishOn(subscribed)
-            .height(38.dp)
+            .height(34.dp)
             .pressable(onClick = onClick)
             .clip(RoundedCornerShape(radius))
             .background(if (subscribed) c.secondaryContainer else c.onSurface)
             .animateContentSize(spring(dampingRatio = 0.7f, stiffness = 500f))
-            .padding(horizontal = if (subscribed) 10.dp else 14.dp),
+            .padding(horizontal = if (subscribed) 9.dp else 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (subscribed) {
-            FlourishIcon(Icons.Rounded.NotificationsActive, null, active = subscribed, kind = Flourish.Ring, tint = c.onSecondaryContainer, size = 15.dp)
+            FlourishIcon(Icons.Rounded.NotificationsActive, null, active = subscribed, kind = Flourish.Ring, tint = c.onSecondaryContainer, size = 14.dp)
             Spacer(Modifier.width(5.dp))
         }
         Text(
             if (subscribed) I18n.t("subscribed", "Subscribed") else I18n.t("subscribe", "Subscribe"),
             color = if (subscribed) c.onSecondaryContainer else c.surface,
-            fontWeight = FontWeight.Bold, fontSize = 12.5.sp,
+            fontWeight = FontWeight.Bold, fontSize = 12.sp,
         )
     }
 }

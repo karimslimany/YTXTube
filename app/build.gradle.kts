@@ -12,8 +12,8 @@ android {
         applicationId = "com.tensei.ytxtube"
         minSdk = 24
         targetSdk = 36
-        versionCode = 2382
-        versionName = "2.3.6.26"
+        versionCode = 2383
+        versionName = "2.3.6.27"
     }
 
     signingConfigs {
@@ -24,13 +24,13 @@ android {
                 storePassword = System.getenv("KEYSTORE_PASSWORD") ?: "android"
                 keyAlias = System.getenv("KEY_ALIAS") ?: "androiddebugkey"
                 keyPassword = System.getenv("KEY_PASSWORD") ?: "android"
-                enableV1Signing = true
+                enableV1Signing = false
                 enableV2Signing = true
                 enableV3Signing = true
             }
         }
         getByName("debug") {
-            enableV1Signing = true
+            enableV1Signing = false
             enableV2Signing = true
             enableV3Signing = true
         }
@@ -66,8 +66,8 @@ android {
 
 
     dependenciesInfo {
-        includeInApk = false
-        includeInBundle = false
+        includeInApk = true
+        includeInBundle = true
     }
 
     packaging {
