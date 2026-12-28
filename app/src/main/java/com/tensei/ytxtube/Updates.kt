@@ -199,42 +199,63 @@ class UpdateState(private val scope: CoroutineScope) {
     }
 
     private fun fetchLatest(): UpdateInfo? {
+        // Cache-busting: GitHub's API edge cache can serve the releases list
+        // from before a just-published release, making a manual check falsely
+        // report "up to date" for a minute or more after publishing.
+        val bust = System.currentTimeMillis()
         val request = Request.Builder()
-            .url("https://api.github.com/repos/karimslimany/YTXTube/releases?per_page=5")
+            .url("https://api.github.com/repos/karimslimany/YTXTube/releases?per_page=5&_=$bust")
             .header("Accept", "application/vnd.github+json")
+            .header("Cache-Control", "no-cache")
             .header("User-Agent", "YTXTube/${BuildConfig.VERSION_NAME}")
             .build()
         Net.client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) return null
-            val body = response.body?.string().orEmpty()
-            val json = org.json.JSONArray(body).optJSONObject(0) ?: return null
-            val tag = json.optString("tag_name").ifBlank { return null }
-            val version = tag.removePrefix("v").removePrefix("V").trim()
-            if (version.isBlank()) return null
-            val assets = json.optJSONArray("assets") ?: return null
-            var apkUrl: String? = null
-            var size = 0L
-            for (i in 0 until assets.length()) {
-                val asset = assets.optJSONObject(i) ?: continue
-                val name = asset.optString("name")
-                if (!name.endsWith(".apk", ignoreCase = true)) continue
-                val candidate = asset.optString("browser_download_url")
-                // Only ever install APKs from the project's own GitHub releases.
-                if (!candidate.startsWith("https://github.com/karimslimany/YTXTube/releases/download/")) continue
-                if (apkUrl == null || name.equals("Premium.apk", ignoreCase = true)) {
-                    apkUrl = candidate
-                    size = asset.optLong("size")
+            val releases = org.json.JSONArray(response.body?.string().orEmpty())
+            // Pick the highest version that actually has an installable APK,
+            // not blindly the first entry: list order/cache can lag, and a
+            // release whose asset upload is still pending must not hide an
+            // older-but-newer-than-installed update.
+            var best: UpdateInfo? = null
+            for (r in 0 until releases.length()) {
+                val json = releases.optJSONObject(r) ?: continue
+                if (json.optBoolean("draft")) continue
+                val tag = json.optString("tag_name").ifBlank { continue }
+                val version = tag.removePrefix("v").removePrefix("V").trim()
+                if (version.isBlank()) continue
+                val currentBest = best
+                if (currentBest != null && !isNewer(version, currentBest.version)) continue
+                val assets = json.optJSONArray("assets") ?: continue
+                var apkUrl: String? = null
+                var size = 0L
+                for (i in 0 until assets.length()) {
+                    val asset = assets.optJSONObject(i) ?: continue
+                    val name = asset.optString("name")
+                    if (!name.endsWith(".apk", ignoreCase = true)) continue
+                    val candidate = asset.optString("browser_download_url")
+                    // Only ever install APKs from the project's own GitHub releases.
+                    if (!candidate.startsWith("https://github.com/karimslimany/YTXTube/releases/download/")) continue
+                    if (apkUrl == null || name.equals("Premium.apk", ignoreCase = true)) {
+                        apkUrl = candidate
+                        size = asset.optLong("size")
+                    }
+                    if (name.equals("Premium.apk", ignoreCase = true)) break
                 }
-                if (name.equals("Premium.apk", ignoreCase = true)) break
+                val url = apkUrl ?: continue
+                best = UpdateInfo(
+                    version = version,
+                    tag = tag,
+                    notes = "",
+                    apkUrl = url,
+                    sizeBytes = size,
+                )
             }
-            val url = apkUrl ?: return null
-            return UpdateInfo(
-                version = version,
-                tag = tag,
-                notes = latestChanges(),
-                apkUrl = url,
-                sizeBytes = size,
-            )
+            val found = best ?: return null
+            return if (isNewer(found.version, BuildConfig.VERSION_NAME)) {
+                found.copy(notes = latestChanges())
+            } else {
+                found
+            }
         }
     }
 
