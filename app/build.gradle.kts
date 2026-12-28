@@ -1,3 +1,6 @@
+import java.io.File
+import java.util.Base64
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.plugin.compose")
@@ -24,8 +27,8 @@ android {
             // secrets; once they exist this branch signs with the private
             // key and the committed file + fallback passwords get deleted.
             val secretKeystore = System.getenv("YTXTUBE_KEYSTORE_BASE64")?.takeIf { it.isNotBlank() }?.let { encoded ->
-                val decoded = java.util.Base64.getDecoder().decode(encoded)
-                val tmp = java.io.File(rootDir, "app/build/signing/release.jks")
+                val decoded = Base64.getDecoder().decode(encoded)
+                val tmp = File(rootDir, "app/build/signing/release.jks")
                 tmp.parentFile.mkdirs()
                 tmp.writeBytes(decoded)
                 tmp
