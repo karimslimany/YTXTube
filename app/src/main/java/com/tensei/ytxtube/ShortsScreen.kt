@@ -41,12 +41,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Comment
-import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Lock
@@ -55,6 +52,11 @@ import androidx.compose.material.icons.rounded.ThumbDown
 import androidx.compose.material.icons.rounded.ThumbUp
 import androidx.compose.material.icons.rounded.VolumeOff
 import androidx.compose.material.icons.rounded.VolumeUp
+import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.ModeComment
+import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.ThumbDown
+import androidx.compose.material.icons.outlined.ThumbUp
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -116,16 +118,12 @@ import androidx.media3.exoplayer.source.preload.PreloadManagerListener
 import androidx.media3.exoplayer.source.preload.TargetPreloadStatusControl
 import androidx.media3.exoplayer.upstream.DefaultAllocator
 import coil.compose.AsyncImage
-import com.kyant.backdrop.Backdrop
-import com.kyant.backdrop.backdrops.layerBackdrop
-import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.schabi.newpipe.extractor.stream.StreamInfo
-import kotlin.math.absoluteValue
 
 
 @Stable
@@ -411,6 +409,9 @@ fun ShortsScreen(
     var likeBump by remember { mutableIntStateOf(0) }
     var dislikeBump by remember { mutableIntStateOf(0) }
     var subscribed by remember { mutableStateOf(false) }
+    // Set the moment the user taps like/dislike on this Short, so the
+    // slower account-state fetch can never overwrite their tap.
+    var likeTouched by remember { mutableStateOf(false) }
     val comments = remember { CommentsState(scope) }
     var commentsOpen by remember { mutableStateOf(false) }
     LaunchedEffect(commentsOpen) { onCommentsOpenChange(commentsOpen) }
@@ -506,6 +507,7 @@ fun ShortsScreen(
         likeBump = 0
         dislikeBump = 0
         subscribed = false
+        likeTouched = false
         commentsOpen = false
         downloadOpen = false
         scrubbing = false
@@ -513,6 +515,38 @@ fun ShortsScreen(
         launch {
             val count = withContext(Dispatchers.IO) { fetchDislikeCount(currentId) }
             if (current?.id == currentId) dislikes = count
+        }
+        // Account like/subscribe state in parallel with extraction, not
+        // after playback starts: the rail must show the real state early,
+        // and a user tap in the meantime always wins (likeTouched).
+        if (Account.signedIn) {
+            launch {
+                val st = runCatching { InnerTube.videoState(currentId) }.getOrNull()
+                if (st != null && current?.id == currentId) {
+                    if (!likeTouched) {
+                        liked = st.like == LikeStatus.Like
+                        disliked = st.like == LikeStatus.Dislike
+                    }
+                    subscribed = st.subscribed == true
+                }
+            }
+        }
+        // A preloaded source already has buffered samples: start it now
+        // instead of waiting for extraction just to fill in details.
+        val preloaded = preload.take(currentId)
+        if (preloaded != null) {
+            exo.setMediaSource(preloaded)
+            exo.prepare()
+            exo.play()
+            current?.let { WatchHistory.recordShort(it) }
+            val loaded = withContext(Dispatchers.IO) {
+                runCatching { StreamCache.getOrLoad(currentId) }.getOrNull()
+            }
+            if (current?.id == currentId && loaded != null) {
+                info = loaded
+                likeCount = loaded.likeCount
+            }
+            return@LaunchedEffect
         }
         val loaded = withContext(Dispatchers.IO) {
             runCatching { StreamCache.getOrLoad(currentId) }.getOrNull()
@@ -524,7 +558,7 @@ fun ShortsScreen(
             return@LaunchedEffect
         }
         likeCount = loaded.likeCount
-        val source = preload.take(currentId) ?: shortsSource(context, loaded, currentId)
+        val source = shortsSource(context, loaded, currentId)
         if (source == null) {
             loading = false
             playError = "This Short has no playable stream."
@@ -534,13 +568,6 @@ fun ShortsScreen(
         exo.prepare()
         exo.play()
         current?.let { WatchHistory.recordShort(it) }
-        if (Account.signedIn) {
-            runCatching { InnerTube.videoState(currentId) }.getOrNull()?.let { st ->
-                liked = st.like == LikeStatus.Like
-                disliked = st.like == LikeStatus.Dislike
-                subscribed = st.subscribed == true
-            }
-        }
     }
 
     // Resolve several Shorts ahead while this one plays and hand them to Media3's
@@ -583,8 +610,6 @@ fun ShortsScreen(
         context.startActivity(Intent.createChooser(intent, "Share Short"))
     }
 
-    val glassTint = glassOverlayFill(0.5f)
-
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         if (feed.videos.isEmpty()) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -610,8 +635,6 @@ fun ShortsScreen(
                 pageSpacing = 0.dp,
             ) { index ->
                 val item = feed.videos.getOrNull(index) ?: return@VerticalPager
-                val pageOffset = ((pager.currentPage - index) + pager.currentPageOffsetFraction)
-                    .absoluteValue.coerceIn(0f, 1f)
                 val pageFocus = remember { FocusRequester() }
                 var selfFocused by remember { mutableStateOf(false) }
                 LaunchedEffect(index, page) {
@@ -619,23 +642,9 @@ fun ShortsScreen(
                         runCatching { pageFocus.requestFocus() }
                     }
                 }
-                val backdrop = rememberLayerBackdrop()
-                val glass = glassSpec(
-                    shape = CircleShape,
-                    tint = glassTint,
-                    blur = 16.dp,
-                    refractionHeight = 9.dp,
-                    refractionAmount = 14.dp,
-                )
                 Box(
                     Modifier
                         .fillMaxSize()
-                        .graphicsLayer {
-                            val s = 1f - 0.05f * pageOffset
-                            scaleX = s
-                            scaleY = s
-                            alpha = 1f - 0.3f * pageOffset
-                        }
                         .then(
                             if (TvMode.isTv) Modifier
                                 .focusRequester(pageFocus)
@@ -673,9 +682,7 @@ fun ShortsScreen(
                         )
                         .background(Color.Black),
                 ) {
-                    // Everything the glass samples lives in this layer. The buttons are drawn
-                    // outside it so a backdrop can never contain the surface that samples it.
-                    Box(Modifier.fillMaxSize().layerBackdrop(backdrop)) {
+                    Box(Modifier.fillMaxSize()) {
                     if (index == page && playError == null) {
 
 
@@ -804,11 +811,22 @@ fun ShortsScreen(
                                             lastTapAt = 0L
                                             heartBurst++
                                             if (!liked) {
+                                                if (!requireSignIn()) return@awaitEachGesture
+                                                likeTouched = true
+                                                val wasDisliked = disliked
                                                 liked = true
                                                 if (disliked) { disliked = false; dislikeBump -= 1 }
                                                 likeBump += 1
-                                                if (Account.signedIn) {
-                                                    scope.launch { runCatching { InnerTube.setLike(item.id, LikeStatus.Like) } }
+                                                scope.launch {
+                                                    runCatching { InnerTube.setLike(item.id, LikeStatus.Like) }
+                                                        .onFailure {
+                                                            if (current?.id == item.id) {
+                                                                liked = false
+                                                                likeBump -= 1
+                                                                if (wasDisliked) { disliked = true; dislikeBump += 1 }
+                                                            }
+                                                            Toast.makeText(context, "Couldn't like. Try again.", Toast.LENGTH_SHORT).show()
+                                                        }
                                                 }
                                             }
                                         } else {
@@ -890,18 +908,18 @@ fun ShortsScreen(
                     if (index == page && !playing && !loading && playError == null) {
                         Box(
                             Modifier
-                                .size(56.dp)
+                                .size(64.dp)
                                 .align(Alignment.Center)
                                 .pressable(pressedScale = 0.9f) { exo.playWhenReady = true }
                                 .clip(CircleShape)
-                                .liquidGlass(backdrop, glass),
+                                .background(Color.Black.copy(alpha = 0.45f)),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
                                 Icons.Rounded.PlayArrow,
                                 contentDescription = "Play",
                                 tint = Color.White,
-                                modifier = Modifier.size(30.dp),
+                                modifier = Modifier.size(36.dp),
                             )
                         }
                     }
@@ -950,8 +968,6 @@ fun ShortsScreen(
                                 feed.refresh(context)
                                 scope.launch { if (feed.videos.isNotEmpty()) pager.scrollToPage(0) }
                             },
-                            backdrop = backdrop,
-                            glass = glass,
                         )
                     }
 
@@ -963,7 +979,7 @@ fun ShortsScreen(
                                 .align(Alignment.BottomEnd)
                                 .padding(
                                     end = 8.dp,
-                                    bottom = bottomInset + 10.dp,
+                                    bottom = bottomInset + 16.dp,
                                 ),
                             item = item,
                             info = info,
@@ -972,6 +988,8 @@ fun ShortsScreen(
                             likeCount = currentLikeCount,
                             dislikes = currentDislikes,
                             onLike = {
+                                if (!requireSignIn()) return@ShortsRail
+                                likeTouched = true
                                 val beforeLiked = liked
                                 val beforeDisliked = disliked
                                 val next = !beforeLiked
@@ -979,14 +997,22 @@ fun ShortsScreen(
                                 if (next) disliked = false
                                 likeBump += (if (next) 1 else 0) - (if (beforeLiked) 1 else 0)
                                 if (beforeDisliked) dislikeBump -= 1
-                                if (Account.signedIn) {
-                                    val target = if (next) LikeStatus.Like else LikeStatus.None
-                                    scope.launch {
-                                        runCatching { InnerTube.setLike(item.id, target) }
+                                val target = if (next) LikeStatus.Like else LikeStatus.None
+                                scope.launch {
+                                    runCatching { InnerTube.setLike(item.id, target) }.onFailure {
+                                        if (current?.id == item.id) {
+                                            liked = beforeLiked
+                                            disliked = beforeDisliked
+                                            likeBump -= (if (next) 1 else 0) - (if (beforeLiked) 1 else 0)
+                                            if (beforeDisliked) dislikeBump += 1
+                                        }
+                                        Toast.makeText(context, "Couldn't update like. Try again.", Toast.LENGTH_SHORT).show()
                                     }
                                 }
                             },
                             onDislike = {
+                                if (!requireSignIn()) return@ShortsRail
+                                likeTouched = true
                                 val beforeLiked = liked
                                 val beforeDisliked = disliked
                                 val next = !beforeDisliked
@@ -994,10 +1020,16 @@ fun ShortsScreen(
                                 if (next) liked = false
                                 dislikeBump += (if (next) 1 else 0) - (if (beforeDisliked) 1 else 0)
                                 if (beforeLiked) likeBump -= 1
-                                if (Account.signedIn) {
-                                    val target = if (next) LikeStatus.Dislike else LikeStatus.None
-                                    scope.launch {
-                                        runCatching { InnerTube.setLike(item.id, target) }
+                                val target = if (next) LikeStatus.Dislike else LikeStatus.None
+                                scope.launch {
+                                    runCatching { InnerTube.setLike(item.id, target) }.onFailure {
+                                        if (current?.id == item.id) {
+                                            liked = beforeLiked
+                                            disliked = beforeDisliked
+                                            dislikeBump -= (if (next) 1 else 0) - (if (beforeDisliked) 1 else 0)
+                                            if (beforeLiked) likeBump += 1
+                                        }
+                                        Toast.makeText(context, "Couldn't update dislike. Try again.", Toast.LENGTH_SHORT).show()
                                     }
                                 }
                             },
@@ -1011,8 +1043,6 @@ fun ShortsScreen(
                                 pauseForOverlay()
                                 downloadOpen = true
                             },
-                            backdrop = backdrop,
-                            glass = glass,
                         )
 
                         ShortsDetails(
@@ -1021,7 +1051,7 @@ fun ShortsScreen(
                                 .padding(
                                     start = 16.dp,
                                     end = 82.dp,
-                                    bottom = bottomInset + 10.dp,
+                                    bottom = bottomInset + 16.dp,
                                 ),
                             item = item,
                             info = info,
@@ -1057,22 +1087,6 @@ fun ShortsScreen(
                         )
 
 
-                        (item.uploaded?.takeIf { it.isNotBlank() }
-                            ?: info?.let { YouTube.uploadedText(it.textualUploadDate, it.uploadDate) })
-                            ?.let { published ->
-                            Text(
-                                published,
-                                color = Color.White.copy(alpha = 0.92f),
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier
-                                    .align(Alignment.BottomStart)
-                                    .padding(start = 12.dp, bottom = bottomInset + 24.dp)
-                                    .clip(RoundedCornerShape(50))
-                                    .background(Color.Black.copy(alpha = 0.45f))
-                                    .padding(horizontal = 8.dp, vertical = 3.dp),
-                            )
-                        }
                         if (duration > 0) {
                             val shownPosition = if (scrubbing) scrubPosition else position
                             val fraction = (shownPosition.toFloat() / duration).coerceIn(0f, 1f)
@@ -1113,7 +1127,7 @@ fun ShortsScreen(
                                     },
                             ) {
                                 val y = size.height / 2f
-                                val stroke = 2.5.dp.toPx()
+                                val stroke = 2.dp.toPx()
                                 drawLine(
                                     Color.White.copy(alpha = 0.24f),
                                     Offset(0f, y),
@@ -1128,11 +1142,13 @@ fun ShortsScreen(
                                     strokeWidth = stroke,
                                     cap = StrokeCap.Round,
                                 )
-                                drawCircle(
-                                    Color(0xFFFF0033),
-                                    radius = if (scrubbing) 5.5.dp.toPx() else 4.dp.toPx(),
-                                    center = Offset(size.width * fraction, y),
-                                )
+                                if (scrubbing) {
+                                    drawCircle(
+                                        Color(0xFFFF0033),
+                                        radius = 5.5.dp.toPx(),
+                                        center = Offset(size.width * fraction, y),
+                                    )
+                                }
                             }
                         }
                     }
@@ -1209,8 +1225,6 @@ private fun ShortsTopBar(
     onSearch: () -> Unit,
     refreshing: Boolean,
     onRefresh: () -> Unit,
-    backdrop: Backdrop,
-    glass: GlassSpec,
 ) {
     Row(
         modifier = Modifier
@@ -1219,7 +1233,7 @@ private fun ShortsTopBar(
             .padding(horizontal = 6.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        ShortsCircleButton(Icons.AutoMirrored.Rounded.ArrowBack, "Back", onBack, backdrop, glass)
+        ShortsCircleButton(Icons.AutoMirrored.Rounded.ArrowBack, "Back", onBack)
         Spacer(Modifier.width(4.dp))
         Text(
             "Shorts",
@@ -1228,15 +1242,13 @@ private fun ShortsTopBar(
             fontWeight = FontWeight.Bold,
         )
         Spacer(Modifier.weight(1f))
-        ShortsCircleButton(if (muted) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp, "Sound", onToggleMute, backdrop, glass)
-        ShortsCircleButton(Icons.Rounded.Search, "Search", onSearch, backdrop, glass)
+        ShortsCircleButton(if (muted) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp, "Sound", onToggleMute)
+        ShortsCircleButton(Icons.Rounded.Search, "Search", onSearch)
         Spacer(Modifier.width(2.dp))
         ShortsCircleButton(
             Icons.Rounded.MoreVert,
             if (refreshing) "Loading new Shorts" else "Load new Shorts",
             onRefresh,
-            backdrop,
-            glass,
             loading = refreshing,
             enabled = !refreshing,
         )
@@ -1248,8 +1260,6 @@ private fun ShortsCircleButton(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     label: String,
     onClick: () -> Unit,
-    backdrop: Backdrop,
-    glass: GlassSpec,
     loading: Boolean = false,
     enabled: Boolean = true,
 ) {
@@ -1267,7 +1277,7 @@ private fun ShortsCircleButton(
                 strokeWidth = 2.dp,
             )
         } else {
-            Icon(icon, contentDescription = label, tint = Color.White, modifier = Modifier.size(26.dp))
+            Icon(icon, contentDescription = label, tint = Color.White, modifier = Modifier.size(24.dp))
         }
     }
 }
@@ -1286,35 +1296,29 @@ private fun ShortsRail(
     onShare: () -> Unit,
     onComments: () -> Unit,
     onDownload: () -> Unit,
-    backdrop: Backdrop,
-    glass: GlassSpec,
 ) {
     Column(
         modifier = modifier,
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
+        // YouTube rail: outlined icon when inactive, filled when active,
+        // so a tap is unmistakable.
         ShortsAction(
-            icon = Icons.Rounded.ThumbUp,
+            icon = if (liked) Icons.Rounded.ThumbUp else Icons.Outlined.ThumbUp,
             label = countLabel(likeCount, I18n.t("like", "Like")),
-            tint = Color.White,
             active = liked,
-            backdrop = backdrop,
-            glass = glass,
             onClick = onLike,
         )
         ShortsAction(
-            icon = Icons.Rounded.ThumbDown,
+            icon = if (disliked) Icons.Rounded.ThumbDown else Icons.Outlined.ThumbDown,
             label = countLabel(dislikes, I18n.t("dislike", "Dislike")),
-            tint = Color.White,
             active = disliked,
-            backdrop = backdrop,
-            glass = glass,
             onClick = onDislike,
         )
-        ShortsAction(Icons.Rounded.Comment, I18n.t("comments", "Comments"), backdrop = backdrop, glass = glass, onClick = onComments)
-        ShortsAction(Icons.Rounded.Share, I18n.t("share", "Share"), backdrop = backdrop, glass = glass, onClick = onShare)
-        ShortsAction(Icons.Rounded.Download, I18n.t("download", "Download"), backdrop = backdrop, glass = glass, onClick = onDownload)
+        ShortsAction(Icons.Outlined.ModeComment, I18n.t("comments", "Comments"), onClick = onComments)
+        ShortsAction(Icons.Outlined.Share, I18n.t("share", "Share"), onClick = onShare)
+        ShortsAction(Icons.Outlined.Download, I18n.t("download", "Download"), onClick = onDownload)
     }
 }
 
@@ -1324,8 +1328,6 @@ private fun ShortsAction(
     label: String,
     tint: Color = Color.White,
     active: Boolean = false,
-    backdrop: Backdrop,
-    glass: GlassSpec,
     onClick: () -> Unit,
 ) {
     val scale by animateFloatAsState(
@@ -1336,24 +1338,24 @@ private fun ShortsAction(
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Box(
             Modifier
-                .size(40.dp)
+                .size(48.dp)
                 .graphicsLayer {
                     scaleX = scale
                     scaleY = scale
                 }
                 .pressable(onClick = onClick)
                 .clip(CircleShape)
-                .background(Color.Black.copy(alpha = 0.35f)),
+                .background(Color.White.copy(alpha = if (active) 0.28f else 0.14f)),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(21.dp))
+            Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(24.dp))
         }
         Spacer(Modifier.height(4.dp))
         Text(
             label,
             color = Color.White,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.SemiBold,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
             maxLines = 1,
         )
     }

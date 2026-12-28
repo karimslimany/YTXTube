@@ -117,6 +117,9 @@ fun SettingsScreen(
     onAccountSwitched: () -> Unit = {},
     contentPadding: PaddingValues = PaddingValues(0.dp),
     onCheckUpdate: () -> Unit = {},
+    updateChecking: Boolean = false,
+    updateFeedback: String? = null,
+    onUpdateFeedbackDismiss: () -> Unit = {},
 ) {
     val c = MaterialTheme.colorScheme
     val context = LocalContext.current
@@ -127,8 +130,9 @@ fun SettingsScreen(
     var cacheMessage by remember { mutableStateOf<String?>(null) }
     var activeFloatingSection by remember { mutableStateOf<SettingsFloatingSection?>(null) }
     var showSignOutConfirm by remember { mutableStateOf(false) }
-    var checkingUpdate by remember { mutableStateOf(false) }
-    var updateFeedback by remember { mutableStateOf<String?>(null) }
+    // Driven by UpdateState in MainActivity: the spinner appears the
+    // moment the check starts, the result dialog when it finishes.
+    val checkingUpdate = updateChecking
 
     val isOverlayOpen = activeFloatingSection != null || showSignOutConfirm || checkingUpdate || updateFeedback != null
     val blurRadius by animateDpAsState(
@@ -383,7 +387,7 @@ fun SettingsScreen(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
                         onClick = {
-                            if (!checkingUpdate) updateFeedback = null
+                            if (!checkingUpdate) onUpdateFeedbackDismiss()
                         },
                     ),
                 contentAlignment = Alignment.Center,
@@ -458,7 +462,7 @@ fun SettingsScreen(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(c.primary)
-                                .pressable { updateFeedback = null }
+                                .pressable { onUpdateFeedbackDismiss() }
                                 .padding(horizontal = 22.dp, vertical = 8.dp),
                             contentAlignment = Alignment.Center,
                         ) {

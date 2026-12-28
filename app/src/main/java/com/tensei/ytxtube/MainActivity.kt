@@ -299,16 +299,22 @@ fun YtxTubeApp() {
         kotlinx.coroutines.delay(1400)
         updateState.check()
     }
-    LaunchedEffect(updateState.message) {
-        updateState.message?.let {
-            android.widget.Toast.makeText(updateContext, it, android.widget.Toast.LENGTH_LONG).show()
-            updateState.message = null
-        }
-    }
+    var updateFeedback by remember { mutableStateOf<String?>(null) }
     val search = remember { SearchState(scope) }
     val lib = remember { LibraryData(scope) }
     var signingIn by remember { mutableStateOf(false) }
     var openSettings by remember { mutableStateOf(false) }
+    LaunchedEffect(updateState.message) {
+        updateState.message?.let {
+            // Manual check from Settings: result in its dialog, not a toast.
+            if (openSettings) {
+                updateFeedback = it
+            } else {
+                android.widget.Toast.makeText(updateContext, it, android.widget.Toast.LENGTH_LONG).show()
+            }
+            updateState.message = null
+        }
+    }
     var openPlaylist by remember { mutableStateOf<PlaylistRef?>(null) }
     var openChannel by remember { mutableStateOf<String?>(null) }
     var shortsEntry by remember { mutableStateOf<VideoItem?>(null) }
@@ -863,6 +869,9 @@ fun YtxTubeApp() {
                 },
                 contentPadding = PaddingValues(bottom = navBottom),
                 onCheckUpdate = { updateState.check(manual = true) },
+                updateChecking = updateState.checking,
+                updateFeedback = updateFeedback,
+                onUpdateFeedbackDismiss = { updateFeedback = null },
             )
         }
 

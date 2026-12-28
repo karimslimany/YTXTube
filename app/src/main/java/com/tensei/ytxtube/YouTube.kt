@@ -936,7 +936,12 @@ object StreamSelection {
      * adaptive pair; it is usually capped at 360p/720p.
      */
     fun pickShorts(info: StreamInfo): Picked {
-        val chosen = QualityPreference.height
+        // Same 480p mobile-data cap as long videos (it was missing here,
+        // so Shorts started on the heaviest rendition on mobile data).
+        val chosen = QualityPreference.height ?: if (
+            QualityPreference.mobileCapEnabled && NetworkSpeed.isMetered() &&
+            QualityPreference.shortsQualityMode != PlaybackQualityMode.SPECIFIC
+        ) 480 else null
         val hdr = QualityPreference.effectiveHdr
         fun order(): Comparator<VideoStream> =
             compareBy<VideoStream> { it.tier() }
@@ -978,8 +983,10 @@ object StreamSelection {
                     ?: candidates.maxWithOrNull(order())
             }
             else -> {
+                // Auto: cap at 1080p. A phone screen gains nothing from
+                // 1440p/2160p Shorts, but the first frame waits on it.
                 val budget = NetworkSpeed.sustainableKbps()
-                candidates.filter { it.fitsKbps(budget) }.maxWithOrNull(order())
+                candidates.filter { it.tier() <= 1080 && it.fitsKbps(budget) }.maxWithOrNull(order())
                     ?: candidates.minWithOrNull(lowest())
             }
         }
