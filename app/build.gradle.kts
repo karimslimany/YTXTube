@@ -25,7 +25,7 @@ android {
             // key and the committed file + fallback passwords get deleted.
             val secretKeystore = System.getenv("YTXTUBE_KEYSTORE_BASE64")?.takeIf { it.isNotBlank() }?.let { encoded ->
                 val decoded = java.util.Base64.getDecoder().decode(encoded)
-                val tmp = java.io.File(layout.buildDirectory.get().asFile, "signing/release.jks")
+                val tmp = java.io.File(rootDir, "app/build/signing/release.jks")
                 tmp.parentFile.mkdirs()
                 tmp.writeBytes(decoded)
                 tmp
@@ -59,7 +59,9 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            signingConfig = signingConfigs.findByName("release")?.takeIf { file("release.keystore").exists() } ?: signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.findByName("release")?.takeIf {
+                !System.getenv("YTXTUBE_KEYSTORE_BASE64").isNullOrBlank() || file("release.keystore").exists()
+            } ?: signingConfigs.getByName("debug")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
