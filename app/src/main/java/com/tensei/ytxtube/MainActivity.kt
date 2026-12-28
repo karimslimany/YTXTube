@@ -300,6 +300,7 @@ fun YtxTubeApp() {
         updateState.check()
     }
     var updateFeedback by remember { mutableStateOf<String?>(null) }
+    var updateFeedbackError by remember { mutableStateOf(false) }
     val search = remember { SearchState(scope) }
     val lib = remember { LibraryData(scope) }
     var signingIn by remember { mutableStateOf(false) }
@@ -309,6 +310,7 @@ fun YtxTubeApp() {
             // Manual check from Settings: result in its dialog, not a toast.
             if (openSettings) {
                 updateFeedback = it
+                updateFeedbackError = updateState.messageIsError
             } else {
                 android.widget.Toast.makeText(updateContext, it, android.widget.Toast.LENGTH_LONG).show()
             }
@@ -871,6 +873,7 @@ fun YtxTubeApp() {
                 onCheckUpdate = { updateState.check(manual = true) },
                 updateChecking = updateState.checking,
                 updateFeedback = updateFeedback,
+                updateFeedbackError = updateFeedbackError,
                 onUpdateFeedbackDismiss = { updateFeedback = null },
             )
         }

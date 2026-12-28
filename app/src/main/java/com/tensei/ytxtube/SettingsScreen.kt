@@ -119,6 +119,7 @@ fun SettingsScreen(
     onCheckUpdate: () -> Unit = {},
     updateChecking: Boolean = false,
     updateFeedback: String? = null,
+    updateFeedbackError: Boolean = false,
     onUpdateFeedbackDismiss: () -> Unit = {},
 ) {
     val c = MaterialTheme.colorScheme
@@ -432,19 +433,19 @@ fun SettingsScreen(
                             modifier = Modifier
                                 .size(44.dp)
                                 .clip(CircleShape)
-                                .background(Color(0xFF132818)),
+                                .background(if (updateFeedbackError) Color(0xFF2A1313) else Color(0xFF132818)),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
-                                Icons.Rounded.Check,
+                                if (updateFeedbackError) Icons.Rounded.Close else Icons.Rounded.Check,
                                 contentDescription = null,
-                                tint = Color(0xFF2ECC71),
+                                tint = if (updateFeedbackError) Color(0xFFE74C3C) else Color(0xFF2ECC71),
                                 modifier = Modifier.size(22.dp),
                             )
                         }
                         Spacer(Modifier.height(14.dp))
                         Text(
-                            text = "Up to date",
+                            text = if (updateFeedbackError) "Couldn't check" else "Up to date",
                             fontFamily = RoundedHeavy,
                             fontWeight = FontWeight.Bold,
                             fontSize = 18.sp,

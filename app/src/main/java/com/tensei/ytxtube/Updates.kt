@@ -116,6 +116,7 @@ class UpdateState(private val scope: CoroutineScope) {
     var downloaded by mutableStateOf<File?>(null)
         private set
     var message by mutableStateOf<String?>(null)
+    var messageIsError by mutableStateOf(false)
 
     private var downloadJob: Job? = null
 
@@ -126,7 +127,10 @@ class UpdateState(private val scope: CoroutineScope) {
             val latest = withContext(Dispatchers.IO) { runCatching { fetchLatest() }.getOrNull() }
             checking = false
             if (latest == null) {
-                if (manual) message = "Couldn't check for updates. Try again in a moment."
+                if (manual) {
+                    messageIsError = true
+                    message = "Couldn't check for updates. Check your connection and try again."
+                }
                 return@launch
             }
             if (isNewer(latest.version, BuildConfig.VERSION_NAME)) {
@@ -134,6 +138,7 @@ class UpdateState(private val scope: CoroutineScope) {
                 error = null
                 visible = true
             } else if (manual) {
+                messageIsError = false
                 message = "You're on the latest version (${BuildConfig.VERSION_NAME})."
             }
         }
@@ -199,18 +204,23 @@ class UpdateState(private val scope: CoroutineScope) {
     }
 
     private fun fetchLatest(): UpdateInfo? {
-        // Cache-busting: GitHub's API edge cache can serve the releases list
-        // from before a just-published release, making a manual check falsely
-        // report "up to date" for a minute or more after publishing.
+        // The releases list is ordered by creation date, and every release
+        // here shares an old created_at (the workflow reuses release
+        // objects), so the newest version can sit far down the list: the
+        // first page alone showed 2.3.6.7 while 2.3.6.14 was published,
+        // making the check falsely report "up to date". Fetch the full
+        // list and pick the highest version below. Cache-busting avoids
+        // GitHub's edge cache serving a pre-publish list.
         val bust = System.currentTimeMillis()
         val request = Request.Builder()
-            .url("https://api.github.com/repos/karimslimany/YTXTube/releases?per_page=5&_=$bust")
+            .url("https://api.github.com/repos/karimslimany/YTXTube/releases?per_page=100&_=$bust")
             .header("Accept", "application/vnd.github+json")
             .header("Cache-Control", "no-cache")
             .header("User-Agent", "YTXTube/${BuildConfig.VERSION_NAME}")
             .build()
+        val fromApi = runCatching {
         Net.client.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) return null
+            if (!response.isSuccessful) return@use null
             val releases = org.json.JSONArray(response.body?.string().orEmpty())
             // Pick the highest version that actually has an installable APK,
             // not blindly the first entry: list order/cache can lag, and a
@@ -250,13 +260,48 @@ class UpdateState(private val scope: CoroutineScope) {
                     sizeBytes = size,
                 )
             }
-            val found = best ?: return null
-            return if (isNewer(found.version, BuildConfig.VERSION_NAME)) {
+            val found = best ?: return@use null
+            if (isNewer(found.version, BuildConfig.VERSION_NAME)) {
                 found.copy(notes = latestChanges())
             } else {
                 found
             }
         }
+        }.getOrNull()
+        // Unauthenticated GitHub API is rate-limited per IP (60/hour), and
+        // mobile carrier NAT can exhaust that: fall back to the public
+        // releases Atom feed, which has no such limit.
+        return fromApi ?: fetchLatestFromAtom()
+    }
+
+    private fun fetchLatestFromAtom(): UpdateInfo? {
+        val request = Request.Builder()
+            .url("https://github.com/karimslimany/YTXTube/releases.atom")
+            .header("Cache-Control", "no-cache")
+            .header("User-Agent", "YTXTube/${BuildConfig.VERSION_NAME}")
+            .build()
+        return runCatching {
+            Net.client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return@use null
+                val xml = response.body?.string().orEmpty()
+                var best: UpdateInfo? = null
+                val tagPattern = Regex("/(v\\d+(?:\\.\\d+)+)")
+                for (match in tagPattern.findAll(xml)) {
+                    val tag = match.groupValues[1]
+                    val version = tag.removePrefix("v").trim()
+                    val currentBest = best
+                    if (currentBest != null && !isNewer(version, currentBest.version)) continue
+                    best = UpdateInfo(
+                        version = version,
+                        tag = tag,
+                        notes = "",
+                        apkUrl = "https://github.com/karimslimany/YTXTube/releases/download/$tag/YTXTube.apk",
+                        sizeBytes = 0L,
+                    )
+                }
+                best
+            }
+        }.getOrNull()
     }
 
     private fun latestChanges(): String {
