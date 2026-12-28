@@ -338,7 +338,7 @@ class UpdateState(private val scope: CoroutineScope) {
             .header("Cache-Control", "no-cache")
             .header("User-Agent", "YTXTube/${BuildConfig.VERSION_NAME}")
             .build()
-        return runCatching {
+        val fromApi = runCatching {
             Net.client.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) return@use ""
                 val arr = org.json.JSONArray(response.body?.string().orEmpty())
@@ -346,6 +346,28 @@ class UpdateState(private val scope: CoroutineScope) {
                     arr.optJSONObject(i)?.optJSONObject("commit")?.optString("message")
                         ?.lineSequence()?.firstOrNull()?.trim()?.takeIf { it.isNotBlank() }
                 }.joinToString("\n") { "• $it" }
+            }
+        }.getOrDefault("")
+        if (fromApi.isNotBlank()) return fromApi
+        // The unauthenticated API is rate-limited per IP and carrier NAT
+        // can exhaust it, which is how the dialog ended up with no
+        // changelog at all: fall back to the branch commits Atom feed,
+        // which has no such limit.
+        val atomRequest = Request.Builder()
+            .url("https://github.com/karimslimany/YTXTube/commits/fix/original-audio-online-history-modern-player.atom")
+            .header("Cache-Control", "no-cache")
+            .header("User-Agent", "YTXTube/${BuildConfig.VERSION_NAME}")
+            .build()
+        return runCatching {
+            Net.client.newCall(atomRequest).execute().use { response ->
+                if (!response.isSuccessful) return@use ""
+                val xml = response.body?.string().orEmpty()
+                Regex("(?s)<entry>.*?<title>(.*?)</title>")
+                    .findAll(xml)
+                    .map { it.groupValues[1].trim() }
+                    .filter { it.isNotBlank() }
+                    .take(8)
+                    .joinToString("\n") { "• $it" }
             }
         }.getOrDefault("")
     }
