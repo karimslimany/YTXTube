@@ -30,6 +30,8 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.calculateBottomPadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -610,6 +612,11 @@ fun ShortsScreen(
         context.startActivity(Intent.createChooser(intent, "Share Short"))
     }
 
+    // Progress/details/rail sit above the system navigation bar, not
+    // under it: callers pass 0, so add the real nav inset here.
+    val navInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val bottomPad = bottomInset + navInset
+
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         if (feed.videos.isEmpty()) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -979,7 +986,7 @@ fun ShortsScreen(
                                 .align(Alignment.BottomEnd)
                                 .padding(
                                     end = 8.dp,
-                                    bottom = bottomInset + 16.dp,
+                                    bottom = bottomPad + 24.dp,
                                 ),
                             item = item,
                             info = info,
@@ -1051,7 +1058,7 @@ fun ShortsScreen(
                                 .padding(
                                     start = 16.dp,
                                     end = 82.dp,
-                                    bottom = bottomInset + 16.dp,
+                                    bottom = bottomPad + 24.dp,
                                 ),
                             item = item,
                             info = info,
@@ -1094,7 +1101,7 @@ fun ShortsScreen(
                                 Modifier
                                     .align(Alignment.BottomStart)
                                     .fillMaxWidth()
-                                    .padding(bottom = bottomInset + 0.dp)
+                                    .padding(bottom = bottomPad + 2.dp)
                                     .height(20.dp)
                                     .pointerInput(duration) {
                                         awaitEachGesture {
