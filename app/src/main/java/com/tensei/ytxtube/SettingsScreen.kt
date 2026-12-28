@@ -1273,15 +1273,6 @@ private fun GeneralModificationContent(context: Context, onCheckUpdate: () -> Un
         HorizontalDivider(color = c.onSurface.copy(alpha = 0.08f))
 
         SettingsSwitchRow(
-            title = "Battery & heat saver",
-            subtitle = "When battery is low, Battery Saver is on, or the phone is hot: stop feed autoplay and reduce glass/animation work. Player quality is unchanged",
-            checked = PowerSaver.enabled,
-            onCheckedChange = { PowerSaver.set(it) },
-        )
-
-        HorizontalDivider(color = c.onSurface.copy(alpha = 0.08f))
-
-        SettingsSwitchRow(
             title = "New video notifications",
             subtitle = "Check subscribed channels every 6 hours",
             checked = NewVideoAlerts.enabled,

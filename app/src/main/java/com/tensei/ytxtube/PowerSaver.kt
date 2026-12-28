@@ -4,7 +4,6 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.content.SharedPreferences
 import android.os.BatteryManager
 import android.os.Build
 import android.os.PowerManager
@@ -21,20 +20,16 @@ import androidx.core.content.ContextCompat
  * playback are never touched.
  */
 object PowerSaver {
-    private const val KEY_ENABLED = "battery_heat_saver"
     private const val LOW_BATTERY_PERCENT = 20
 
-    private var prefs: SharedPreferences? = null
     private var appContext: Context? = null
     private var batteryLow = false
     private var powerSaveMode = false
     private var thermalElevated = false
 
-    /** User switch, on by default. */
-    var enabled by mutableStateOf(true)
-        private set
-
-    /** True while saver conditions hold and the switch is on. */
+    // Always on (no settings switch): the saver simply reacts to
+    // battery/thermal conditions whenever they hold.
+    /** True while saver conditions hold. */
     var active by mutableStateOf(false)
         private set
 
@@ -42,9 +37,6 @@ object PowerSaver {
         if (appContext != null) return
         val ctx = context.applicationContext
         appContext = ctx
-        prefs = ctx.getSharedPreferences("playback", Context.MODE_PRIVATE)
-        enabled = prefs?.getBoolean(KEY_ENABLED, true) ?: true
-
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(c: Context?, intent: Intent?) {
                 when (intent?.action) {
@@ -79,12 +71,6 @@ object PowerSaver {
         recompute()
     }
 
-    fun set(on: Boolean) {
-        enabled = on
-        prefs?.edit()?.putBoolean(KEY_ENABLED, on)?.apply()
-        recompute()
-    }
-
     private fun updateBattery(intent: Intent) {
         val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
         val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
@@ -101,7 +87,7 @@ object PowerSaver {
     }
 
     private fun recompute() {
-        val next = enabled && (batteryLow || powerSaveMode || thermalElevated)
+        val next = batteryLow || powerSaveMode || thermalElevated
         if (next == active) return
         active = next
         GlassQuality.setSaverActive(next)
