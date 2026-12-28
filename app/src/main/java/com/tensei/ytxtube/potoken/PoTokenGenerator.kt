@@ -44,7 +44,7 @@ class PoTokenGenerator {
   }
 
   fun getWebClientPoToken(videoId: String, sessionId: String): PoTokenResult? {
-    Log.d(TAG, "getWebClientPoToken called: videoId=$videoId, sessionId=$sessionId")
+    Log.d(TAG, "getWebClientPoToken called")
     Log.d(TAG, "WebView state: supported=$webViewSupported, badImpl=$webViewBadImpl")
     if (!webViewSupported || webViewBadImpl) {
       Log.d(TAG, "WebView not available: supported=$webViewSupported, badImpl=$webViewBadImpl")
@@ -95,7 +95,7 @@ class PoTokenGenerator {
     sessionId: String,
     forceRecreate: Boolean
   ): PoTokenResult {
-    Log.d(TAG, "Web poToken requested: videoId=$videoId, sessionId=$sessionId")
+    Log.d(TAG, "Web poToken requested")
 
     val (poTokenGenerator, streamingPot, hasBeenRecreated) =
       webPoTokenGenLock.withLock {
@@ -117,7 +117,7 @@ class PoTokenGenerator {
 
 
           webPoTokenStreamingPot = webPoTokenGenerator!!.generatePoToken(webPoTokenSessionId!!)
-          Log.d(TAG, "Streaming poToken generated for sessionId=${webPoTokenSessionId?.take(20)}...")
+          Log.d(TAG, "Streaming poToken generated")
         }
 
         Triple(webPoTokenGenerator!!, webPoTokenStreamingPot!!, shouldRecreate)
@@ -135,7 +135,7 @@ class PoTokenGenerator {
         }
       }
 
-    Log.d(TAG, "poToken generated successfully: session=${streamingPot.take(20)}..., video=${playerPot.take(20)}...")
+    Log.d(TAG, "poToken generated successfully")
 
     return PoTokenResult(
       playerRequestPoToken = playerPot,

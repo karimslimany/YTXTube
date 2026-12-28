@@ -25,7 +25,7 @@ object SubtitleParser {
             val body = response.body?.string().orEmpty()
             parse(body)
         } catch (e: Exception) {
-            Log.w(TAG, "Failed to fetch subtitle cues from $url", e)
+            Log.w(TAG, "Failed to fetch subtitle cues", e)
             emptyList()
         }
     }

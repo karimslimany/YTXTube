@@ -1,13 +1,11 @@
 package com.tensei.ytxtube
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
-import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.ThumbUp
 import androidx.compose.material.icons.rounded.WatchLater
 import androidx.compose.material3.contentColorFor
@@ -950,16 +948,6 @@ fun PlaylistScreen(
     }
 }
 
-@Composable
-private fun TextLink(text: String, onClick: () -> Unit) {
-    Text(
-        text,
-        color = MaterialTheme.colorScheme.primary,
-        fontWeight = FontWeight.ExtraBold,
-        fontSize = 14.sp,
-        modifier = Modifier.pressable(onClick = onClick).padding(8.dp),
-    )
-}
 
 
 

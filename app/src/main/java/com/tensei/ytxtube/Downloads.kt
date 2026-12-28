@@ -884,7 +884,6 @@ object Downloads {
     }
 
     private const val CHUNK_BYTES = 2L * 1024 * 1024
-    private const val PARALLEL_CHUNKS = 8
 
     private fun withRange(url: String, start: Long, end: Long): String {
         val parsed = url.toHttpUrlOrNull() ?: return url
@@ -1245,7 +1244,10 @@ object Downloads {
                 val height = json.optInt("height")
                 val name = json.optString("file")
 
-                if (height < 0 || name.isBlank()) continue
+                // Restored names/ids become file paths: reject anything that
+                // could escape the download directory.
+                if (height < 0 || name.isBlank() || '/' in name || '\\' in name) continue
+                if (!json.optString("id").matches(Regex("[A-Za-z0-9_-]{1,32}"))) continue
                 val status = runCatching {
                     DownloadStatus.valueOf(json.optString("status"))
                 }.getOrDefault(DownloadStatus.Paused)
@@ -1266,7 +1268,10 @@ object Downloads {
                     status = if (status == DownloadStatus.Complete) status else DownloadStatus.Paused,
                 )
                 task.thumbFile = json.optString("thumbFile")
-                    .takeIf { it.isNotBlank() && it != "null" && File(it).exists() }
+                    .takeIf {
+                        it.isNotBlank() && it != "null" && File(it).exists() &&
+                            File(it).canonicalPath.startsWith(dir.canonicalPath + File.separator)
+                    }
                 if (status == DownloadStatus.Complete && !task.file.exists()) continue
                 if (tasks.any { it.fileName == name }) continue
                 tasks.add(task)

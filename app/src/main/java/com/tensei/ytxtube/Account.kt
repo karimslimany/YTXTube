@@ -11,6 +11,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -2342,7 +2343,13 @@ object InnerTube {
         val prefCookie = "PREF=hl=$lang&gl=$country"
         val referer = if (!videoId.isNullOrBlank()) "${Account.ORIGIN}/watch?v=$videoId" else "${Account.ORIGIN}/"
         val swapped = base.replace("https://s.youtube.com/", "${Account.ORIGIN}/")
-        val targets = if (swapped != base) listOf(swapped, base) else listOf(base)
+        // The ping target comes from the InnerTube response and carries account
+        // cookies + SAPISID auth, so only ever send it to a YouTube host.
+        val targets = (if (swapped != base) listOf(swapped, base) else listOf(base)).filter { target ->
+            val host = target.toHttpUrlOrNull()?.host.orEmpty()
+            host == "youtube.com" || host.endsWith(".youtube.com")
+        }
+        if (targets.isEmpty()) throw IOException("stats ping target is not a YouTube host")
         var lastError: IOException? = null
         for (target in targets) {
             var refreshed = false
@@ -2383,8 +2390,8 @@ object InnerTube {
                         Account.refreshConfigIfStale(force = true)
                     }
                     else -> {
-                        lastError = IOException("stats ping $status for $target")
-                        Log.w("YTXTube", "stats ping $status for $videoId ($target)")
+                        lastError = IOException("stats ping HTTP $status")
+                        Log.w("YTXTube", "stats ping $status for $videoId")
                         break
                     }
                 }

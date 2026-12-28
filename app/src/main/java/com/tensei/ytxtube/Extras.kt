@@ -157,7 +157,8 @@ object SettingsBackup {
     fun import(context: Context, text: String): Boolean = runCatching {
         val root = org.json.JSONObject(text)
         root.keys().forEach { name ->
-            if (name in skip) return@forEach
+            // A crafted backup must not name a prefs file outside shared_prefs.
+            if (name in skip || !name.matches(Regex("[A-Za-z0-9_-]+"))) return@forEach
             val obj = root.optJSONObject(name) ?: return@forEach
             val edit = context.getSharedPreferences(name, Context.MODE_PRIVATE).edit()
             obj.keys().forEach { key ->

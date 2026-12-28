@@ -36,7 +36,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -141,6 +140,8 @@ fun SignInScreen(onDone: () -> Unit, onCancel: () -> Unit) {
                         cookies.setAcceptThirdPartyCookies(this, true)
                         settings.javaScriptEnabled = true
                         settings.domStorageEnabled = true
+                        settings.allowFileAccess = false
+                        settings.allowContentAccess = false
                         settings.userAgentString = WebSettings.getDefaultUserAgent(context).replace("; wv", "")
 
                         fun checkSignIn(view: WebView, url: String) {
@@ -149,7 +150,12 @@ fun SignInScreen(onDone: () -> Unit, onCancel: () -> Unit) {
                             val c2 = cookies.getCookie("https://m.youtube.com").orEmpty()
                             val c3 = cookies.getCookie("https://youtube.com").orEmpty()
                             val c4 = cookies.getCookie("https://accounts.google.com").orEmpty()
-                            val c5 = if (url.isNotEmpty()) cookies.getCookie(url).orEmpty() else ""
+                            // Only read cookies for YouTube/Google hosts, never
+                            // for an arbitrary redirect target.
+                            val urlHost = android.net.Uri.parse(url).host.orEmpty()
+                            val c5 = if (urlHost == "youtube.com" || urlHost.endsWith(".youtube.com") ||
+                                urlHost == "google.com" || urlHost.endsWith(".google.com")
+                            ) cookies.getCookie(url).orEmpty() else ""
                             val header = listOf(c1, c2, c3, c4, c5).filter { it.isNotBlank() }.joinToString("; ")
                             if (!Account.looksSignedIn(header)) return
                             if (!url.contains("youtube.com") && !header.contains("LOGIN_INFO") && !header.contains("SAPISID")) return

@@ -69,7 +69,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.Request
-import org.json.JSONObject
 import java.io.File
 
 @Immutable
@@ -295,6 +294,10 @@ class UpdateState(private val scope: CoroutineScope) {
             }
         }
         if (target.length() <= 0L) error("Empty download")
+        if (update.sizeBytes > 0L && target.length() != update.sizeBytes) {
+            target.delete()
+            error("Download size mismatch")
+        }
         return target
     }
 }

@@ -48,6 +48,8 @@ private constructor(
     webViewSettings.javaScriptEnabled = true
     webViewSettings.userAgentString = USER_AGENT
     webViewSettings.blockNetworkLoads = true
+    webViewSettings.allowFileAccess = false
+    webViewSettings.allowContentAccess = false
 
 
     webView.addJavascriptInterface(this, JS_INTERFACE)
@@ -145,18 +147,13 @@ private constructor(
 
   @JavascriptInterface
   fun onRunBotguardResult(botguardResponse: String) {
-    Log.d(TAG, "botguardResponse: $botguardResponse")
     makeBotguardServiceRequest(
       "https://www.youtube.com/api/jnn/v1/GenerateIT",
       "[ \"$REQUEST_KEY\", \"$botguardResponse\" ]",
     ) { responseBody ->
-      Log.d(TAG, "GenerateIT response: $responseBody")
       try {
         val (integrityToken, expirationTimeInSeconds) = parseIntegrityTokenData(responseBody)
-        Log.d(
-          TAG,
-          "Parsed integrityToken (${integrityToken.take(50)}...), expires in $expirationTimeInSeconds sec"
-        )
+        Log.d(TAG, "Parsed integrity token, expires in $expirationTimeInSeconds sec")
 
 
         expirationInstant =
@@ -203,7 +200,7 @@ private constructor(
   suspend fun generatePoToken(identifier: String): String {
     return withContext(Dispatchers.Main) {
       suspendCancellableCoroutine { cont ->
-        Log.d(TAG, "generatePoToken() called with identifier $identifier")
+        Log.d(TAG, "generatePoToken() called")
         addPoTokenEmitter(identifier, cont)
         webView.evaluateJavascript(
           """try {
@@ -242,7 +239,6 @@ private constructor(
 
   @JavascriptInterface
   fun onObtainPoTokenResult(identifier: String, poTokenU8: String) {
-    Log.d(TAG, "Generated poToken (before decoding): identifier=$identifier poTokenU8=$poTokenU8")
     val poToken =
       try {
         u8ToBase64(poTokenU8)
@@ -251,7 +247,7 @@ private constructor(
         return
       }
 
-    Log.d(TAG, "Generated poToken: identifier=$identifier poToken=$poToken")
+    Log.d(TAG, "Generated poToken")
     popPoTokenContinuation(identifier)?.resume(poToken)
   }
 

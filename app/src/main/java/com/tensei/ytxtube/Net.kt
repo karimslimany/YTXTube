@@ -80,7 +80,12 @@ class NewPipeDownloader private constructor(private val client: OkHttpClient) : 
     override fun execute(request: Request): Response {
         val langCode = runCatching { LanguageSettings.effectiveLanguageCode() }.getOrNull() ?: "en"
         val countryCode = runCatching { LanguageSettings.effectiveCountryCode() }.getOrNull() ?: "US"
-        val isYouTube = request.url().contains("youtube.com") || request.url().contains("youtubei")
+        // Account cookies/auth must only ever go to YouTube hosts: parse the
+        // host instead of substring-matching the URL (youtube.com.evil.example
+        // or evil.example/youtube.com must not receive them).
+        val host = request.url().toHttpUrlOrNull()?.host.orEmpty()
+        val isYouTube = host == "youtube.com" || host.endsWith(".youtube.com") ||
+            host == "youtu.be" || host == "youtubei.googleapis.com"
 
         var sendData = request.dataToSend()
         if (sendData != null && isYouTube && langCode.isNotEmpty()) {
@@ -128,12 +133,12 @@ class NewPipeDownloader private constructor(private val client: OkHttpClient) : 
         val existingCookie = request.headers()["Cookie"]?.firstOrNull() ?: ""
         val prefCookie = "PREF=hl=$langCode&gl=$countryCode"
         val mergedCookie = buildString {
-            if (Account.signedIn) {
+            if (isYouTube && Account.signedIn) {
                 val acctCookies = Account.cookieHeader()
                 if (acctCookies.isNotEmpty()) append(acctCookies).append("; ")
             }
             if (existingCookie.isNotEmpty()) append(existingCookie).append("; ")
-            if (!contains("PREF=")) append(prefCookie)
+            if (isYouTube && !contains("PREF=")) append(prefCookie)
         }.trim().removeSuffix(";")
 
         if (mergedCookie.isNotEmpty()) {
