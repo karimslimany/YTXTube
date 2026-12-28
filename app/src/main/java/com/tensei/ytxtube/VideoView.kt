@@ -315,14 +315,14 @@ fun VideoContent(
     }
     Box(modifier.background(Color.Black).then(tvKeys).onGloballyPositioned { pip?.videoBounds = it.boundsInWindow() }.pointerInput(state, portraitEdgeScrub) {
         val doubleTapMs = viewConfiguration.doubleTapTimeoutMillis
-        val holdSpeedMs = Motion.HoldSpeedMs
+        val holdSpeedMs = 450L // YouTube-like hold; 580 felt broken
         coroutineScope {
 
             var seekWindow: Job? = null
             var pendingSide = 0
             var pendingAt = 0L
             awaitEachGesture {
-                val down = awaitFirstDown()
+                val down = awaitFirstDown(requireUnconsumed = false)
                 if (portraitEdgeScrub && down.position.y >= size.height - EdgeScrubTouchPadAbove.roundToPx()) {
                     return@awaitEachGesture
                 }
@@ -444,6 +444,8 @@ fun VideoContent(
                     return@awaitEachGesture
                 }
                 val up = upEarly
+                // A child control (play/settings/pills) already handled this tap.
+                if (up.isConsumed) return@awaitEachGesture
                 up.consume()
                 val x = up.position.x / size.width
                 val side = if (x < 0.4f) -1 else if (x > 0.6f) 1 else 0
@@ -1775,7 +1777,7 @@ private fun Scrubber(
                 val slop = viewConfiguration.touchSlop * 0.35f
                 val endInset = if (edgeToEdge) 0f else (trackHeight / 2).toPx()
                 awaitEachGesture {
-                    val down = awaitFirstDown()
+                    val down = awaitFirstDown(requireUnconsumed = false)
                     down.consume()
                     val width = (size.width - endInset * 2f).coerceAtLeast(1f)
                     var fraction = (currentPositionMs.toFloat() / duration).coerceIn(0f, 1f)

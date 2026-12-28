@@ -771,9 +771,16 @@ fun ShortsScreen(
                                     var holding = false
                                     var released = false
                                     while (!released) {
-                                        val event = withTimeoutOrNull(200) { awaitPointerEvent() }
+                                        // Time-based hold: micro-movements must not
+                                        // reset the timer (that killed 2x on device).
+                                        val remaining = 450L - (android.os.SystemClock.uptimeMillis() - downAt)
+                                        val event = when {
+                                            holding || moved -> awaitPointerEvent()
+                                            remaining <= 0 -> null
+                                            else -> withTimeoutOrNull(remaining) { awaitPointerEvent() }
+                                        }
                                         if (event == null) {
-                                            // Held still: 2x, like YouTube.
+                                            // Held: 2x, like YouTube.
                                             // Holding again while locked unlocks.
                                             if (!moved && !holding) {
                                                 holding = true
@@ -799,7 +806,7 @@ fun ShortsScreen(
                                                 is2xLocked = true
                                             }
                                         }
-                                        if (!holding && (kotlin.math.abs(dx) > 24f || kotlin.math.abs(dy) > 24f)) {
+                                        if (!holding && (kotlin.math.abs(dx) > 48f || kotlin.math.abs(dy) > 48f)) {
                                             moved = true
                                         }
                                         if (!change.pressed) released = true
@@ -868,7 +875,7 @@ fun ShortsScreen(
                         )
                     }
 
-                    if (is2xSpeed && !is2xLocked && index == page) {
+                    if (is2xSpeed && index == page) {
                         Box(
                             modifier = Modifier
                                 .align(Alignment.TopCenter)
