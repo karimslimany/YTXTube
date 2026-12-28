@@ -382,6 +382,15 @@ class PlayerState(private val scope: CoroutineScope) {
         continueIfEnded(player)
     }
 
+    fun playLastMusic(item: VideoItem) {
+        val player = controller ?: return
+        known[item.id] = item
+        if (current == null || player.mediaItemCount == 0) { openMusic(item, expand = false); return }
+        player.addMediaItem(mediaItemFor(item))
+        actionMessage = "Added last in queue"
+        continueIfEnded(player)
+    }
+
     
 
 
@@ -560,7 +569,7 @@ class PlayerState(private val scope: CoroutineScope) {
         known[item.id] = item
         if (current == null || player.mediaItemCount == 0) { open(item, expand = false); return }
         player.addMediaItem(mediaItemFor(item))
-        actionMessage = "Added to queue"
+        actionMessage = "Added last in queue"
         continueIfEnded(player)
     }
 

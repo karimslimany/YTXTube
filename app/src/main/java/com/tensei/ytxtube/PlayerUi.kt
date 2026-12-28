@@ -1591,6 +1591,7 @@ fun BitChordMusicPlayer(
         MusicTrackOptionsSheet(
             track = item,
             onPlayNext = { state.playNextMusic(item) },
+            onPlayLast = { state.playLastMusic(item) },
             onDownloadAudio = {
                 val queued = Downloads.enqueueMusic(item)
                 Toast.makeText(

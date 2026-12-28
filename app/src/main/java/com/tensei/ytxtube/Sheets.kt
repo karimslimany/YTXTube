@@ -51,7 +51,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.path
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import androidx.compose.ui.platform.LocalContext
@@ -61,6 +63,32 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 
+
+
+/** Queue icons matching YouTube: arrow into the first / last line of the list. */
+private fun queueIcon(name: String, last: Boolean): ImageVector =
+    ImageVector.Builder(name, 24.dp, 24.dp, 24f, 24f).apply {
+        path(fill = SolidColor(Color.Black)) {
+            // three list lines
+            moveTo(10f, 5f); horizontalLineTo(21f); verticalLineTo(7f); horizontalLineTo(10f); close()
+            moveTo(10f, 11f); horizontalLineTo(21f); verticalLineTo(13f); horizontalLineTo(10f); close()
+            moveTo(10f, 17f); horizontalLineTo(21f); verticalLineTo(19f); horizontalLineTo(10f); close()
+            if (!last) {
+                // elbow arrow pointing right into the first line
+                moveTo(2.5f, 5f); horizontalLineTo(6f); verticalLineTo(3.5f); lineTo(9.5f, 6f)
+                lineTo(6f, 8.5f); verticalLineTo(7f); horizontalLineTo(4.5f); verticalLineTo(12f)
+                horizontalLineTo(2.5f); close()
+            } else {
+                // elbow arrow pointing right into the last line
+                moveTo(2.5f, 19f); horizontalLineTo(6f); verticalLineTo(20.5f); lineTo(9.5f, 18f)
+                lineTo(6f, 15.5f); verticalLineTo(17f); horizontalLineTo(4.5f); verticalLineTo(12f)
+                horizontalLineTo(2.5f); close()
+            }
+        }
+    }.build()
+
+internal val PlayNextInQueueIcon: ImageVector = queueIcon("PlayNextInQueue", last = false)
+internal val PlayLastInQueueIcon: ImageVector = queueIcon("PlayLastInQueue", last = true)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -80,8 +108,8 @@ fun VideoOptionsSheet(video: VideoItem, player: PlayerState, onDismiss: () -> Un
                 Text(video.channel, color = c.onSurfaceVariant, fontSize = 13.sp, maxLines = 1)
             }
         }
-        OptionRow(Icons.AutoMirrored.Rounded.PlaylistPlay, "Play next") { player.playNext(video); onDismiss() }
-        OptionRow(Icons.AutoMirrored.Rounded.PlaylistAdd, "Add to queue") { player.addToQueue(video); onDismiss() }
+        OptionRow(PlayNextInQueueIcon, "Play next in queue") { player.playNext(video); onDismiss() }
+        OptionRow(PlayLastInQueueIcon, "Play last in queue") { player.addToQueue(video); onDismiss() }
         OptionRow(Icons.Rounded.Download, "Download") { player.downloadFor = video; onDismiss() }
         if (Account.signedIn) {
             OptionRow(Icons.Rounded.WatchLater, "Save to Watch later") { player.saveToWatchLater(video); onDismiss() }

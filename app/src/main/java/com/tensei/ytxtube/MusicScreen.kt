@@ -36,7 +36,6 @@ import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.CircularProgressIndicator
@@ -178,6 +177,7 @@ fun MusicScreen(
     onSearch: () -> Unit,
     onAccount: () -> Unit,
     onPlayNext: (VideoItem) -> Unit = {},
+    onPlayLast: (VideoItem) -> Unit = {},
     onOpenQueue: (List<VideoItem>, Int) -> Unit = { list, index -> list.getOrNull(index)?.let(onOpen) },
     scrollToTop: Int = 0,
 ) {
@@ -264,6 +264,10 @@ fun MusicScreen(
             onPlayNext = {
                 onPlayNext(track)
                 Toast.makeText(context, "Playing next: ${track.title}", Toast.LENGTH_SHORT).show()
+            },
+            onPlayLast = {
+                onPlayLast(track)
+                Toast.makeText(context, "Added last in queue: ${track.title}", Toast.LENGTH_SHORT).show()
             },
             onDownloadAudio = { downloadAudio(track) },
             onShare = {
@@ -593,6 +597,7 @@ private fun MusicSectionHeader(
 fun MusicTrackOptionsSheet(
     track: VideoItem,
     onPlayNext: () -> Unit,
+    onPlayLast: () -> Unit,
     onDownloadAudio: () -> Unit,
     onShare: () -> Unit,
     onDismiss: () -> Unit,
@@ -663,14 +668,41 @@ fun MusicTrackOptionsSheet(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(
-                    Icons.Rounded.QueueMusic,
+                    PlayNextInQueueIcon,
                     contentDescription = null,
                     tint = c.primary,
                     modifier = Modifier.size(22.dp),
                 )
                 Spacer(Modifier.width(16.dp))
                 Text(
-                    "Play next",
+                    "Play next in queue",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = c.onSurface,
+                )
+            }
+
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .clickable {
+                        onPlayLast()
+                        onDismiss()
+                    }
+                    .padding(vertical = 14.dp, horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    PlayLastInQueueIcon,
+                    contentDescription = null,
+                    tint = c.primary,
+                    modifier = Modifier.size(22.dp),
+                )
+                Spacer(Modifier.width(16.dp))
+                Text(
+                    "Play last in queue",
                     fontSize = 15.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = c.onSurface,

@@ -739,6 +739,7 @@ fun YtxTubeApp() {
                     lib, contentPadding, onOpen = player::openMusic, onSearch = { openSearch = true },
                     onAccount = { openSettings = true },
                     onPlayNext = player::playNextMusic,
+                    onPlayLast = player::playLastMusic,
                     onOpenQueue = { items, index -> player.openMusicQueue(items, index) },
                     scrollToTop = scrollToTop[Tab.Music] ?: 0,
                 )
