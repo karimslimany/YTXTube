@@ -275,7 +275,7 @@ fun FeedList(
     val playerOpen = LocalPlayerOpen.current
     val previewId by remember(playerOpen) {
         derivedStateOf {
-            if (playerOpen || NetworkSpeed.isMetered() || PowerSaver.active) null
+            if (playerOpen || NetworkSpeed.isOnMobileData() || PowerSaver.active) null
             else list.layoutInfo.visibleItemsInfo
                 .firstOrNull { it.offset >= -50 && it.key is String && listVideos.any { v -> v.id == it.key } }
                 ?.key as? String

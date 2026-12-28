@@ -834,7 +834,7 @@ object StreamSelection {
         val hdr = QualityPreference.effectiveHdr
         val videoMode = QualityPreference.videoQualityMode
         chosen = chosen ?: if (
-            QualityPreference.mobileCapEnabled && NetworkSpeed.isMetered() &&
+            QualityPreference.mobileCapEnabled && NetworkSpeed.isOnMobileData() &&
             videoMode != PlaybackQualityMode.SPECIFIC
         ) 480 else null
         val candidates = usableVideos(info, hdr)
@@ -971,7 +971,7 @@ object StreamSelection {
         // Same 480p mobile-data cap as long videos (it was missing here,
         // so Shorts started on the heaviest rendition on mobile data).
         val chosen = QualityPreference.height ?: if (
-            QualityPreference.mobileCapEnabled && NetworkSpeed.isMetered() &&
+            QualityPreference.mobileCapEnabled && NetworkSpeed.isOnMobileData() &&
             QualityPreference.shortsQualityMode != PlaybackQualityMode.SPECIFIC
         ) 480 else null
         val hdr = QualityPreference.effectiveHdr

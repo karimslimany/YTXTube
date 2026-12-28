@@ -2,6 +2,9 @@ package com.tensei.ytxtube
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.os.Build
 
 /**
  * Small, dependency-free bandwidth estimate for the "Auto" quality mode.
@@ -23,6 +26,15 @@ object NetworkSpeed {
     fun init(context: Context) {
         manager = context.getSystemService(ConnectivityManager::class.java)
         refresh(force = true)
+        // Re-read the link estimate as soon as the default network changes
+        // (Wi-Fi <-> mobile data), so a switch is not masked by the cache.
+        runCatching {
+            manager?.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) = refresh(force = true).let { }
+                override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) =
+                    refresh(force = true).let { }
+            })
+        }
     }
 
     fun refresh(force: Boolean = false): Int {
@@ -81,7 +93,42 @@ object NetworkSpeed {
 
     fun recommendedHeight(): Int = sustainableHeight()
 
-    fun isMetered(): Boolean = runCatching { manager?.isActiveNetworkMetered == true }.getOrDefault(false)
+    /**
+     * True only when traffic actually rides mobile data right now.
+     *
+     * This must NOT use [ConnectivityManager.isActiveNetworkMetered]: that flag
+     * reflects a user/system "metered" marking, not the transport. Karim's
+     * Wi-Fi is marked metered while his mobile data is not, so the 480p cap
+     * applied on Wi-Fi and lifted on data — exactly inverted. What matters is
+     * the transport of the active/default network (the one carrying traffic),
+     * so Wi-Fi + data both switched on still counts as Wi-Fi.
+     */
+    fun isOnMobileData(): Boolean = runCatching {
+        val cm = manager ?: return@runCatching false
+        val network = cm.activeNetwork ?: return@runCatching false
+        val caps = cm.getNetworkCapabilities(network) ?: return@runCatching false
+        isCellular(cm, caps)
+    }.getOrDefault(false)
+
+    private fun isCellular(cm: ConnectivityManager, caps: NetworkCapabilities): Boolean {
+        if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+        ) return false
+        if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) return true
+        if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+            // Judge a VPN by the network underneath it, not by the tunnel.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val underlying = caps.underlyingNetworks.orEmpty()
+                if (underlying.isNotEmpty()) {
+                    return underlying.any { net ->
+                        cm.getNetworkCapabilities(net)?.let { isCellular(cm, it) } == true
+                    }
+                }
+            }
+            return cm.isActiveNetworkMetered
+        }
+        return false
+    }
 
     fun labelFor(height: Int): String = when {
         height >= 2160 -> "4K"

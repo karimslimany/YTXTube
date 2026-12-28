@@ -1667,9 +1667,9 @@ private fun ShortsDetails(
                         .clip(CircleShape)
                         .background(Color(0xFF3EA6FF))
                         .pressable(onClick = onSubscribe)
-                        .padding(horizontal = 14.dp, vertical = 7.dp),
+                        .padding(horizontal = 11.dp, vertical = 5.dp),
                 ) {
-                    Text(I18n.t("subscribe", "Subscribe"), color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                    Text(I18n.t("subscribe", "Subscribe"), color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
                 }
             } else {
                 Box(
@@ -1677,9 +1677,9 @@ private fun ShortsDetails(
                         .clip(CircleShape)
                         .background(Color.White.copy(alpha = 0.18f))
                         .pressable(onClick = onSubscribe)
-                        .padding(horizontal = 14.dp, vertical = 7.dp),
+                        .padding(horizontal = 11.dp, vertical = 5.dp),
                 ) {
-                    Text(I18n.t("subscribed", "Subscribed"), color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                    Text(I18n.t("subscribed", "Subscribed"), color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
         }
@@ -1961,7 +1961,7 @@ private fun shortsSource(context: Context, info: StreamInfo, mediaId: String): M
     // Auto/HIGH play an adaptive ladder instead of one fixed rendition: a fixed
     // pick made from a momentary estimate stayed at 360p for the whole Short,
     // while the ladder climbs as real throughput is measured. Auto caps at
-    // 1080p (480p on metered data when the toggle is on); HIGH goes to 2160p.
+    // 1080p (480p on mobile data when the toggle is on); HIGH goes to 2160p.
     val mode = QualityPreference.shortsQualityMode
     val audio = picked.audio
     if (
@@ -1970,7 +1970,7 @@ private fun shortsSource(context: Context, info: StreamInfo, mediaId: String): M
     ) {
         val maxTier = when {
             mode == PlaybackQualityMode.HIGH -> 2160
-            QualityPreference.mobileCapEnabled && NetworkSpeed.isMetered() -> 480
+            QualityPreference.mobileCapEnabled && NetworkSpeed.isOnMobileData() -> 480
             else -> 1080
         }
         val ladder = StreamSelection.autoLadder(info, maxTier)

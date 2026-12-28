@@ -580,7 +580,7 @@ private class YouTubeMediaSourceFactory(context: Context) : MediaSource.Factory 
         // Auto at 360p/480p. Only the user's own caps bound it now: the 480p
         // mobile-data toggle, otherwise the best tier.
         val maxTier = if (
-            QualityPreference.mobileCapEnabled && NetworkSpeed.isMetered() &&
+            QualityPreference.mobileCapEnabled && NetworkSpeed.isOnMobileData() &&
             QualityPreference.videoQualityMode != PlaybackQualityMode.HIGH
         ) 480 else 2160
         val ladder = StreamSelection.autoLadder(info, maxTier)
