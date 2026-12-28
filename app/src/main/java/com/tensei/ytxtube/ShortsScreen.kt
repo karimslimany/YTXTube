@@ -1295,7 +1295,7 @@ private fun ShortsGlyphIcon(
     Canvas(modifier) {
         val u = size.width / 24f
         fun x(v: Float) = v * u
-        val stroke = Stroke(width = 1.85f * u, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        val stroke = Stroke(width = 1.9f * u, cap = StrokeCap.Round, join = StrokeJoin.Round)
         fun draw(path: Path, fill: Boolean = false) {
             if (fill) drawPath(path, tint) else drawPath(path, tint, style = stroke)
         }
@@ -1312,35 +1312,37 @@ private fun ShortsGlyphIcon(
             }, fill = filled)
             ShortsGlyph.Comment -> {
                 draw(Path().apply {
-                    moveTo(x(6f), x(4.5f))
-                    lineTo(x(18f), x(4.5f))
-                    quadraticBezierTo(x(19.5f), x(4.5f), x(19.5f), x(6f))
-                    lineTo(x(19.5f), x(14f))
-                    quadraticBezierTo(x(19.5f), x(15.5f), x(18f), x(15.5f))
-                    lineTo(x(9.8f), x(15.5f))
-                    lineTo(x(5f), x(19.5f))
-                    lineTo(x(5f), x(6f))
-                    quadraticBezierTo(x(5f), x(4.5f), x(6f), x(4.5f))
+                    moveTo(x(7f), x(4.2f))
+                    lineTo(x(17f), x(4.2f))
+                    quadraticBezierTo(x(19.8f), x(4.2f), x(19.8f), x(7f))
+                    lineTo(x(19.8f), x(13.2f))
+                    quadraticBezierTo(x(19.8f), x(16f), x(17f), x(16f))
+                    lineTo(x(10.2f), x(16f))
+                    lineTo(x(5.6f), x(19.8f))
+                    lineTo(x(5.6f), x(16f))
+                    quadraticBezierTo(x(4.2f), x(16f), x(4.2f), x(13.2f))
+                    lineTo(x(4.2f), x(7f))
+                    quadraticBezierTo(x(4.2f), x(4.2f), x(7f), x(4.2f))
                     close()
                 })
-                drawLine(tint, Offset(x(8.6f), x(9f)), Offset(x(15.4f), x(9f)), strokeWidth = 1.85f * u, cap = StrokeCap.Round)
-                drawLine(tint, Offset(x(8.6f), x(12.2f)), Offset(x(13.2f), x(12.2f)), strokeWidth = 1.85f * u, cap = StrokeCap.Round)
+                drawLine(tint, Offset(x(8.2f), x(8.8f)), Offset(x(15.8f), x(8.8f)), strokeWidth = 1.9f * u, cap = StrokeCap.Round)
+                drawLine(tint, Offset(x(8.2f), x(12f)), Offset(x(13.4f), x(12f)), strokeWidth = 1.9f * u, cap = StrokeCap.Round)
             }
             ShortsGlyph.Bookmark -> draw(Path().apply {
-                moveTo(x(7f), x(4f))
-                lineTo(x(17f), x(4f))
-                lineTo(x(17f), x(20f))
-                lineTo(x(12f), x(16.2f))
-                lineTo(x(7f), x(20f))
+                moveTo(x(6.2f), x(3.8f))
+                lineTo(x(17.8f), x(3.8f))
+                lineTo(x(17.8f), x(20.2f))
+                lineTo(x(12f), x(16.4f))
+                lineTo(x(6.2f), x(20.2f))
                 close()
             }, fill = filled)
             ShortsGlyph.Share -> draw(Path().apply {
-                moveTo(x(13.5f), x(4.5f))
-                lineTo(x(20f), x(11f))
-                lineTo(x(13.5f), x(17.5f))
-                lineTo(x(13.5f), x(13.6f))
-                cubicTo(x(9f), x(13.6f), x(6f), x(15.2f), x(4.5f), x(18.8f))
-                cubicTo(x(4.8f), x(12.6f), x(7.6f), x(9.1f), x(13.5f), x(8.6f))
+                moveTo(x(13.2f), x(4.2f))
+                lineTo(x(20.4f), x(11.2f))
+                lineTo(x(13.2f), x(18.2f))
+                lineTo(x(13.2f), x(14f))
+                cubicTo(x(8.8f), x(14f), x(5.8f), x(15.8f), x(4f), x(19.6f))
+                cubicTo(x(4.2f), x(12.8f), x(7.4f), x(9.2f), x(13.2f), x(8.6f))
                 close()
             })
             ShortsGlyph.Remix -> {
@@ -1353,10 +1355,12 @@ private fun ShortsGlyphIcon(
                 draw(Path().apply {
                     moveTo(x(5.8f), x(17.9f)); lineTo(x(5.9f), x(14.1f)); lineTo(x(9.3f), x(15.3f))
                 })
+                drawLine(tint, Offset(x(12f), x(9.4f)), Offset(x(12f), x(14.6f)), strokeWidth = 1.9f * u, cap = StrokeCap.Round)
+                drawLine(tint, Offset(x(9.4f), x(12f)), Offset(x(14.6f), x(12f)), strokeWidth = 1.9f * u, cap = StrokeCap.Round)
             }
             ShortsGlyph.Search -> {
                 drawCircle(tint, radius = x(6f), center = Offset(x(10.8f), x(10.8f)), style = stroke)
-                drawLine(tint, Offset(x(15.3f), x(15.3f)), Offset(x(20f), x(20f)), strokeWidth = 1.85f * u, cap = StrokeCap.Round)
+                drawLine(tint, Offset(x(15.3f), x(15.3f)), Offset(x(20f), x(20f)), strokeWidth = 1.9f * u, cap = StrokeCap.Round)
             }
             ShortsGlyph.More -> {
                 for (cx in listOf(5.5f, 12f, 18.5f)) {
@@ -1485,7 +1489,7 @@ private fun ShortsRail(
     Column(
         modifier = modifier,
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
         // Image rail: bare thin outlined icons, no circle background,
         // count/label tight underneath each icon.
@@ -1575,7 +1579,7 @@ private fun ShortsAction(
             tint,
             filled = filled,
             modifier = Modifier
-                .size(29.dp)
+                .size(32.dp)
                 .graphicsLayer {
                     scaleX = scale
                     scaleY = scale
@@ -1585,7 +1589,7 @@ private fun ShortsAction(
         Text(
             label,
             color = Color.White,
-            fontSize = 12.sp,
+            fontSize = 13.sp,
             fontWeight = FontWeight.Medium,
             maxLines = 1,
         )
