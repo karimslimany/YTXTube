@@ -546,10 +546,46 @@ fun VideoContent(
         if (!scrubbing) {
             SeekBurstPill(burstSide, burstSeconds, burstTaps, burstActive, fullscreen)
         }
-        if (state.holdSpeedActive) {
+        // 2x pill auto-hides: stays while the finger holds, shows briefly
+        // on lock and on cancel, then fades out even while 2x stays locked.
+        var holdPillVisible by remember { mutableStateOf(false) }
+        var holdPillCancelled by remember { mutableStateOf(false) }
+        var wasHoldLocked by remember { mutableStateOf(false) }
+        LaunchedEffect(state.holdSpeedActive, state.holdSpeedLocked) {
+            when {
+                state.holdSpeedLocked -> {
+                    wasHoldLocked = true
+                    holdPillCancelled = false
+                    holdPillVisible = true
+                    delay(1200)
+                    holdPillVisible = false
+                }
+                state.holdSpeedActive -> {
+                    holdPillCancelled = false
+                    holdPillVisible = true
+                }
+                wasHoldLocked -> {
+                    wasHoldLocked = false
+                    holdPillCancelled = true
+                    holdPillVisible = true
+                    delay(1200)
+                    holdPillVisible = false
+                    holdPillCancelled = false
+                }
+                else -> holdPillVisible = false
+            }
+        }
+        val holdPillAlpha by animateFloatAsState(
+            if (holdPillVisible) 1f else 0f, tween(250), label = "holdPillAlpha",
+        )
+        if (holdPillAlpha > 0.01f) {
             HoldSpeedPill(
                 locked = state.holdSpeedLocked,
-                modifier = Modifier.align(Alignment.TopCenter).padding(top = 12.dp),
+                cancelled = holdPillCancelled,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 12.dp)
+                    .graphicsLayer { alpha = holdPillAlpha },
             )
         }
         gestureHud?.let { (icon, info) ->
@@ -1002,7 +1038,7 @@ fun FullscreenPlayer(state: PlayerState, onExit: () -> Unit, onMinimize: () -> U
 }
 
 @Composable
-private fun HoldSpeedPill(locked: Boolean, modifier: Modifier = Modifier) {
+private fun HoldSpeedPill(locked: Boolean, cancelled: Boolean = false, modifier: Modifier = Modifier) {
     // Visual indicator only: lock/unlock is by gesture (swipe down while
     // holding to lock, long-press again to cancel), never by tapping this.
     Row(
@@ -1013,7 +1049,11 @@ private fun HoldSpeedPill(locked: Boolean, modifier: Modifier = Modifier) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
-            if (locked) "2×" else "2× · Swipe down to lock",
+            when {
+                cancelled -> "2× off"
+                locked -> "2×"
+                else -> "2× · Swipe down to lock"
+            },
             color = Color.White,
             fontSize = 13.sp,
             fontWeight = FontWeight.Black,

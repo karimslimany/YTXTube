@@ -748,6 +748,38 @@ fun ShortsScreen(
 
                     var is2xSpeed by remember { mutableStateOf(false) }
                     var is2xLocked by remember { mutableStateOf(false) }
+                    // 2x pill auto-hides: stays while holding, shows briefly
+                    // on lock and on cancel, then fades out while locked.
+                    var pill2xVisible by remember { mutableStateOf(false) }
+                    var pill2xCancelled by remember { mutableStateOf(false) }
+                    var was2xLocked by remember { mutableStateOf(false) }
+                    LaunchedEffect(is2xSpeed, is2xLocked) {
+                        when {
+                            is2xLocked -> {
+                                was2xLocked = true
+                                pill2xCancelled = false
+                                pill2xVisible = true
+                                delay(1200)
+                                pill2xVisible = false
+                            }
+                            is2xSpeed -> {
+                                pill2xCancelled = false
+                                pill2xVisible = true
+                            }
+                            was2xLocked -> {
+                                was2xLocked = false
+                                pill2xCancelled = true
+                                pill2xVisible = true
+                                delay(1200)
+                                pill2xVisible = false
+                                pill2xCancelled = false
+                            }
+                            else -> pill2xVisible = false
+                        }
+                    }
+                    val pill2xAlpha by animateFloatAsState(
+                        if (pill2xVisible) 1f else 0f, tween(250), label = "pill2xAlpha",
+                    )
                     var heartBurst by remember { mutableIntStateOf(0) }
                     LaunchedEffect(index == page) {
                         if (index != page && (is2xSpeed || is2xLocked)) {
@@ -874,18 +906,19 @@ fun ShortsScreen(
                         )
                     }
 
-                    if (is2xSpeed && index == page) {
+                    if (pill2xAlpha > 0.01f && index == page) {
                         Box(
                             modifier = Modifier
                                 .align(Alignment.TopCenter)
                                 .padding(top = 70.dp)
+                                .graphicsLayer { alpha = pill2xAlpha }
                                 .clip(RoundedCornerShape(20.dp))
                                 .background(Color.Black.copy(alpha = 0.65f))
                                 .padding(horizontal = 14.dp, vertical = 7.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                if (!is2xLocked) {
+                                if (!is2xLocked && !pill2xCancelled) {
                                     Icon(
                                         Icons.Rounded.FastForward,
                                         contentDescription = null,
@@ -895,7 +928,11 @@ fun ShortsScreen(
                                     Spacer(Modifier.width(6.dp))
                                 }
                                 Text(
-                                    if (is2xLocked) "2×" else "2× · Swipe down to lock",
+                                    when {
+                                        pill2xCancelled -> "2× off"
+                                        is2xLocked -> "2×"
+                                        else -> "2× · Swipe down to lock"
+                                    },
                                     color = Color.White,
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 12.5.sp,
