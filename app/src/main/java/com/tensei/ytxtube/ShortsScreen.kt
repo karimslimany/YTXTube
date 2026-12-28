@@ -41,23 +41,26 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Autorenew
+import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.ThumbDown
-import androidx.compose.material.icons.rounded.ThumbUp
 import androidx.compose.material.icons.rounded.VolumeOff
 import androidx.compose.material.icons.rounded.VolumeUp
-import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.automirrored.outlined.Reply
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.ThumbDown
-import androidx.compose.material.icons.outlined.ThumbUp
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -409,13 +412,14 @@ fun ShortsScreen(
     var likeBump by remember { mutableIntStateOf(0) }
     var dislikeBump by remember { mutableIntStateOf(0) }
     var subscribed by remember { mutableStateOf(false) }
+    var saved by remember { mutableStateOf(false) }
+    var menuOpen by remember { mutableStateOf(false) }
     // Set the moment the user taps like/dislike on this Short, so the
     // slower account-state fetch can never overwrite their tap.
     var likeTouched by remember { mutableStateOf(false) }
     val comments = remember { CommentsState(scope) }
     var commentsOpen by remember { mutableStateOf(false) }
     LaunchedEffect(commentsOpen) { onCommentsOpenChange(commentsOpen) }
-    var downloadOpen by remember { mutableStateOf(false) }
     var overlayWasPlaying by remember { mutableStateOf(false) }
     var scrubbing by remember { mutableStateOf(false) }
     var scrubPosition by remember { mutableLongStateOf(0L) }
@@ -507,9 +511,10 @@ fun ShortsScreen(
         likeBump = 0
         dislikeBump = 0
         subscribed = false
+        saved = false
+        menuOpen = false
         likeTouched = false
         commentsOpen = false
-        downloadOpen = false
         scrubbing = false
 
         launch {
@@ -725,21 +730,21 @@ fun ShortsScreen(
                         Box(
                             Modifier
                                 .fillMaxWidth()
-                                .height(220.dp)
+                                .height(260.dp)
                                 .align(Alignment.BottomCenter)
                                 .background(
                                     Brush.verticalGradient(
-                                        listOf(Color.Transparent, Color.Black.copy(alpha = 0.72f)),
+                                        listOf(Color.Transparent, Color.Black.copy(alpha = 0.62f)),
                                     ),
                                 ),
                         )
                         Box(
                             Modifier
                                 .fillMaxWidth()
-                                .height(130.dp)
+                                .height(110.dp)
                                 .background(
                                     Brush.verticalGradient(
-                                        listOf(Color.Black.copy(alpha = 0.55f), Color.Transparent),
+                                        listOf(Color.Black.copy(alpha = 0.34f), Color.Transparent),
                                     ),
                                 ),
                         )
@@ -1001,12 +1006,43 @@ fun ShortsScreen(
                         }
                     }
 
-                    if (!inPip) {
+                    val toggleDislike: () -> Unit = toggleDislike@{
+
+                            if (!requireSignIn()) return@toggleDislike
+                            likeTouched = true
+                            val beforeLiked = liked
+                            val beforeDisliked = disliked
+                            val next = !beforeDisliked
+                            disliked = next
+                            if (next) liked = false
+                            dislikeBump += (if (next) 1 else 0) - (if (beforeDisliked) 1 else 0)
+                            if (beforeLiked) likeBump -= 1
+                            val target = if (next) LikeStatus.Dislike else LikeStatus.None
+                            scope.launch {
+                                runCatching { InnerTube.setLike(item.id, target) }.onFailure {
+                                    if (current?.id == item.id) {
+                                        liked = beforeLiked
+                                        disliked = beforeDisliked
+                                        dislikeBump -= (if (next) 1 else 0) - (if (beforeDisliked) 1 else 0)
+                                        if (beforeLiked) likeBump += 1
+                                    }
+                                    Toast.makeText(context, "Couldn't update dislike. Try again.", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                    }
+
+                    if (index == page && !inPip) {
                         ShortsTopBar(
-                            onBack = onBack,
+                            onSparkles = {
+                                Toast.makeText(context, "AI summary isn't available yet.", Toast.LENGTH_SHORT).show()
+                            },
+                            onSearch = onSearch,
+                            menuOpen = menuOpen,
+                            onMenuOpenChange = { menuOpen = it },
+                            disliked = disliked,
+                            onDislike = toggleDislike,
                             muted = muted,
                             onToggleMute = { muted = !muted },
-                            onSearch = onSearch,
                             refreshing = feed.refreshing,
                             onRefresh = {
                                 feed.refresh(context)
@@ -1017,20 +1053,19 @@ fun ShortsScreen(
 
                     if (index == page && !inPip) {
                         val currentLikeCount = if (likeCount >= 0) (likeCount + likeBump).coerceAtLeast(0L) else if (liked) 1L else -1L
-                        val currentDislikes = if (dislikes >= 0) (dislikes + dislikeBump).coerceAtLeast(0L) else if (disliked) 1L else -1L
                         ShortsRail(
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)
                                 .padding(
                                     end = 8.dp,
-                                    bottom = bottomPad + 30.dp,
+                                    bottom = bottomPad + 14.dp,
                                 ),
                             item = item,
                             info = info,
                             liked = liked,
-                            disliked = disliked,
                             likeCount = currentLikeCount,
-                            dislikes = currentDislikes,
+                            commentCount = comments.total.toLong(),
+                            saved = saved,
                             onLike = {
                                 if (!requireSignIn()) return@ShortsRail
                                 likeTouched = true
@@ -1054,38 +1089,44 @@ fun ShortsScreen(
                                     }
                                 }
                             },
-                            onDislike = {
-                                if (!requireSignIn()) return@ShortsRail
-                                likeTouched = true
-                                val beforeLiked = liked
-                                val beforeDisliked = disliked
-                                val next = !beforeDisliked
-                                disliked = next
-                                if (next) liked = false
-                                dislikeBump += (if (next) 1 else 0) - (if (beforeDisliked) 1 else 0)
-                                if (beforeLiked) likeBump -= 1
-                                val target = if (next) LikeStatus.Dislike else LikeStatus.None
-                                scope.launch {
-                                    runCatching { InnerTube.setLike(item.id, target) }.onFailure {
-                                        if (current?.id == item.id) {
-                                            liked = beforeLiked
-                                            disliked = beforeDisliked
-                                            dislikeBump -= (if (next) 1 else 0) - (if (beforeDisliked) 1 else 0)
-                                            if (beforeLiked) likeBump += 1
-                                        }
-                                        Toast.makeText(context, "Couldn't update dislike. Try again.", Toast.LENGTH_SHORT).show()
-                                    }
-                                }
-                            },
                             onShare = { share(item) },
                             onComments = {
                                 pauseForOverlay()
                                 comments.load(item.id)
                                 commentsOpen = true
                             },
-                            onDownload = {
-                                pauseForOverlay()
-                                downloadOpen = true
+                            onSave = {
+                                if (!requireSignIn()) return@ShortsRail
+                                val target = !saved
+                                saved = target
+                                scope.launch {
+                                    runCatching { InnerTube.setInWatchLater(item.id, target) }
+                                        .onSuccess {
+                                            Toast.makeText(
+                                                context,
+                                                if (target) "Saved to Watch later" else "Removed from Watch later",
+                                                Toast.LENGTH_SHORT,
+                                            ).show()
+                                        }
+                                        .onFailure {
+                                            if (current?.id == item.id) saved = !target
+                                            Toast.makeText(context, "Couldn't save. Try again.", Toast.LENGTH_SHORT).show()
+                                        }
+                                }
+                            },
+                            onRemix = {
+                                Toast.makeText(context, "Remix isn't available yet.", Toast.LENGTH_SHORT).show()
+                            },
+                            onOpenChannel = {
+                                val url = info?.uploaderUrl
+                                    ?: item.channelUrl
+                                    ?: item.channelId()?.let { "https://www.youtube.com/channel/$it" }
+                                if (url != null) {
+                                    exo.pause()
+                                    onOpenChannel(url)
+                                } else {
+                                    Toast.makeText(context, "Channel unavailable", Toast.LENGTH_SHORT).show()
+                                }
                             },
                         )
 
@@ -1094,8 +1135,8 @@ fun ShortsScreen(
                                 .align(Alignment.BottomStart)
                                 .padding(
                                     start = 16.dp,
-                                    end = 82.dp,
-                                    bottom = bottomPad + 30.dp,
+                                    end = 76.dp,
+                                    bottom = bottomPad + 14.dp,
                                 ),
                             item = item,
                             info = info,
@@ -1244,29 +1285,19 @@ fun ShortsScreen(
             )
         }
 
-        if (downloadOpen) {
-            current?.let { short ->
-                DownloadQualitySheet(
-                    video = short,
-                    onDownloadStarted = { message ->
-                        Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
-                    },
-                    onDismiss = {
-                        downloadOpen = false
-                        resumeAfterOverlayPanel()
-                    },
-                )
-            }
-        }
     }
 }
 
 @Composable
 private fun ShortsTopBar(
-    onBack: () -> Unit,
+    onSparkles: () -> Unit,
+    onSearch: () -> Unit,
+    menuOpen: Boolean,
+    onMenuOpenChange: (Boolean) -> Unit,
+    disliked: Boolean,
+    onDislike: () -> Unit,
     muted: Boolean,
     onToggleMute: () -> Unit,
-    onSearch: () -> Unit,
     refreshing: Boolean,
     onRefresh: () -> Unit,
 ) {
@@ -1274,28 +1305,59 @@ private fun ShortsTopBar(
         modifier = Modifier
             .fillMaxWidth()
             .padding(WindowInsets.statusBars.asPaddingValues())
-            .padding(horizontal = 6.dp, vertical = 2.dp),
+            .padding(horizontal = 8.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.End,
     ) {
-        ShortsCircleButton(Icons.AutoMirrored.Rounded.ArrowBack, "Back", onBack)
-        Spacer(Modifier.width(4.dp))
-        Text(
-            "Shorts",
-            color = Color.White,
-            fontSize = 20.sp,
-            fontWeight = FontWeight.Bold,
-        )
-        Spacer(Modifier.weight(1f))
-        ShortsCircleButton(if (muted) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp, "Sound", onToggleMute)
+        ShortsCircleButton(Icons.Rounded.AutoAwesome, "AI summary", onSparkles)
         ShortsCircleButton(Icons.Rounded.Search, "Search", onSearch)
-        Spacer(Modifier.width(2.dp))
-        ShortsCircleButton(
-            Icons.Rounded.MoreVert,
-            if (refreshing) "Loading new Shorts" else "Load new Shorts",
-            onRefresh,
-            loading = refreshing,
-            enabled = !refreshing,
-        )
+        Box {
+            ShortsCircleButton(
+                Icons.Rounded.MoreHoriz,
+                "More options",
+                { onMenuOpenChange(true) },
+                loading = refreshing,
+            )
+            DropdownMenu(
+                expanded = menuOpen,
+                onDismissRequest = { onMenuOpenChange(false) },
+            ) {
+                DropdownMenuItem(
+                    text = { Text(if (disliked) "Remove dislike" else "Dislike") },
+                    leadingIcon = {
+                        Icon(
+                            if (disliked) Icons.Rounded.ThumbDown else Icons.Outlined.ThumbDown,
+                            contentDescription = null,
+                        )
+                    },
+                    onClick = {
+                        onMenuOpenChange(false)
+                        onDislike()
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text(if (muted) "Unmute" else "Mute") },
+                    leadingIcon = {
+                        Icon(
+                            if (muted) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp,
+                            contentDescription = null,
+                        )
+                    },
+                    onClick = {
+                        onMenuOpenChange(false)
+                        onToggleMute()
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text("Load new Shorts") },
+                    enabled = !refreshing,
+                    onClick = {
+                        onMenuOpenChange(false)
+                        onRefresh()
+                    },
+                )
+            }
+        }
     }
 }
 
@@ -1321,7 +1383,7 @@ private fun ShortsCircleButton(
                 strokeWidth = 2.dp,
             )
         } else {
-            Icon(icon, contentDescription = label, tint = Color.White, modifier = Modifier.size(24.dp))
+            Icon(icon, contentDescription = label, tint = Color.White, modifier = Modifier.size(26.dp))
         }
     }
 }
@@ -1332,37 +1394,80 @@ private fun ShortsRail(
     item: VideoItem,
     info: StreamInfo?,
     liked: Boolean,
-    disliked: Boolean,
     likeCount: Long,
-    dislikes: Long,
+    commentCount: Long,
+    saved: Boolean,
     onLike: () -> Unit,
-    onDislike: () -> Unit,
     onShare: () -> Unit,
     onComments: () -> Unit,
-    onDownload: () -> Unit,
+    onSave: () -> Unit,
+    onRemix: () -> Unit,
+    onOpenChannel: () -> Unit,
 ) {
+    val channel = info?.uploaderName?.ifBlank { null } ?: item.channel.ifBlank { "YouTube" }
     Column(
         modifier = modifier,
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        // YouTube rail: outlined icon when inactive, filled when active,
-        // so a tap is unmistakable.
+        // Image rail: bare thin outlined icons, no circle background,
+        // count/label tight underneath each icon.
         ShortsAction(
-            icon = if (liked) Icons.Rounded.ThumbUp else Icons.Outlined.ThumbUp,
+            icon = if (liked) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder,
             label = countLabel(likeCount, I18n.t("like", "Like")),
+            tint = if (liked) Color(0xFFFF0033) else Color.White,
             active = liked,
             onClick = onLike,
         )
         ShortsAction(
-            icon = if (disliked) Icons.Rounded.ThumbDown else Icons.Outlined.ThumbDown,
-            label = countLabel(dislikes, I18n.t("dislike", "Dislike")),
-            active = disliked,
-            onClick = onDislike,
+            Icons.Outlined.ChatBubbleOutline,
+            countLabel(commentCount, I18n.t("comments", "Comments")),
+            onClick = onComments,
         )
-        ShortsAction(Icons.Outlined.ChatBubbleOutline, I18n.t("comments", "Comments"), onClick = onComments)
+        ShortsAction(
+            icon = if (saved) Icons.Rounded.Bookmark else Icons.Outlined.BookmarkBorder,
+            label = I18n.t(if (saved) "saved" else "save", if (saved) "Saved" else "Save"),
+            active = saved,
+            onClick = onSave,
+        )
         ShortsAction(Icons.AutoMirrored.Outlined.Reply, I18n.t("share", "Share"), onClick = onShare)
-        ShortsAction(Icons.Outlined.Download, I18n.t("download", "Download"), onClick = onDownload)
+        ShortsAction(Icons.Rounded.Autorenew, I18n.t("remix", "Remix"), onClick = onRemix)
+        // Audio/channel thumbnail: small rounded square with a music
+        // badge, as at the bottom of the image rail.
+        Box(
+            Modifier
+                .size(40.dp)
+                .pressable(onClick = onOpenChannel),
+        ) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .clip(RoundedCornerShape(10.dp))
+                    .border(1.5.dp, Color.White.copy(alpha = 0.85f), RoundedCornerShape(10.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                ChannelAvatar(
+                    info?.uploaderAvatars?.maxByOrNull { it.width }?.url ?: item.avatar,
+                    channel,
+                    size = 40,
+                )
+            }
+            Box(
+                Modifier
+                    .align(Alignment.BottomEnd)
+                    .size(16.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.72f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    Icons.Rounded.MusicNote,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(11.dp),
+                )
+            }
+        }
     }
 }
 
@@ -1375,30 +1480,32 @@ private fun ShortsAction(
     onClick: () -> Unit,
 ) {
     val scale by animateFloatAsState(
-        targetValue = if (active) 1.16f else 1f,
-        animationSpec = spring(dampingRatio = 0.45f, stiffness = 450f),
+        targetValue = if (active) 1.18f else 1f,
+        animationSpec = spring(dampingRatio = 0.42f, stiffness = 450f),
         label = "actionScale",
     )
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Box(
-            Modifier
-                .size(44.dp)
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier
+            .pressable(onClick = onClick)
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+    ) {
+        Icon(
+            icon,
+            contentDescription = label,
+            tint = tint,
+            modifier = Modifier
+                .size(30.dp)
                 .graphicsLayer {
                     scaleX = scale
                     scaleY = scale
-                }
-                .pressable(onClick = onClick)
-                .clip(CircleShape)
-                .background(Color.White.copy(alpha = if (active) 0.28f else 0.14f)),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(22.dp))
-        }
-        Spacer(Modifier.height(2.dp))
+                },
+        )
+        Spacer(Modifier.height(3.dp))
         Text(
             label,
             color = Color.White,
-            fontSize = 11.5.sp,
+            fontSize = 12.sp,
             fontWeight = FontWeight.Medium,
             maxLines = 1,
         )
@@ -1422,14 +1529,14 @@ private fun ShortsDetails(
                 ChannelAvatar(
                     info?.uploaderAvatars?.maxByOrNull { it.width }?.url ?: item.avatar,
                     channel,
-                    size = 34,
+                    size = 36,
                 )
             }
             Spacer(Modifier.width(9.dp))
             Text(
                 channel,
                 color = Color.White,
-                fontSize = 13.5.sp,
+                fontSize = 14.sp,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -1437,63 +1544,76 @@ private fun ShortsDetails(
                     .weight(1f, fill = false)
                     .pressable(onClick = onOpenChannel),
             )
+            Spacer(Modifier.width(10.dp))
             if (!subscribed) {
-                Spacer(Modifier.width(10.dp))
                 Box(
                     Modifier
                         .clip(CircleShape)
-                        .background(Color.White)
+                        .background(Color(0xFF3EA6FF))
                         .pressable(onClick = onSubscribe)
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                        .padding(horizontal = 14.dp, vertical = 7.dp),
                 ) {
-                    Text(I18n.t("subscribe", "Subscribe"), color = Color.Black, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Text(I18n.t("subscribe", "Subscribe"), color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
                 }
             } else {
-                Spacer(Modifier.width(10.dp))
                 Box(
                     Modifier
                         .clip(CircleShape)
-                        .border(1.dp, Color.White.copy(alpha = 0.35f), CircleShape)
+                        .background(Color.White.copy(alpha = 0.18f))
                         .pressable(onClick = onSubscribe)
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                        .padding(horizontal = 14.dp, vertical = 7.dp),
                 ) {
-                    Text(I18n.t("subscribed", "Subscribed"), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Text(I18n.t("subscribed", "Subscribed"), color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
         }
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(9.dp))
         Text(
             info?.name?.ifBlank { null } ?: item.title,
             color = Color.White,
-            fontSize = 15.sp,
-            lineHeight = 20.sp,
+            fontSize = 14.5.sp,
+            lineHeight = 19.sp,
             fontWeight = FontWeight.Medium,
-            maxLines = 2,
+            maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        Spacer(Modifier.height(7.dp))
+        Spacer(Modifier.height(8.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Rounded.MusicNote, contentDescription = null, tint = Color.White.copy(alpha = 0.9f), modifier = Modifier.size(14.dp))
-            Spacer(Modifier.width(5.dp))
-            Text(
-                "Shorts",
-                color = Color.White.copy(alpha = 0.85f),
-                fontSize = 11.5.sp,
-                fontWeight = FontWeight.SemiBold,
-            )
-            if (!published.isNullOrBlank()) {
-                Text(
-                    "  ·  $published",
-                    color = Color.White.copy(alpha = 0.75f),
-                    fontSize = 11.5.sp,
-                    maxLines = 1,
-                )
+            Box(
+                Modifier
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = 0.16f))
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        Icons.Rounded.MusicNote,
+                        contentDescription = null,
+                        tint = Color.White.copy(alpha = 0.92f),
+                        modifier = Modifier.size(13.dp),
+                    )
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        "Shorts",
+                        color = Color.White.copy(alpha = 0.92f),
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                    )
+                    if (!published.isNullOrBlank()) {
+                        Text(
+                            "  ·  $published",
+                            color = Color.White.copy(alpha = 0.8f),
+                            fontSize = 11.5.sp,
+                            maxLines = 1,
+                        )
+                    }
+                }
             }
         }
     }
 }
 
-@Composable
 private fun countLabel(value: Long, fallback: String = "Like"): String = when {
     value < 0 -> fallback
     value >= 1_000_000 -> String.format("%.1fM", value / 1_000_000f).replace(".0M", "M")
