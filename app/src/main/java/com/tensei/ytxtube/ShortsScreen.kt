@@ -882,13 +882,6 @@ fun ShortsScreen(
                                 .padding(top = 70.dp)
                                 .clip(RoundedCornerShape(20.dp))
                                 .background(Color.Black.copy(alpha = 0.65f))
-                                .pressable {
-                                    if (is2xLocked) {
-                                        is2xLocked = false
-                                        is2xSpeed = false
-                                        exo.setPlaybackSpeed(1.0f)
-                                    }
-                                }
                                 .padding(horizontal = 14.dp, vertical = 7.dp),
                             contentAlignment = Alignment.Center,
                         ) {

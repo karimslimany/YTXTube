@@ -547,11 +547,10 @@ fun VideoContent(
         if (!scrubbing) {
             SeekBurstPill(burstSide, burstSeconds, burstTaps, burstActive, fullscreen)
         }
-        if (state.holdSpeedActive && !state.holdSpeedLocked) {
+        if (state.holdSpeedActive) {
             HoldSpeedPill(
                 locked = state.holdSpeedLocked,
                 modifier = Modifier.align(Alignment.TopCenter).padding(top = 12.dp),
-                onClick = { state.unlockHoldSpeed() },
             )
         }
         gestureHud?.let { (icon, info) ->
@@ -1004,12 +1003,13 @@ fun FullscreenPlayer(state: PlayerState, onExit: () -> Unit, onMinimize: () -> U
 }
 
 @Composable
-private fun HoldSpeedPill(locked: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+private fun HoldSpeedPill(locked: Boolean, modifier: Modifier = Modifier) {
+    // Visual indicator only: lock/unlock is by gesture (swipe down while
+    // holding to lock, long-press again to cancel), never by tapping this.
     Row(
         modifier = modifier
             .clip(CircleShape)
             .background(Color.Black.copy(alpha = 0.55f))
-            .pressable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
