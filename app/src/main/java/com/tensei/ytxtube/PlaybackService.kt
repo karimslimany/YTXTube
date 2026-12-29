@@ -57,6 +57,8 @@ import java.util.concurrent.Executors
 class PlaybackService : MediaLibraryService() {
 
     private var session: MediaLibrarySession? = null
+    private var sponsorSkipper: SponsorSkipper? = null
+    private var streamRecoverer: StreamRecoverer? = null
     private val resolver = MoreExecutors.listeningDecorator(Executors.newFixedThreadPool(2))
 
     override fun onCreate() {
@@ -109,7 +111,7 @@ class PlaybackService : MediaLibraryService() {
                     // because bufferForPlaybackMs stays small.
                     .setAllocator(androidx.media3.exoplayer.upstream.DefaultAllocator(true, 64 * 1024))
                     .setBufferDurationsMs(20_000, 60_000, 1_000, 2_500)
-                    .setTargetBufferBytes(64 * 1024 * 1024)
+                    .setTargetBufferBytes(if (isLowRamDevice()) 24 * 1024 * 1024 else 64 * 1024 * 1024)
                     .setBackBuffer(10_000, false)
                     .setPrioritizeTimeOverSizeThresholds(true)
                     .build(),
@@ -134,7 +136,7 @@ class PlaybackService : MediaLibraryService() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         player.setVideoFrameMetadataListener { _, releaseTimeNs, _, _ -> AvSync.onFrameReleased(releaseTimeNs) }
-        player.addListener(SponsorSkipper(player))
+        sponsorSkipper = SponsorSkipper(player).also(player::addListener)
         player.addListener(SpeedKeeper(player))
 
 
@@ -144,7 +146,7 @@ class PlaybackService : MediaLibraryService() {
                 .build()
         }
 
-        player.addListener(StreamRecoverer(player, sources, resolver))
+        streamRecoverer = StreamRecoverer(player, sources, resolver).also(player::addListener)
         resumeSaver = ResumeSaver(player).also(player::addListener)
         watchTime = WatchTimeReporter(player).also(player::addListener)
         session = MediaLibrarySession.Builder(this, player, SessionCallback())
@@ -153,6 +155,11 @@ class PlaybackService : MediaLibraryService() {
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? = session
+
+    private fun isLowRamDevice(): Boolean = runCatching {
+        val am = getSystemService(android.app.ActivityManager::class.java)
+        am?.isLowRamDevice == true || (am?.memoryClass ?: 512) <= 192
+    }.getOrDefault(false)
 
     override fun onTaskRemoved(rootIntent: Intent?) {
 
@@ -166,12 +173,16 @@ class PlaybackService : MediaLibraryService() {
     override fun onDestroy() {
         resumeSaver?.saveNow()
         watchTime?.finish()
+        sponsorSkipper?.release()
+        sponsorSkipper = null
+        streamRecoverer?.release()
+        streamRecoverer = null
         session?.run {
             player.release()
             release()
         }
         session = null
-        resolver.shutdown()
+        resolver.shutdownNow()
         super.onDestroy()
     }
 
@@ -324,11 +335,19 @@ private class StreamRecoverer(
     private val resolver: java.util.concurrent.Executor,
 ) : Player.Listener {
     private val main = Handler(Looper.getMainLooper())
+    @Volatile private var released = false
+
+    fun release() {
+        released = true
+        main.removeCallbacksAndMessages(null)
+    }
+
     private var lastId: String? = null
     private var lastPositionMs = 0L
     private var attempts = 0
 
     override fun onPlayerError(error: PlaybackException) {
+        if (released) return
         // Recoverable: refused/expired streams, transient network failures, and
         // decoder/renderer failures (#34 — with decoder fallback enabled the
         // rebuilt player retries on a working decoder instead of freezing
@@ -363,6 +382,7 @@ private class StreamRecoverer(
         resolver.execute {
             val result = runCatching { StreamCache.getOrLoad(id) }
             main.post {
+                if (released) return@post
                 StreamRecovery.recovering = null
 
                 if (player.currentMediaItem?.mediaId != id || player.playerError == null) return@post
@@ -425,12 +445,21 @@ private class SpeedKeeper(private val player: ExoPlayer) : Player.Listener {
 private class SponsorSkipper(private val player: ExoPlayer) : Player.Listener {
     private val main = Handler(Looper.getMainLooper())
     private val io = Executors.newSingleThreadExecutor()
+    @Volatile private var released = false
+
+    fun release() {
+        released = true
+        main.removeCallbacksAndMessages(null)
+        io.shutdownNow()
+    }
 
     override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+        if (released) return
         val id = mediaItem?.mediaId?.takeIf { it.isNotBlank() } ?: return
         io.execute {
             val segments = SponsorBlock.fetch(id)
             main.post {
+                if (released) return@post
                 SponsorBlock.forUi[id] = segments
 
                 if (player.currentMediaItem?.mediaId != id) return@post
@@ -446,12 +475,12 @@ private class SponsorSkipper(private val player: ExoPlayer) : Player.Listener {
     }
 
     private fun skip(videoId: String, segment: SponsorBlock.Segment) {
-
-        if (!SponsorBlock.enabled || segment.action != SponsorBlock.Action.Auto) return
+        if (released || !SponsorBlock.enabled || segment.action != SponsorBlock.Action.Auto) return
         if (player.currentMediaItem?.mediaId != videoId) return
         if (player.currentPosition > segment.endMs - 500) return
         Log.i("YTXTube", "SponsorBlock: skipping ${segment.category.key} ${segment.startMs}-${segment.endMs} in $videoId")
         ramp(from = 1f, to = 0f, durationMs = 300) {
+            if (released) return@ramp
             player.seekTo(segment.endMs)
             SponsorBlock.lastSkip = SponsorBlock.Skip(videoId, segment)
             ramp(from = 0f, to = 1f, durationMs = 450) {}
@@ -462,6 +491,7 @@ private class SponsorSkipper(private val player: ExoPlayer) : Player.Listener {
         val start = android.os.SystemClock.uptimeMillis()
         val step = object : Runnable {
             override fun run() {
+                if (released) return
                 val t = ((android.os.SystemClock.uptimeMillis() - start).toFloat() / durationMs).coerceIn(0f, 1f)
                 player.volume = from + (to - from) * t
                 if (t < 1f) main.postDelayed(this, 16) else then()

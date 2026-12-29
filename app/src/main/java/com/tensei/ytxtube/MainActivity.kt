@@ -120,6 +120,8 @@ class MainActivity : ComponentActivity() {
         const val ACTION_PIP_AUDIO_ONLY = "com.tensei.ytxtube.PIP_AUDIO_ONLY"
         const val ACTION_PIP_NEXT = "com.tensei.ytxtube.PIP_NEXT"
         const val ACTION_PIP_PREVIOUS = "com.tensei.ytxtube.PIP_PREVIOUS"
+        val YOUTUBE_URL_REGEX = Regex("""(?i)\b(?:https?://|vnd\.youtube:)?(?:(?:www\.|m\.)?youtube\.com/(?:watch\?(?:.*&)?v=|shorts/|live/|embed/|v/)|youtu\.be/)([\w-]{11})""")
+        val VIDEO_ID_REGEX = Regex("""^[\w-]{11}$""")
     }
     internal var audioOnlyFromPip = false
     private val pipAudioReceiver = object : android.content.BroadcastReceiver() {
@@ -194,6 +196,11 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onDestroy() {
+        runCatching { unregisterReceiver(pipAudioReceiver) }
+        super.onDestroy()
+    }
+
     // Shorts keep playing audio-only in the background (no PiP).
 
     override fun onUserLeaveHint() {
@@ -216,6 +223,16 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun setHighestRefreshRate() {
+        // Battery: don't pin max refresh while the saver is active.
+        if (PowerSaver.active) {
+            runCatching {
+                val lp = window.attributes
+                lp.preferredDisplayModeId = 0
+                lp.preferredRefreshRate = 0f
+                window.attributes = lp
+            }
+            return
+        }
         runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 val disp = display ?: return
@@ -1341,14 +1358,14 @@ internal fun parseIncomingIntent(intent: Intent?): YouTubeLinkTarget? {
 
 internal fun parseYouTubeLink(text: String): YouTubeLinkTarget? {
     if (text.isBlank()) return null
-    val urlRegex = Regex("""(?i)\b(?:https?://|vnd\.youtube:)?(?:(?:www\.|m\.)?youtube\.com/(?:watch\?(?:.*&)?v=|shorts/|live/|embed/|v/)|youtu\.be/)([\w-]{11})""")
+    val urlRegex = MainActivity.YOUTUBE_URL_REGEX
     val match = urlRegex.find(text)
     if (match != null) {
         val videoId = match.groupValues[1]
         val isShort = text.contains("/shorts/", ignoreCase = true)
         return YouTubeLinkTarget(videoId, isShort)
     }
-    if (text.matches(Regex("""^[\w-]{11}$"""))) {
+    if (text.matches(MainActivity.VIDEO_ID_REGEX)) {
         return YouTubeLinkTarget(text, false)
     }
     return null

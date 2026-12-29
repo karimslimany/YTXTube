@@ -53,15 +53,19 @@ class YTXTubeApplication : Application(), ImageLoaderFactory {
         ResumeStore.init(this)
         HiddenStore.init(this)
         QueueStore.init(this)
-        NewVideoAlerts.init(this)
         Account.init(this)
-        SponsorBlock.init(this)
-        SearchHistory.init(this)
-        Downloads.init(this)
+        // Cold start: not needed for the first frame; init off the main
+        // thread. Each is idempotent and first use happens well after start.
+        Thread {
+            runCatching { NewVideoAlerts.init(this) }
+            runCatching { SponsorBlock.init(this) }
+            runCatching { SearchHistory.init(this) }
+            runCatching { Downloads.init(this) }
+        }.start()
 
         getSystemService(android.net.ConnectivityManager::class.java)?.registerDefaultNetworkCallback(
             object : android.net.ConnectivityManager.NetworkCallback() {
-                private var last: android.net.Network? = null
+                @Volatile private var last: android.net.Network? = null
                 override fun onAvailable(network: android.net.Network) {
                     if (last != null && last != network) StreamCache.invalidateAll()
                     last = network
@@ -73,6 +77,13 @@ class YTXTubeApplication : Application(), ImageLoaderFactory {
 
     override fun newImageLoader(): ImageLoader = ImageLoader.Builder(this)
         .crossfade(180)
-        .memoryCache { MemoryCache.Builder(this).maxSizePercent(0.25).build() }
+        // Share Net's client: one connection pool/dispatcher/cache.
+        .okHttpClient { Net.client }
+        .memoryCache {
+            val lowRam = runCatching {
+                getSystemService(android.app.ActivityManager::class.java)?.isLowRamDevice == true
+            }.getOrDefault(false)
+            MemoryCache.Builder(this).maxSizePercent(if (lowRam) 0.15 else 0.25).build()
+        }
         .build()
 }

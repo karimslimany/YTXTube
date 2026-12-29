@@ -12,12 +12,14 @@ import java.util.concurrent.TimeUnit
 
 object Net {
 
+    val HL_REGEX = Regex("\"hl\"\\s*:\\s*\"[^\"]*\"")
+    val GL_REGEX = Regex("\"gl\"\\s*:\\s*\"[^\"]*\"")
     const val USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0"
 
     val client: OkHttpClient by lazy {
         val dispatcher = okhttp3.Dispatcher().apply {
-            maxRequests = 64
-            maxRequestsPerHost = 24
+            maxRequests = 48
+            maxRequestsPerHost = 16
         }
         OkHttpClient.Builder()
             .dispatcher(dispatcher)
@@ -25,7 +27,10 @@ object Net {
             .readTimeout(30, TimeUnit.SECONDS)
             // Bound a whole call so a wedged request can never spin forever (#49/#52/#43).
             .callTimeout(45, TimeUnit.SECONDS)
-            .connectionPool(okhttp3.ConnectionPool(32, 5, TimeUnit.MINUTES))
+            .connectionPool(okhttp3.ConnectionPool(16, 5, TimeUnit.MINUTES))
+            // 32 MB HTTP cache: repeat metadata/thumbnail-adjacent requests
+            // stop re-downloading on mobile data.
+            .cache(okhttp3.Cache(java.io.File(YTXTubeApplication.appContext.cacheDir, "http"), 32L * 1024 * 1024))
             // Retry idempotent requests on transient network errors / 5xx with
             // backoff, so a single dropped packet no longer fails a whole load.
             // 429 is left alone: NewPipeDownloader maps it to ReCaptchaException.
@@ -40,12 +45,19 @@ object Net {
                         response = chain.proceed(request)
                         if (!idempotent || response.code < 500 || attempt == 2) return@addInterceptor response
                         response.close()
+                        response = null
                     } catch (e: java.io.IOException) {
                         lastError = e
                         if (!idempotent || attempt == 2) throw e
                     }
                     attempt++
-                    try { Thread.sleep(if (attempt == 1) 500L else 1500L) } catch (_: InterruptedException) { Thread.currentThread().interrupt(); break }
+                    try {
+                        Thread.sleep(if (attempt == 1) 500L else 1500L)
+                    } catch (ie: InterruptedException) {
+                        // Never fall through to returning the closed response.
+                        Thread.currentThread().interrupt()
+                        throw java.io.InterruptedIOException("Request interrupted during retry").apply { initCause(ie) }
+                    }
                 }
                 response ?: throw lastError ?: java.io.IOException("request failed")
             }
@@ -93,12 +105,12 @@ class NewPipeDownloader private constructor(private val client: OkHttpClient) : 
             if (raw.contains("\"context\"") || raw.contains("\"client\"")) {
                 var modified = raw
                 if (modified.contains("\"hl\":")) {
-                    modified = modified.replace(Regex("\"hl\"\\s*:\\s*\"[^\"]*\""), "\"hl\":\"$langCode\"")
+                    modified = modified.replace(Net.HL_REGEX, "\"hl\":\"$langCode\"")
                 } else if (modified.contains("\"client\":{")) {
                     modified = modified.replace("\"client\":{", "\"client\":{\"hl\":\"$langCode\",\"gl\":\"$countryCode\",")
                 }
                 if (modified.contains("\"gl\":")) {
-                    modified = modified.replace(Regex("\"gl\"\\s*:\\s*\"[^\"]*\""), "\"gl\":\"$countryCode\"")
+                    modified = modified.replace(Net.GL_REGEX, "\"gl\":\"$countryCode\"")
                 }
                 sendData = modified.toByteArray(Charsets.UTF_8)
             }

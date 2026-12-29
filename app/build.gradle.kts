@@ -15,8 +15,8 @@ android {
         applicationId = "com.tensei.ytxtube"
         minSdk = 24
         targetSdk = 36
-        versionCode = 2387
-        versionName = "2.3.6.31"
+        versionCode = 2388
+        versionName = "2.3.6.32"
     }
 
     signingConfigs {
@@ -114,7 +114,6 @@ android {
                 "google/**",
                 "kotlin/**",
 
-                "okhttp3/internal/publicsuffix/publicsuffixes.gz",
 
                 "org/mozilla/javascript/resources/Messages_*.properties",
 

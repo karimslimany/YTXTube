@@ -31,17 +31,20 @@ object WatchHistory {
     var videos by mutableStateOf<List<VideoItem>>(emptyList())
         private set
 
-    private var loaded = false
+    @Volatile private var loaded = false
+    private val io = java.util.concurrent.Executors.newSingleThreadExecutor()
 
+    @Synchronized
     fun load() {
         if (loaded) return
-        loaded = true
-        val stored = prefs.getString(KEY, null) ?: return
+        val stored = prefs.getString(KEY, null)
+        if (stored == null) { loaded = true; return }
         // Legacy plaintext starts with '['; anything else is SecureStore
         // ciphertext. Read legacy first, then persist() rewrites it
         // encrypted below, so no history is lost in migration.
         val legacy = stored.trimStart().startsWith("[")
-        val raw = if (legacy) stored else secure.get(KEY) ?: return
+        val raw = if (legacy) stored else secure.get(KEY)
+        if (raw == null) { loaded = true; return }
         runCatching {
             val array = JSONArray(raw)
             val out = ArrayList<VideoItem>(array.length())
@@ -65,9 +68,11 @@ object WatchHistory {
             }
             videos = out
         }
+        loaded = true
         if (legacy && videos.isNotEmpty()) persist()
     }
 
+    @Synchronized
     fun record(video: VideoItem) {
         if (video.id.isBlank() || video.id.length != 11) return
         load()
@@ -79,16 +84,21 @@ object WatchHistory {
     /** Shorts get their own Library history row, split from video history. */
     fun recordShort(video: VideoItem) = record(video.copy(isShort = true))
 
+    @Synchronized
     fun clear() {
         load()
         videos = emptyList()
-        prefs.edit().remove(KEY).apply()
+        secure.remove(KEY)
     }
 
     private fun persist() {
+        // Snapshot under the caller's lock; AES+JSON for up to 200 items
+        // runs on a background thread, never the UI thread.
+        val snapshot = videos
+        io.execute {
         runCatching {
             val array = JSONArray()
-            videos.forEach { item ->
+            snapshot.forEach { item ->
                 array.put(
                     JSONObject()
                         .put("id", item.id)
@@ -105,6 +115,7 @@ object WatchHistory {
                 )
             }
             secure.put(KEY, array.toString())
+        }
         }
     }
 }
