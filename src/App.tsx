@@ -143,10 +143,11 @@ export default function App() {
 
   useEffect(() => {
     const id = window.setInterval(() => {
+      if (document.hidden) return;
       void fetchLiveTotalVisits().then((count) => {
         if (count !== null) setTotalVisits(count);
       });
-    }, 15000);
+    }, 60000);
     return () => window.clearInterval(id);
   }, []);
 

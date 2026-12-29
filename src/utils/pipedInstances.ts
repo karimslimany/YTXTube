@@ -15,42 +15,72 @@ export async function fetchPipedFromBase<T>(base: string, path: string, timeoutM
   return (await res.json()) as T;
 }
 
-export function racePipedJson<T>(path: string, timeoutMs = 9000): Promise<{ data: T; base: string }> {
+export function racePipedJson<T>(
+  path: string,
+  timeoutMs = 9000,
+  hedgeDelayMs = 1200
+): Promise<{ data: T; base: string }> {
   const ordered = [
     preferredPipedBase,
     ...PIPED_API_BASES.filter((b) => b !== preferredPipedBase),
   ];
   return new Promise<{ data: T; base: string }>((resolve, reject) => {
-    let remaining = ordered.length;
     let finished = false;
+    let failedCount = 0;
+    let startedCount = 0;
+    let hedgeTimer: number | undefined;
     const controllers: AbortController[] = [];
-    ordered.forEach((base, i) => {
+
+    const cleanupTimers = () => {
+      if (hedgeTimer !== undefined) {
+        window.clearTimeout(hedgeTimer);
+        hedgeTimer = undefined;
+      }
+    };
+
+    const startAt = (i: number) => {
+      if (finished || i >= ordered.length || i < startedCount) return;
+      startedCount = i + 1;
+      const base = ordered[i];
       const controller = new AbortController();
-      controllers.push(controller);
-      const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+      controllers[i] = controller;
+      const reqTimer = window.setTimeout(() => controller.abort(), timeoutMs);
       fetch(`${base}${path}`, { signal: controller.signal })
         .then(async (res) => {
           if (!res.ok) throw new Error(`Piped request failed: ${res.status}`);
           return (await res.json()) as T;
         })
         .then((data) => {
-          window.clearTimeout(timer);
+          window.clearTimeout(reqTimer);
           if (finished) return;
           finished = true;
+          cleanupTimers();
           preferredPipedBase = base;
           controllers.forEach((c, j) => {
-            if (j !== i) c.abort();
+            if (j !== i && c) c.abort();
           });
           resolve({ data, base });
         })
         .catch(() => {
-          window.clearTimeout(timer);
+          window.clearTimeout(reqTimer);
           if (finished) return;
-          remaining -= 1;
-          if (remaining === 0) {
+          failedCount += 1;
+          if (failedCount >= ordered.length) {
+            cleanupTimers();
             reject(new Error('All Piped instances are unavailable'));
+          } else if (startedCount < ordered.length) {
+            cleanupTimers();
+            startAt(startedCount);
           }
         });
-    });
+    };
+
+    startAt(0);
+    if (ordered.length > 1) {
+      hedgeTimer = window.setTimeout(() => {
+        hedgeTimer = undefined;
+        startAt(1);
+      }, hedgeDelayMs);
+    }
   });
 }

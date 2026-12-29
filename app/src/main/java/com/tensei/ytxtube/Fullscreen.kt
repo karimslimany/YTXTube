@@ -201,9 +201,12 @@ class PipController(private val activity: ComponentActivity) {
             android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE,
         )
         return android.app.RemoteAction(
-            android.graphics.drawable.Icon.createWithResource(activity, R.drawable.ic_skip_previous),
-            "Previous",
-            "Previous video",
+            android.graphics.drawable.Icon.createWithResource(
+                activity,
+                if (playing) R.drawable.ic_pause else R.drawable.ic_play_pause,
+            ),
+            if (playing) "Pause" else "Play",
+            if (playing) "Pause" else "Play",
             pending,
         )
     }

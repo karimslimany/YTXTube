@@ -69,7 +69,8 @@ object SessionStore {
         return runCatching {
             val json = JSONObject(raw)
             val savedAt = json.optLong("savedAt")
-            if (savedAt <= 0 || System.currentTimeMillis() - savedAt > MAX_AGE_MS) return null
+            val now = System.currentTimeMillis()
+            if (savedAt <= 0 || savedAt > now || now - savedAt > MAX_AGE_MS) return null
             val current = json.optJSONObject("current")?.let(::videoItemFromSessionJson) ?: return null
             val queueArr = json.optJSONArray("queue")
             val queue = if (queueArr == null) emptyList() else
