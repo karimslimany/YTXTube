@@ -4,6 +4,8 @@ on:
   push:
     tags:
       - 'v*'
+    branches:
+      - 'fix/original-audio-online-history-modern-player'
   workflow_dispatch:
 
 permissions:
@@ -15,6 +17,8 @@ jobs:
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4
@@ -32,6 +36,11 @@ jobs:
 
       - name: Build Release APK
         run: ./gradlew :app:assembleRelease --stacktrace
+        env:
+          YTXTUBE_KEYSTORE_BASE64: ${{ secrets.YTXTUBE_KEYSTORE_BASE64 }}
+          YTXTUBE_KEYSTORE_PASSWORD: ${{ secrets.YTXTUBE_KEYSTORE_PASSWORD }}
+          YTXTUBE_KEY_ALIAS: ${{ secrets.YTXTUBE_KEY_ALIAS }}
+          YTXTUBE_KEY_PASSWORD: ${{ secrets.YTXTUBE_KEY_PASSWORD }}
 
       - name: Prepare APK Artifact
         run: cp app/build/outputs/apk/release/app-release.apk YTXTube.apk
@@ -42,22 +51,42 @@ jobs:
           name: YTXTube
           path: YTXTube.apk
 
-      - name: Set Release Title
-        id: release_title
-        if: startsWith(github.ref, 'refs/tags/')
-        run: echo "title=YTXTube ${GITHUB_REF_NAME#v}" >> $GITHUB_OUTPUT
+      - name: Read Version
+        id: version
+        run: |
+          VERSION=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts)
+          echo "version=$VERSION" >> $GITHUB_OUTPUT
+
+      - name: Generate Release Notes
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          PREV_TAG=$(git tag --list 'v*' --sort=-v:refname | grep -vx "v$VERSION" | head -n 1 || true)
+          if [ -n "$PREV_TAG" ] && git rev-parse "$PREV_TAG" >/dev/null 2>&1; then
+            RANGE="$PREV_TAG..HEAD"
+          else
+            RANGE="HEAD~20..HEAD"
+          fi
+          {
+            echo "What's new in $VERSION:"
+            echo
+            git log $RANGE --no-merges --pretty=format:'%s' \
+              | sed -E 's/, [0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$//' \
+              | awk 'NF && !seen[$0]++ { print "• " $0 }' \
+              | head -n 20
+          } > release-notes.md
+          if [ "$(wc -l < release-notes.md)" -le 2 ]; then
+            echo "• $(git log -1 --pretty=format:'%s' | sed -E 's/, [0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$//')" >> release-notes.md
+          fi
+          cat release-notes.md
 
       - name: Create GitHub Release
-        if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
-          name: ${{ steps.release_title.outputs.title }}
+          tag_name: v${{ steps.version.outputs.version }}
+          name: YTXTube ${{ steps.version.outputs.version }}
           files: YTXTube.apk
-          body: |
-            • Fixed Shorts — plays instantly, no stopping.
-            • Fixed downloads and merging — faster, with proper resume.
-            • Fixed History, Subscriptions and Comments.
-            • Fixed TV remote, Library and player issues.
+          body_path: release-notes.md
           draft: false
           prerelease: false
         env:
