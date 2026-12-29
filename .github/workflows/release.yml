@@ -5,7 +5,7 @@ on:
     tags:
       - 'v*'
     branches:
-      - 'fix/original-audio-online-history-modern-player'
+      - 'main'
   workflow_dispatch:
 
 permissions:
