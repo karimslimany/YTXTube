@@ -110,16 +110,16 @@ object DownloadSettings {
     private const val KEY_WIFI_ONLY = "downloads_wifi_only"
     private var prefs: SharedPreferences? = null
 
-    var wifiOnly by mutableStateOf(false)
-        private set
+    private val wifiOnlyState = mutableStateOf(false)
+    val wifiOnly: Boolean get() = wifiOnlyState.value
 
     fun init(context: Context) {
         prefs = context.applicationContext.getSharedPreferences("downloads", Context.MODE_PRIVATE)
-        wifiOnly = prefs?.getBoolean(KEY_WIFI_ONLY, false) ?: false
+        wifiOnlyState.value = prefs?.getBoolean(KEY_WIFI_ONLY, false) ?: false
     }
 
     fun setWifiOnly(on: Boolean) {
-        wifiOnly = on
+        wifiOnlyState.value = on
         prefs?.edit()?.putBoolean(KEY_WIFI_ONLY, on)?.apply()
     }
 }
