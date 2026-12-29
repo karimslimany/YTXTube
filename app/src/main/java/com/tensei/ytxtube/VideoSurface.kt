@@ -6,7 +6,6 @@ import android.view.Surface
 import android.view.TextureView
 import android.view.View
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
@@ -48,8 +47,16 @@ object SharedVideoTexture {
         } else if (kept !== fresh) {
 
             runCatching { view.setSurfaceTexture(kept) }
-                .onFailure { Log.w("YTXTube", "couldn't re-attach the video texture", it) }
+                .onSuccess { runCatching { fresh.release() } }
+                .onFailure { Log.w("Tubo", "couldn't re-attach the video texture", it) }
         }
+    }
+
+    fun release() {
+        runCatching { surface?.release() }
+        runCatching { texture?.release() }
+        surface = null
+        texture = null
     }
 }
 
@@ -84,8 +91,11 @@ fun VideoSurface(player: Player?, modifier: Modifier = Modifier) {
         },
     )
     val version = SharedVideoTexture.version
-    LaunchedEffect(player, version) {
-        val surface = SharedVideoTexture.surface ?: return@LaunchedEffect
-        player?.setVideoSurface(surface)
+    androidx.compose.runtime.DisposableEffect(player, version) {
+        val surface = SharedVideoTexture.surface
+        if (surface != null) player?.setVideoSurface(surface)
+        onDispose {
+            if (surface != null) player?.clearVideoSurface(surface)
+        }
     }
 }

@@ -4,6 +4,8 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
@@ -141,4 +143,12 @@ fun vignetteBrush(color: Color, opaqueAtTop: Boolean): Brush {
 }
 
 
-fun PaddingValues.withTop(top: Dp) = PaddingValues(top = top, bottom = calculateBottomPadding())
+fun PaddingValues.withTop(
+    top: Dp,
+    layoutDirection: androidx.compose.ui.unit.LayoutDirection = androidx.compose.ui.unit.LayoutDirection.Ltr,
+) = PaddingValues(
+    start = calculateStartPadding(layoutDirection),
+    top = top,
+    end = calculateEndPadding(layoutDirection),
+    bottom = calculateBottomPadding(),
+)

@@ -4,7 +4,6 @@ import android.util.Log
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
-import java.util.concurrent.ConcurrentHashMap
 
 
 
@@ -22,7 +21,17 @@ object PlayerFallback {
 
     private class Cached(val at: Long, val answer: JSONObject)
 
-    private val cache = ConcurrentHashMap<String, Cached>()
+    private const val MAX_CACHE_ENTRIES = 50
+    private const val MAX_BODY_BYTES = 2 * 1024 * 1024
+    private val VIDEO_ID_REGEX = Regex("^[A-Za-z0-9_-]{11}$")
+    private val WATCH_V_REGEX = Regex("""[?&]v=([A-Za-z0-9_-]{11})""")
+    private val WATCH_PATH_REGEX = Regex("""/(?:shorts|embed|live)/([A-Za-z0-9_-]{11})""")
+    private val PLAYER_RESP_REGEX = Regex(
+        """(var\s+ytInitialPlayerResponse\s*=\s*|\bwindow\["ytInitialPlayerResponse"]\s*=\s*|\bytInitialPlayerResponse\s*=\s*)(\{.+?\});""",
+        RegexOption.DOT_MATCHES_ALL,
+    )
+
+    private val cache = android.util.LruCache<String, Cached>(MAX_CACHE_ENTRIES)
 
     fun handles(url: String) = "/youtubei/v1/reel/reel_item_watch" in url ||
         "/youtubei/v1/player" in url ||
@@ -30,8 +39,9 @@ object PlayerFallback {
 
     /** The rescued player response, used for caption tracks when the extractor returns none. */
     internal fun playerResponse(videoId: String): JSONObject? {
-        val cached = cache[videoId]
+        val cached = cache.get(videoId)
         if (cached != null && System.currentTimeMillis() - cached.at < CACHE_MS) return cached.answer
+        if (cached != null) cache.remove(videoId)
         return fetchFallback(videoId)
     }
 
@@ -44,22 +54,22 @@ object PlayerFallback {
 
         val videoId = videoIdFrom(requestBody) ?: videoIdFromUrl(url) ?: return responseText
 
-        val cached = cache[videoId]
+        val cached = cache.get(videoId)
         val answer = if (cached != null && System.currentTimeMillis() - cached.at < CACHE_MS) {
             cached.answer
         } else {
+            if (cached != null) cache.remove(videoId)
             fetchFallback(videoId) ?: return responseText
         }
 
         return when {
             "/reel" in url -> JSONObject().put("playerResponse", answer).toString()
             "/watch" in url -> {
+                val safeJson = answer.toString().replace("</", "<\\/")
                 if ("ytInitialPlayerResponse" in responseText) {
-                    responseText.replace(
-                        Regex("""(var\s+ytInitialPlayerResponse\s*=\s*|\bwindow\["ytInitialPlayerResponse"]\s*=\s*|\bytInitialPlayerResponse\s*=\s*)(\{.+?\});""", RegexOption.DOT_MATCHES_ALL),
-                    ) { "var ytInitialPlayerResponse = $answer;" }
+                    responseText.replace(PLAYER_RESP_REGEX) { "var ytInitialPlayerResponse = $safeJson;" }
                 } else {
-                    "<!DOCTYPE html><html><head><script>var ytInitialPlayerResponse = $answer;</script></head><body></body></html>"
+                    "<!DOCTYPE html><html><head><script>var ytInitialPlayerResponse = $safeJson;</script></head><body></body></html>"
                 }
             }
             else -> answer.toString()
@@ -76,7 +86,7 @@ object PlayerFallback {
                 ?.takeIf(::isPlayable)
                 ?.let {
                     Log.i(TAG, "Rescued $videoId with signed-in WEB")
-                    cache[videoId] = Cached(System.currentTimeMillis(), it)
+                    cache.put(videoId, Cached(System.currentTimeMillis(), it))
                     return it
                 }
         }
@@ -137,7 +147,7 @@ object PlayerFallback {
                 .getOrNull() ?: continue
             if (isPlayable(answer)) {
                 Log.i(TAG, "Rescued $videoId with ${cfg.name}")
-                cache[videoId] = Cached(System.currentTimeMillis(), answer)
+                cache.put(videoId, Cached(System.currentTimeMillis(), answer))
                 return answer
             }
             Log.w(TAG, "Fallback ${cfg.name} had no streams for $videoId " +
@@ -148,16 +158,16 @@ object PlayerFallback {
 
     private fun videoIdFrom(requestBody: ByteArray?): String? {
         if (requestBody == null) return null
-        val root = runCatching { JSONObject(String(requestBody)) }.getOrNull() ?: return null
+        val root = runCatching { JSONObject(String(requestBody, Charsets.UTF_8)) }.getOrNull() ?: return null
         val player = root.optJSONObject("playerRequest") ?: root
-        return player.optString("videoId").takeIf { it.length >= 11 }
+        return player.optString("videoId").takeIf { VIDEO_ID_REGEX.matches(it) }
     }
 
     private fun videoIdFromUrl(url: String): String? {
-        Regex("""[?&]v=([A-Za-z0-9_-]{11})""").find(url)?.groupValues?.get(1)?.let { return it }
-        Regex("""/(?:shorts|embed|live)/([A-Za-z0-9_-]{11})""").find(url)?.groupValues?.get(1)?.let { return it }
+        WATCH_V_REGEX.find(url)?.groupValues?.get(1)?.let { return it }
+        WATCH_PATH_REGEX.find(url)?.groupValues?.get(1)?.let { return it }
         val raw = url.substringAfterLast('/', "").substringBefore("?").substringBefore("&").trim()
-        return raw.takeIf { it.length == 11 && it.all { c -> c.isLetterOrDigit() || c == '-' || c == '_' } }
+        return raw.takeIf { VIDEO_ID_REGEX.matches(it) }
     }
 
     private data class ClientConfig(
@@ -246,7 +256,11 @@ object PlayerFallback {
 
         Net.client.newCall(request).execute().use { response ->
             check(response.isSuccessful) { "HTTP ${response.code}" }
-            return JSONObject(response.body!!.string())
+            val body = checkNotNull(response.body) { "Empty response body" }
+            check(body.contentLength() <= MAX_BODY_BYTES) { "Response too large" }
+            val text = body.string()
+            check(text.length <= MAX_BODY_BYTES) { "Response too large" }
+            return JSONObject(text)
         }
     }
 }

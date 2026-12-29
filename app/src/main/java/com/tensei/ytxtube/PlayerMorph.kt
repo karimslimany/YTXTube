@@ -172,6 +172,9 @@ class VideoFrame(val window: Rect, val scale: Float, val offset: Offset, val sta
 
 
 fun MorphGeometry.videoFrame(stageSize: Size, p: Float): VideoFrame {
+    if (miniThumb.height <= 0f || miniThumb.width <= 0f || stageSize.height <= 0f || stageSize.width <= 0f) {
+        return VideoFrame(Rect(Offset.Zero, stageSize), 1f, Offset.Zero, 1f)
+    }
     val slotAspect = miniThumb.width / miniThumb.height
     val crop = if (stageSize.width / stageSize.height > slotAspect) {
         val w = stageSize.height * slotAspect
@@ -180,7 +183,7 @@ fun MorphGeometry.videoFrame(stageSize: Size, p: Float): VideoFrame {
         val h = stageSize.width / slotAspect
         Rect(0f, (stageSize.height - h) / 2f, stageSize.width, (stageSize.height + h) / 2f)
     }
-    val s0 = miniThumb.width / crop.width
+    val s0 = if (crop.width > 0f) miniThumb.width / crop.width else 1f
     return VideoFrame(
         window = lerpRect(crop, Rect(Offset.Zero, stageSize), p),
         scale = lerpF(s0, 1f, p),
@@ -203,4 +206,8 @@ fun lerpF(a: Float, b: Float, t: Float) = a + (b - a) * t
 fun lerpRect(a: Rect, b: Rect, t: Float) = Rect(lerp(a.topLeft, b.topLeft, t), lerp(a.bottomRight, b.bottomRight, t))
 
 
-fun ramp(p: Float, start: Float, end: Float = 1f) = ((p - start) / (end - start)).coerceIn(0f, 1f)
+fun ramp(p: Float, start: Float, end: Float = 1f): Float {
+    val span = end - start
+    if (span == 0f) return if (p >= end) 1f else 0f
+    return ((p - start) / span).coerceIn(0f, 1f)
+}

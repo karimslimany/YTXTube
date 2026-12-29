@@ -189,10 +189,11 @@ private fun SpeedPanelContent(state: PlayerState) {
             driving = true
             try {
                 block()
-            } finally {
-
                 if (generation[0] == mine) {
                     state.commitSpeed(PlaybackSpeed.snap(value.value))
+                }
+            } finally {
+                if (generation[0] == mine) {
                     driving = false
                 }
             }
@@ -396,8 +397,13 @@ class SpeedHaptics(private val view: View) {
         }
         val effect = VibrationEffect.startComposition().addPrimitive(primitive, scale).compose()
         val v = vibrator ?: return
-        if (Build.VERSION.SDK_INT >= 33) v.vibrate(effect, VibrationAttributes.createForUsage(VibrationAttributes.USAGE_TOUCH))
-        else v.vibrate(effect)
+        runCatching {
+            if (Build.VERSION.SDK_INT >= 33) {
+                v.vibrate(effect, VibrationAttributes.createForUsage(VibrationAttributes.USAGE_TOUCH))
+            } else {
+                v.vibrate(effect)
+            }
+        }.onFailure { fallback(kind) }
     }
 
     private fun fallback(kind: Kind) {
