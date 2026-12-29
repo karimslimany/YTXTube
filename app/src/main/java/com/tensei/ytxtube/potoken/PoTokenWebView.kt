@@ -58,10 +58,12 @@ private constructor(
       object : WebChromeClient() {
         override fun onConsoleMessage(m: ConsoleMessage): Boolean {
           val msg = m.message()
-          when (m.messageLevel()) {
-            ConsoleMessage.MessageLevel.ERROR -> Log.e(TAG, "JS: $msg")
-            ConsoleMessage.MessageLevel.WARNING -> Log.w(TAG, "JS: $msg")
-            else -> Log.d(TAG, "JS: $msg")
+          if (com.tensei.ytxtube.BuildConfig.DEBUG) {
+            when (m.messageLevel()) {
+              ConsoleMessage.MessageLevel.ERROR -> Log.e(TAG, "JS: $msg")
+              ConsoleMessage.MessageLevel.WARNING -> Log.w(TAG, "JS: $msg")
+              else -> Log.d(TAG, "JS: $msg")
+            }
           }
 
           if (msg.contains("Uncaught")) {

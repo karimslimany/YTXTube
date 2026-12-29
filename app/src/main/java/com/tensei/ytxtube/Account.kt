@@ -168,6 +168,10 @@ object Account {
     private var visitorData: String? = null
     private var signatureTimestamp: Int? = null
 
+    private val bgScope = kotlinx.coroutines.CoroutineScope(
+        kotlinx.coroutines.SupervisorJob() + Dispatchers.IO,
+    )
+
     fun init(context: Context) {
         val s = SecureStore(context, "account")
         store = s
@@ -226,13 +230,14 @@ object Account {
         // Keep the web session warm: refresh the client config in the
         // background when it has aged, so feeds and posting don't rot.
         if (signedIn) {
-            kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch { refreshConfigIfStale() }
+            bgScope.launch { refreshConfigIfStale() }
         }
 
-        if (entries.isNotEmpty()) {
-            kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
+        val snapshot = synchronized(entries) { entries.toList() }
+        if (snapshot.isNotEmpty()) {
+            bgScope.launch {
                 val emailRegex = Regex("""[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}""")
-                entries.forEachIndexed { i, e ->
+                snapshot.forEachIndexed { i, e ->
                     if (!isCleanAccountName(e.name) || e.email.isNullOrBlank()) {
                         runCatching {
                             val req = Request.Builder().url("https://www.youtube.com/?hl=en")
@@ -247,18 +252,20 @@ object Account {
                                 val cleanName = nameMatch?.takeIf { isCleanAccountName(it) } ?: emailMatch ?: handleMatch?.takeIf { isCleanAccountName(it) }
                                 if (cleanName != null || emailMatch != null) {
                                     withContext(Dispatchers.Main) {
-                                        val cur = entries.getOrNull(i)
-                                        if (cur != null && cur.id == e.id) {
-                                            entries[i] = cur.copy(
-                                                name = cleanName ?: cur.name,
-                                                handle = handleMatch?.takeIf { isCleanAccountName(it) } ?: cur.handle ?: emailMatch,
-                                                email = emailMatch ?: cur.email,
-                                            )
-                                            if (activeAccountId == cur.id) {
-                                                profile = Profile(entries[i].name, entries[i].handle, entries[i].avatar)
+                                        synchronized(entries) {
+                                            val cur = entries.getOrNull(i)
+                                            if (cur != null && cur.id == e.id) {
+                                                entries[i] = cur.copy(
+                                                    name = cleanName ?: cur.name,
+                                                    handle = handleMatch?.takeIf { isCleanAccountName(it) } ?: cur.handle ?: emailMatch,
+                                                    email = emailMatch ?: cur.email,
+                                                )
+                                                if (activeAccountId == cur.id) {
+                                                    profile = Profile(entries[i].name, entries[i].handle, entries[i].avatar)
+                                                }
+                                                persistAccounts()
+                                                publish()
                                             }
-                                            persistAccounts()
-                                            publish()
                                         }
                                     }
                                 }
@@ -657,7 +664,7 @@ object Account {
 
     private fun accountId(cookieHeader: String): String {
         val identity = identityCookie(cookieHeader) ?: cookieHeader
-        val digest = MessageDigest.getInstance("SHA-1").digest(identity.toByteArray())
+        val digest = MessageDigest.getInstance("SHA-256").digest(identity.toByteArray(Charsets.UTF_8))
         return "acct-" + digest.take(8).joinToString("") { "%02x".format(it) }
     }
 
@@ -755,17 +762,37 @@ object Account {
         var changed = false
         synchronized(cookies) {
             setCookies.forEach { header ->
-                val pair = header.substringBefore(';')
+                val parts = header.split(';')
+                val pair = parts.firstOrNull() ?: return@forEach
                 val name = pair.substringBefore('=').trim()
                 val value = pair.substringAfter('=', "").trim()
                 if (name.isEmpty()) return@forEach
-                if (cookies[name] != value) { cookies[name] = value; changed = true }
+                val expired = parts.drop(1).any {
+                    it.trim().equals("max-age=0", ignoreCase = true)
+                }
+                if (expired) {
+                    if (cookies.remove(name) != null) changed = true
+                } else if (cookies[name] != value) {
+                    cookies[name] = value
+                    changed = true
+                }
             }
         }
         if (changed) persistCookies()
     }
 
-    private fun persistCookies() = store?.put(KEY_COOKIES, cookieHeader())
+    private fun persistCookies() {
+        val header = cookieHeader()
+        store?.put(KEY_COOKIES, header)
+        val activeId = activeAccountId ?: return
+        synchronized(entries) {
+            val idx = entries.indexOfFirst { it.id == activeId }
+            if (idx >= 0 && entries[idx].cookies != header) {
+                entries[idx] = entries[idx].copy(cookies = header)
+                persistAccounts()
+            }
+        }
+    }
 
     private fun parseCookieHeader(header: String, into: MutableMap<String, String>) {
         header.split(';').forEach { part ->
@@ -917,7 +944,8 @@ object InnerTube {
 
         Account.visitorData()?.let { reqBuilder.header("X-Goog-Visitor-Id", it) }
         if (auth != null) {
-            reqBuilder.header("Cookie", Account.cookieHeader())
+            val merged = listOf(mprefCookie, Account.cookieHeader()).filter { it.isNotBlank() }.joinToString("; ")
+            reqBuilder.header("Cookie", merged)
             reqBuilder.header("Authorization", auth)
         }
 

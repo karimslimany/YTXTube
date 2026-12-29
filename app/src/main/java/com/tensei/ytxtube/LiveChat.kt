@@ -110,6 +110,7 @@ class LiveChatState(private val scope: CoroutineScope) {
     private var channelId: String? = null
     private var sendParams: String? = null
     private var job: Job? = null
+    private var sendJob: Job? = null
 
     fun start(id: String, channelHint: String? = null) {
         if (videoId == id && job?.isActive == true) return
@@ -133,6 +134,7 @@ class LiveChatState(private val scope: CoroutineScope) {
                 if (channelId == null) channelId = start.channelId
                 if (sendParams == null) sendParams = start.sendParams
                 var cursor = start.continuation
+                var stalePolls = 0
                 while (isActive) {
                     val page = withContext(Dispatchers.IO) { LiveChatFeed.page(cursor) }
                     if (page.messages.isNotEmpty()) {
@@ -140,7 +142,14 @@ class LiveChatState(private val scope: CoroutineScope) {
                         messages = (messages + page.messages.filter { seen.add(it.id) }).takeLast(220)
                     }
                     if (sendParams == null) sendParams = page.sendParams
-                    page.next?.takeIf { it.isNotBlank() }?.let { cursor = it }
+                    val nextCursor = page.next?.takeIf { it.isNotBlank() }
+                    if (nextCursor != null) {
+                        cursor = nextCursor
+                        stalePolls = 0
+                    } else if (++stalePolls >= 3) {
+                        live = false
+                        break
+                    }
                     live = true
                     loading = false
                     delay(2_500)
@@ -157,6 +166,8 @@ class LiveChatState(private val scope: CoroutineScope) {
     fun stop() {
         job?.cancel()
         job = null
+        sendJob?.cancel()
+        sendJob = null
         loading = false
         live = false
         sending = false
@@ -172,7 +183,8 @@ class LiveChatState(private val scope: CoroutineScope) {
         }
         sending = true
         sendError = null
-        scope.launch {
+        sendJob?.cancel()
+        sendJob = scope.launch {
             try {
                 val sent = withContext(Dispatchers.IO) {
                     LiveChatFeed.send(id, channelId, sendParams, text)

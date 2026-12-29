@@ -152,10 +152,15 @@ fun SignInScreen(onDone: () -> Unit, onCancel: () -> Unit) {
                             val c4 = cookies.getCookie("https://accounts.google.com").orEmpty()
                             // Only read cookies for YouTube/Google hosts, never
                             // for an arbitrary redirect target.
-                            val urlHost = android.net.Uri.parse(url).host.orEmpty()
-                            val c5 = if (urlHost == "youtube.com" || urlHost.endsWith(".youtube.com") ||
-                                urlHost == "google.com" || urlHost.endsWith(".google.com")
-                            ) cookies.getCookie(url).orEmpty() else ""
+                            val parsed = android.net.Uri.parse(url)
+                            val isHttps = parsed.scheme.equals("https", ignoreCase = true)
+                            val urlHost = parsed.host.orEmpty().lowercase(java.util.Locale.US)
+                            val isTrustedHost = isHttps && (
+                                urlHost == "youtube.com" || urlHost.endsWith(".youtube.com") ||
+                                    urlHost == "google.com" || urlHost.endsWith(".google.com") ||
+                                    Regex("^(accounts|myaccount)\\.google\\.[a-z.]{2,6}$").matches(urlHost)
+                                )
+                            val c5 = if (isTrustedHost) cookies.getCookie(url).orEmpty() else ""
                             val header = listOf(c1, c2, c3, c4, c5).filter { it.isNotBlank() }.joinToString("; ")
                             if (!Account.looksSignedIn(header)) return
                             val onYouTube = urlHost == "youtube.com" || urlHost.endsWith(".youtube.com")
@@ -171,6 +176,7 @@ fun SignInScreen(onDone: () -> Unit, onCancel: () -> Unit) {
                                     // when YouTube was slow to answer.
                                     val result = kotlinx.coroutines.withTimeoutOrNull(25_000) {
                                         runCatching { Account.completeSignIn(header, cleanEmail) }
+                                            .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
                                     }
                                     when {
                                         result == null -> {
@@ -191,6 +197,20 @@ fun SignInScreen(onDone: () -> Unit, onCancel: () -> Unit) {
                         }
 
                         webViewClient = object : WebViewClient() {
+                            override fun shouldOverrideUrlLoading(
+                                view: WebView,
+                                request: android.webkit.WebResourceRequest,
+                            ): Boolean {
+                                val reqUri = request.url
+                                val host = reqUri.host.orEmpty().lowercase(java.util.Locale.US)
+                                val allowed = reqUri.scheme.equals("https", ignoreCase = true) && (
+                                    host == "youtube.com" || host.endsWith(".youtube.com") ||
+                                        host == "google.com" || host.endsWith(".google.com") ||
+                                        Regex("^(accounts|myaccount)\\.google\\.[a-z.]{2,6}$").matches(host)
+                                    )
+                                return !allowed
+                            }
+
                             override fun onPageFinished(view: WebView, url: String) {
                                 checkSignIn(view, url)
                             }
@@ -202,6 +222,13 @@ fun SignInScreen(onDone: () -> Unit, onCancel: () -> Unit) {
                             // to complete, which looked like a permanent hang.
                         }
                         loadUrl(SIGN_IN_URL)
+                    }
+                },
+                onRelease = { view ->
+                    runCatching {
+                        view.stopLoading()
+                        view.loadUrl("about:blank")
+                        view.destroy()
                     }
                 },
             )
@@ -311,7 +338,10 @@ fun AccountSheet(onSignIn: () -> Unit, onSignedOut: () -> Unit, onDismiss: () ->
                 // Switch between channels of this Google account (#36).
                 val scope = rememberCoroutineScope()
                 androidx.compose.runtime.LaunchedEffect(profile.name) {
-                    scope.launch { runCatching { Account.refreshIdentities() } }
+                    scope.launch {
+                        runCatching { Account.refreshIdentities() }
+                            .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+                    }
                 }
                 if (Account.identities.size > 1) {
                     Spacer(Modifier.height(18.dp))

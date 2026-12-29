@@ -85,6 +85,7 @@ class FeedState(
     private var lastLoadedAtMs = 0L
 
     private val shown = HashSet<String>()
+    private val maxShown = 500
     private var job: Job? = null
     val hasMore get() = next != null
 
@@ -102,46 +103,60 @@ class FeedState(
         refreshing = videos.isNotEmpty()
         error = null
         job?.cancel()
-        job = scope.launch {
-            runCatching { if (freshOnRefresh && shown.isNotEmpty()) loadFresh() else loader(null) }
-                .onSuccess {
-                    lastLoadedAtMs = System.currentTimeMillis()
-                    videos = it.videos
-                    posts = it.posts
-                    if (it.shorts.isNotEmpty()) shorts = it.shorts
-                    next = it.next
-                    generation++
-                    if (freshOnRefresh) it.videos.forEach { v -> shown += v.id }
+        val myJob = scope.launch {
+            try {
+                val page = if (freshOnRefresh && shown.isNotEmpty()) loadFresh() else loader(null)
+                lastLoadedAtMs = System.currentTimeMillis()
+                videos = page.videos
+                posts = page.posts
+                if (page.shorts.isNotEmpty()) shorts = page.shorts
+                next = page.next
+                generation++
+                if (freshOnRefresh) {
+                    if (shown.size > maxShown) shown.clear()
+                    page.videos.forEach { v -> shown += v.id }
                 }
-                .onFailure { error = friendly(it) }
-            loading = false
-            refreshing = false
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                error = friendly(t)
+            } finally {
+                if (job === coroutineContext[Job]) {
+                    loading = false
+                    refreshing = false
+                }
+            }
         }
+        job = myJob
     }
 
     fun loadMore() {
         val token = next ?: return
         if (loading) return
         loading = true
-        job = scope.launch {
-            runCatching { loader(token) }
-                .onSuccess { page ->
-                    val seen = videos.mapTo(HashSet()) { it.id }
-                    val added = page.videos.filter { seen.add(it.id) }
-                    videos = videos + added
-                    val seenPosts = posts.mapTo(HashSet()) { it.id }
-                    posts = posts + page.posts.filter { seenPosts.add(it.id) }
-                    if (freshOnRefresh) added.forEach { v -> shown += v.id }
-                    next = page.next
+        val myJob = scope.launch {
+            try {
+                val page = loader(token)
+                val seen = videos.mapTo(HashSet()) { it.id }
+                val added = page.videos.filter { seen.add(it.id) }
+                videos = videos + added
+                val seenPosts = posts.mapTo(HashSet()) { it.id }
+                posts = posts + page.posts.filter { seenPosts.add(it.id) }
+                if (freshOnRefresh) {
+                    if (shown.size > maxShown) shown.clear()
+                    added.forEach { v -> shown += v.id }
                 }
-                .onFailure { error = friendly(it) }
-            loading = false
+                next = page.next
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                error = friendly(t)
+            } finally {
+                if (job === coroutineContext[Job]) loading = false
+            }
         }
+        job = myJob
     }
-
-    
-
-
 
     private suspend fun loadFresh(): FeedPage {
         val first = loader(null)
@@ -195,8 +210,16 @@ class LibraryData(scope: CoroutineScope) {
         private set
     private val scope = scope
 
-    fun loadChannels() = scope.launch { runCatching { InnerTube.channels() }.onSuccess { channels = it } }
-    fun loadPlaylists() = scope.launch { runCatching { InnerTube.playlists() }.onSuccess { playlists = it } }
+    fun loadChannels() = scope.launch {
+        runCatching { InnerTube.channels() }
+            .onSuccess { channels = it }
+            .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+    }
+    fun loadPlaylists() = scope.launch {
+        runCatching { InnerTube.playlists() }
+            .onSuccess { playlists = it }
+            .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+    }
 
     fun playlistFeed(id: String) = FeedState(scope) {
         if (id.startsWith(LocalPlaylists.ID_PREFIX)) {

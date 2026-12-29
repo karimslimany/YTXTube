@@ -29,27 +29,46 @@ object CommentPosting {
         var started: Boolean = false,
     )
 
-    private val cache = HashMap<String, VideoParams>()
-    private val lock = Mutex()
+    private const val MAX_CACHE = 40
+    private const val MAX_COMMENT_CHARS = 10_000
     private const val MAX_PAGES = 8
 
-    fun forget(videoId: String) { cache.remove(videoId) }
+    private val cache = object : LinkedHashMap<String, VideoParams>(MAX_CACHE, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, VideoParams>?): Boolean =
+            size > MAX_CACHE
+    }
+    private val lock = Mutex()
+
+    fun forget(videoId: String) {
+        synchronized(cache) { cache.remove(videoId) }
+    }
+
+    private fun getOrCreate(videoId: String): VideoParams =
+        synchronized(cache) { cache.getOrPut(videoId) { VideoParams() } }
 
     suspend fun comment(videoId: String, text: String) = withContext(Dispatchers.IO) {
+        val clean = text.trim()
+        if (clean.isEmpty() || clean.length > MAX_COMMENT_CHARS) {
+            throw IOException("Comment text is empty or too long.")
+        }
         Account.refreshConfigIfStale()
         val params = lock.withLock {
-            val vp = cache.getOrPut(videoId) { VideoParams() }
+            val vp = getOrCreate(videoId)
             if (!vp.started) loadFirstPage(videoId, vp)
             vp.createComment
         } ?: throw IOException("Comments are turned off or can't be posted on this video.")
         checkPosted(
-            InnerTube.post("comment/create_comment", JSONObject().put("commentText", text).put("createCommentParams", params)),
+            InnerTube.post("comment/create_comment", JSONObject().put("commentText", clean).put("createCommentParams", params)),
         )
     }
 
     suspend fun reply(videoId: String, threadId: String, text: String) = withContext(Dispatchers.IO) {
+        val clean = text.trim()
+        if (clean.isEmpty() || clean.length > MAX_COMMENT_CHARS) {
+            throw IOException("Reply text is empty or too long.")
+        }
         val params = lock.withLock {
-            val vp = cache.getOrPut(videoId) { VideoParams() }
+            val vp = getOrCreate(videoId)
             if (!vp.started) loadFirstPage(videoId, vp)
             var pages = 1
             while (vp.reply[threadId] == null && vp.next != null && pages < MAX_PAGES) {
@@ -59,14 +78,13 @@ object CommentPosting {
             vp.reply[threadId]
         } ?: throw IOException("Couldn't find that comment to reply to. Try again.")
         checkPosted(
-            InnerTube.post("comment/create_comment_reply", JSONObject().put("commentText", text).put("createReplyParams", params)),
+            InnerTube.post("comment/create_comment_reply", JSONObject().put("commentText", clean).put("createReplyParams", params)),
         )
     }
 
-
     suspend fun setLiked(videoId: String, commentId: String, liked: Boolean) = withContext(Dispatchers.IO) {
         val action = lock.withLock {
-            val vp = cache.getOrPut(videoId) { VideoParams() }
+            val vp = getOrCreate(videoId)
             if (!vp.started) loadFirstPage(videoId, vp)
             var pages = 1
             while (vp.like[commentId] == null && vp.next != null && pages < MAX_PAGES) {
@@ -82,14 +100,19 @@ object CommentPosting {
 
     private fun loadFirstPage(videoId: String, vp: VideoParams) {
         vp.started = true
-        val next = InnerTube.post("next", JSONObject().put("videoId", videoId))
-        var token: String? = null
-        next.forEachObject { obj ->
-            if (token == null && obj.optString("sectionIdentifier") == "comment-item-section") {
-                token = obj.collectStrings("token").firstOrNull()
+        try {
+            val next = InnerTube.post("next", JSONObject().put("videoId", videoId))
+            var token: String? = null
+            next.forEachObject { obj ->
+                if (token == null && obj.optString("sectionIdentifier") == "comment-item-section") {
+                    token = obj.collectStrings("token").firstOrNull()
+                }
             }
+            token?.let { loadPage(vp, it) }
+        } catch (t: Throwable) {
+            vp.started = false
+            throw t
         }
-        token?.let { loadPage(vp, it) }
     }
 
     private fun loadPage(vp: VideoParams, token: String) {
