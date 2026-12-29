@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Context
 import coil.ImageLoader
 import coil.ImageLoaderFactory
+import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import com.tensei.ytxtube.potoken.PoTokenGenerator
 import org.schabi.newpipe.extractor.NewPipe
@@ -56,12 +57,13 @@ class YTXTubeApplication : Application(), ImageLoaderFactory {
         Account.init(this)
         // Cold start: not needed for the first frame; init off the main
         // thread. Each is idempotent and first use happens well after start.
-        Thread {
+        Thread({
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
             runCatching { NewVideoAlerts.init(this) }
             runCatching { SponsorBlock.init(this) }
             runCatching { SearchHistory.init(this) }
             runCatching { Downloads.init(this) }
-        }.start()
+        }, "ytx-bg-init").start()
 
         getSystemService(android.net.ConnectivityManager::class.java)?.registerDefaultNetworkCallback(
             object : android.net.ConnectivityManager.NetworkCallback() {
@@ -84,6 +86,12 @@ class YTXTubeApplication : Application(), ImageLoaderFactory {
                 getSystemService(android.app.ActivityManager::class.java)?.isLowRamDevice == true
             }.getOrDefault(false)
             MemoryCache.Builder(this).maxSizePercent(if (lowRam) 0.15 else 0.25).build()
+        }
+        .diskCache {
+            DiskCache.Builder()
+                .directory(cacheDir.resolve("image_cache"))
+                .maxSizeBytes(50L * 1024 * 1024)
+                .build()
         }
         .build()
 }

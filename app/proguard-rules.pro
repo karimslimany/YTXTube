@@ -21,8 +21,6 @@
 
 
 -keep class org.schabi.newpipe.extractor.** { *; }
--keep class com.grack.nanojson.** { *; }
--keep class org.jsoup.** { *; }
 -dontwarn org.jsoup.**
 
 
