@@ -48,13 +48,13 @@ jobs:
           YTXTUBE_KEY_PASSWORD: ${{ secrets.YTXTUBE_KEY_PASSWORD }}
 
       - name: Prepare APK Artifact
-        run: cp app/build/outputs/apk/release/app-release.apk YTXTube.apk
+        run: cp app/build/outputs/apk/release/app-release.apk Tubo.apk
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: YTXTube
-          path: YTXTube.apk
+          name: Tubo
+          path: Tubo.apk
 
   publish:
     needs: build
@@ -70,7 +70,7 @@ jobs:
       - name: Download APK Artifact
         uses: actions/download-artifact@v4
         with:
-          name: YTXTube
+          name: Tubo
 
       - name: Read Version
         id: version
@@ -117,8 +117,8 @@ jobs:
           fi
           {
             echo
-            echo "SHA-256 (YTXTube.apk):"
-            sha256sum YTXTube.apk | awk '{print "`" $1 "`"}'
+            echo "SHA-256 (Tubo.apk):"
+            sha256sum Tubo.apk | awk '{print "`" $1 "`"}'
           } >> release-notes.md
           cat release-notes.md
 
@@ -126,8 +126,8 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ steps.version.outputs.version }}
-          name: YTXTube ${{ steps.version.outputs.version }}
-          files: YTXTube.apk
+          name: Tubo ${{ steps.version.outputs.version }}
+          files: Tubo.apk
           body_path: release-notes.md
           draft: false
           prerelease: false
