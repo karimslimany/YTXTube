@@ -7,6 +7,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.ui.draw.blur
 import com.kyant.backdrop.Backdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.kyant.backdrop.drawBackdrop
 import com.kyant.backdrop.effects.blur
 import com.kyant.backdrop.effects.lens
@@ -112,6 +113,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -612,6 +615,8 @@ private fun SubscribeButton(subscribed: Boolean, onClick: () -> Unit) {
 private fun PlayerActions(state: PlayerState) {
     val context = LocalContext.current
     val item = state.current
+    var showDiagnostics by remember { mutableStateOf(false) }
+    val diagnosticsBackdrop = rememberLayerBackdrop()
     Row(
         Modifier
             .padding(top = 10.dp)
@@ -635,6 +640,12 @@ private fun PlayerActions(state: PlayerState) {
                 active = QualityPreference.height != null,
                 description = "Quality, ${state.qualityLabel}",
             ) { state.sheet = PlayerSheet.Quality }
+            ValuePill(
+                label = "Stats",
+                badge = null,
+                active = showDiagnostics,
+                description = "Playback diagnostics",
+            ) { showDiagnostics = true }
         }
         if (item != null) {
             ActionPill(
@@ -675,6 +686,18 @@ private fun PlayerActions(state: PlayerState) {
                 }
                 context.startActivity(Intent.createChooser(intent, item.title))
             }
+        }
+    }
+    if (showDiagnostics) {
+        Dialog(
+            onDismissRequest = { showDiagnostics = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+            PlaybackDiagnosticsSheet(
+                state = state,
+                backdrop = diagnosticsBackdrop,
+                onDismiss = { showDiagnostics = false },
+            )
         }
     }
 }

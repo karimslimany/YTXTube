@@ -1,5 +1,19 @@
 import { racePipedJson } from './pipedInstances';
 
+function combineSignal(timeoutMs: number, external?: AbortSignal): AbortSignal {
+  const timeout = AbortSignal.timeout(timeoutMs);
+  if (!external) return timeout;
+  if (typeof AbortSignal.any === 'function') {
+    return AbortSignal.any([timeout, external]);
+  }
+  if (external.aborted) return external;
+  const controller = new AbortController();
+  const onAbort = () => controller.abort();
+  timeout.addEventListener('abort', onAbort, { once: true });
+  external.addEventListener('abort', onAbort, { once: true });
+  return controller.signal;
+}
+
 const SAVETUBE_KEY_HEX = 'C5D58EF67A7584E4A29F6C35BBC4EB12';
 
 function hexToBytes(hex: string): Uint8Array {
@@ -124,8 +138,10 @@ const inflightInfo = new Map<string, Promise<CachedInfo | null>>();
 
 async function fetchSaveTubeMediaInfo(
   videoId: string,
-  forceFreshCdn = false
+  forceFreshCdn = false,
+  signal?: AbortSignal
 ): Promise<CachedInfo | null> {
+  if (signal?.aborted) return null;
   if (!forceFreshCdn) {
     const existing = infoKeyCache.get(videoId);
     if (existing && existing.expiresAt > Date.now()) {
@@ -138,14 +154,15 @@ async function fetchSaveTubeMediaInfo(
   const task = (async (): Promise<CachedInfo | null> => {
     const ytUrl = `https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}`;
     for (let attempt = 0; attempt < 2; attempt++) {
+      if (signal?.aborted) return null;
       const cdn = await getFastSaveTubeCdn(forceFreshCdn || attempt > 0);
-      if (!cdn) continue;
+      if (!cdn || signal?.aborted) continue;
       try {
         const infoRes = await fetch(`https://${cdn}/v2/info`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ url: ytUrl }),
-          signal: AbortSignal.timeout(8500),
+          signal: combineSignal(8500, signal),
         });
         if (!infoRes.ok) continue;
         const infoJson = (await infoRes.json()) as { status?: boolean; data?: unknown };
@@ -187,8 +204,10 @@ async function requestSaveTubeQuality(
   info: CachedInfo,
   isAudio: boolean,
   quality: string,
-  timeoutMs = 14000
+  timeoutMs = 14000,
+  signal?: AbortSignal
 ): Promise<ClientDownloadResult | null> {
+  if (signal?.aborted) return null;
   try {
     const dlRes = await fetch(`https://${info.cdn}/download`, {
       method: 'POST',
@@ -198,7 +217,7 @@ async function requestSaveTubeQuality(
         quality,
         key: info.mediaKey,
       }),
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: combineSignal(timeoutMs, signal),
     });
     if (!dlRes.ok) return null;
     const dlJson = (await dlRes.json()) as {
@@ -223,14 +242,17 @@ async function requestSaveTubeQuality(
 
 async function tryPipedProxyStream(
   videoId: string,
-  isAudio: boolean
+  isAudio: boolean,
+  signal?: AbortSignal
 ): Promise<ClientDownloadResult | null> {
+  if (signal?.aborted) return null;
   try {
     const data = await racePipedJson<{
       title?: string;
       videoStreams?: Array<{ url?: string; quality?: string; videoOnly?: boolean; mimeType?: string }>;
       audioStreams?: Array<{ url?: string; quality?: string; mimeType?: string }>;
     }>(`/streams/${encodeURIComponent(videoId)}`, 5500).then((r) => r.data);
+    if (signal?.aborted) return null;
 
     if (isAudio) {
       const audio = (data.audioStreams || []).find(
@@ -336,7 +358,7 @@ export async function resolveInstantAdFreeStream(
     promise: Promise.resolve(null),
   };
 
-  const pipedPromise = tryPipedProxyStream(videoId, false).then((res) => {
+  const pipedPromise = tryPipedProxyStream(videoId, false, options.signal).then((res) => {
     if (res) {
       setBoundedMap(resolvedCache, `${videoId}:360`, { result: res, expiresAt: Date.now() + 25 * 60 * 1000 });
     }
@@ -344,10 +366,10 @@ export async function resolveInstantAdFreeStream(
   });
 
   const savetubePromise = (async (): Promise<ClientDownloadResult | null> => {
-    const info = await fetchSaveTubeMediaInfo(videoId, false);
+    const info = await fetchSaveTubeMediaInfo(videoId, false, options.signal);
     if (!info) return null;
 
-    const fastPromise = requestSaveTubeQuality(info, false, '360', 10000).then((res) => {
+    const fastPromise = requestSaveTubeQuality(info, false, '360', 10000, options.signal).then((res) => {
       if (res) {
         setBoundedMap(resolvedCache, `${videoId}:360`, { result: res, expiresAt: Date.now() + 25 * 60 * 1000 });
       }
@@ -358,7 +380,8 @@ export async function resolveInstantAdFreeStream(
       info,
       false,
       targetHd,
-      isLongVideo ? 20000 : 14000
+      isLongVideo ? 20000 : 14000,
+      options.signal
     ).then((res) => {
       if (res) {
         setBoundedMap(resolvedCache, `${videoId}:${targetHd}`, {
@@ -431,11 +454,11 @@ export async function resolveInstantAdFreeStream(
     return firstWinner;
   }
 
-  const freshInfo = await fetchSaveTubeMediaInfo(videoId, true);
+  const freshInfo = await fetchSaveTubeMediaInfo(videoId, true, options.signal);
   if (freshInfo) {
     const retryRes =
-      (await requestSaveTubeQuality(freshInfo, false, '360', 12000)) ||
-      (await requestSaveTubeQuality(freshInfo, false, '480', 12000));
+      (await requestSaveTubeQuality(freshInfo, false, '360', 12000, options.signal)) ||
+      (await requestSaveTubeQuality(freshInfo, false, '480', 12000, options.signal));
     if (retryRes) {
       setBoundedMap(resolvedCache, `${videoId}:360`, {
         result: retryRes,
@@ -480,7 +503,7 @@ export function prefetchAdFreeStream(videoId: string, height = 360): void {
 
 export async function resolveClientDownloadUrl(
   videoId: string,
-  options: { isAudio: boolean; height?: number },
+  options: { isAudio: boolean; height?: number; signal?: AbortSignal },
   onStatus?: (detail: string, progress: number) => void
 ): Promise<ClientDownloadResult> {
   const requestedHeight = options.isAudio
@@ -508,11 +531,11 @@ export async function resolveClientDownloadUrl(
 
   onStatus?.('Connecting to fast media CDN...', 24);
   for (let attempt = 0; attempt < 2; attempt++) {
-    const info = await fetchSaveTubeMediaInfo(videoId, attempt > 0);
+    const info = await fetchSaveTubeMediaInfo(videoId, attempt > 0, options.signal);
     if (!info) continue;
     for (const q of qualityOrder) {
       onStatus?.(options.isAudio ? 'Preparing HQ MP3 audio...' : `Preparing ${q}p MP4...`, 65);
-      const res = await requestSaveTubeQuality(info, options.isAudio, q, 16000);
+      const res = await requestSaveTubeQuality(info, options.isAudio, q, 16000, options.signal);
       if (res) {
         setBoundedMap(resolvedCache, cacheKey, { result: res, expiresAt: Date.now() + 25 * 60 * 1000 });
         return res;
@@ -521,7 +544,7 @@ export async function resolveClientDownloadUrl(
   }
 
   onStatus?.('Checking alternate proxy mirror...', 80);
-  const pipedResult = await tryPipedProxyStream(videoId, options.isAudio);
+  const pipedResult = await tryPipedProxyStream(videoId, options.isAudio, options.signal);
   if (pipedResult) {
     setBoundedMap(resolvedCache, cacheKey, { result: pipedResult, expiresAt: Date.now() + 25 * 60 * 1000 });
     return pipedResult;
