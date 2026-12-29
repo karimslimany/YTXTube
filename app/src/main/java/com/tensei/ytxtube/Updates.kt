@@ -392,11 +392,27 @@ class UpdateState(private val scope: CoroutineScope) {
         val dir = File(context.cacheDir, "updates").apply { mkdirs() }
         val target = File(dir, "Premium.apk")
         if (target.exists()) target.delete()
-        val request = Request.Builder()
-            .url(update.apkUrl)
+        fun requestFor(url: String) = Request.Builder()
+            .url(url)
             .header("User-Agent", "YTXTube/${BuildConfig.VERSION_NAME}")
             .build()
-        Net.client.newCall(request).execute().use { response ->
+        var response = Net.client.newCall(requestFor(update.apkUrl)).execute()
+        if (!response.isSuccessful) {
+            // Asset renamed YTXTube.apk -> Tubo.apk: Atom fallback guesses
+            // the old name, so retry the other name on failure.
+            val alt = when {
+                update.apkUrl.endsWith("/YTXTube.apk") ->
+                    update.apkUrl.removeSuffix("YTXTube.apk") + "Tubo.apk"
+                update.apkUrl.endsWith("/Tubo.apk") ->
+                    update.apkUrl.removeSuffix("Tubo.apk") + "YTXTube.apk"
+                else -> null
+            }
+            if (alt != null) {
+                response.close()
+                response = Net.client.newCall(requestFor(alt)).execute()
+            }
+        }
+        response.use { response ->
             if (!response.isSuccessful) error("HTTP ${response.code}")
             val body = response.body ?: error("Empty download")
             val total = body.contentLength().takeIf { it > 0 } ?: update.sizeBytes
