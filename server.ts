@@ -131,10 +131,11 @@ const jobOwners = new Map<string, string>();
 const MAX_ACTIVE_JOBS_GLOBAL = 10;
 const MAX_ACTIVE_JOBS_PER_OWNER = 2;
 const JOB_TTL_MS = 2 * 60 * 60 * 1000;
+const ACTIVE_JOB_STATUSES = new Set(['queued', 'fetching', 'downloading', 'muxing']);
 setInterval(() => {
   const cutoff = Date.now() - JOB_TTL_MS;
   for (const [id, job] of downloadJobs.entries()) {
-    if (job.status !== 'downloading' && job.status !== 'queued' && job.createdAt < cutoff) {
+    if (!ACTIVE_JOB_STATUSES.has(job.status) && job.createdAt < cutoff) {
       const filePath = jobFilePaths.get(id);
       if (filePath && filePath.startsWith(DOWNLOAD_DIR + path.sep)) {
         fs.rmSync(filePath, { force: true });
@@ -546,7 +547,7 @@ async function startServer() {
     let activeAll = 0;
     let activeMine = 0;
     for (const j of downloadJobs.values()) {
-      if (j.status === 'queued' || j.status === 'downloading') {
+      if (ACTIVE_JOB_STATUSES.has(j.status)) {
         activeAll += 1;
         if (reqOwner && jobOwners.get(j.id) === reqOwner) activeMine += 1;
       }

@@ -444,6 +444,9 @@ object Downloads {
 
     private fun pump() {
         synchronized(pumpLock) {
+            if (DownloadSettings.wifiOnly && NetworkSpeed.isOnMobileData()) {
+                return
+            }
             while (jobs.size < MAX_ACTIVE) {
                 val next = tasks.firstOrNull { it.status == DownloadStatus.Queued } ?: break
                 next.status = DownloadStatus.Downloading

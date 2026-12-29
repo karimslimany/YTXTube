@@ -87,7 +87,13 @@ object NetworkSpeed {
      */
     fun sustainableHeight(): Int {
         val budget = sustainableKbps()
-        return TIER_KBPS.entries.lastOrNull { it.value <= budget }?.key ?: 144
+        val base = TIER_KBPS.entries.lastOrNull { it.value <= budget }?.key ?: 144
+        val cap = if (isOnMobileData()) {
+            SmartQualitySettings.mobileMaxHeight
+        } else {
+            SmartQualitySettings.wifiMaxHeight
+        }
+        return minOf(base, cap)
     }
 
     /** Typical YouTube bitrate for a rendition, used when the extractor exposes none. */

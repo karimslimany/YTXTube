@@ -80,7 +80,7 @@ object SessionStore {
             SavedSession(
                 current = current,
                 queue = queue,
-                queueIndex = json.optInt("queueIndex", 0),
+                queueIndex = if (queue.isEmpty()) 0 else json.optInt("queueIndex", 0).coerceIn(0, queue.lastIndex),
                 positionMs = json.optLong("positionMs", 0L).coerceAtLeast(0L),
                 wasPlaying = json.optBoolean("wasPlaying"),
                 expanded = json.optBoolean("expanded"),

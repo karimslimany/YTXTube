@@ -32,6 +32,9 @@ object PlaybackBandwidth {
     @Volatile
     private var meter: DefaultBandwidthMeter? = null
 
+    @Volatile
+    private var generation: Int = 0
+
     fun init(context: Context) {
         get(context.applicationContext)
     }
@@ -55,11 +58,12 @@ object PlaybackBandwidth {
                 .setResetOnNetworkTypeChange(true)
                 .build()
             var lastSavedAt = 0L
+            val listenerGen = generation
             built.addEventListener(
                 Handler(Looper.getMainLooper()),
                 BandwidthMeter.EventListener { _, _, bitrateEstimate ->
                     val now = System.currentTimeMillis()
-                    if (bitrateEstimate > 0L && now - lastSavedAt > 10_000L) {
+                    if (listenerGen == generation && bitrateEstimate > 0L && now - lastSavedAt > 10_000L) {
                         lastSavedAt = now
                         prefs.edit().putLong(KEY_ESTIMATE_BPS, bitrateEstimate).apply()
                     }
@@ -83,6 +87,7 @@ object PlaybackBandwidth {
             .remove(KEY_ESTIMATE_BPS)
             .apply()
         synchronized(this) {
+            generation += 1
             meter = null
         }
     }

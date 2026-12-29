@@ -1831,24 +1831,24 @@ object InnerTube {
     private val anonSeenVideoIds = LinkedHashSet<String>()
 
     suspend fun homeFeed(next: String? = null): FeedPage = withContext(Dispatchers.IO) {
-        // Signed in: this is the real personalised FEwhat_to_watch feed.
-        if (Account.signedIn && (next == null || !next.startsWith("anon_feed:"))) {
-            val body = if (next != null) JSONObject().put("continuation", next)
-                       else JSONObject().put("browseId", "FEwhat_to_watch")
-            val personal = runCatching {
-                val root = post("browse", body)
-                val page = parseFeed(root, includeShorts = false)
-                // The same response carries the Shorts shelf YouTube shows
-                // on Home — keep those Shorts for the shelf, out of the
-                // video list.
-                FeedPage(page.videos, page.next, shorts = parseShortsItems(root).take(8), posts = page.posts)
-            }.getOrNull()
-            if (personal != null && (personal.videos.isNotEmpty() || personal.next != null)) {
-                return@withContext personal
+        // Signed in: stay strictly on the personalised FEwhat_to_watch feed.
+        if (Account.signedIn) {
+            val body = if (next != null && !next.startsWith("anon_feed:")) {
+                JSONObject().put("continuation", next)
+            } else {
+                JSONObject().put("browseId", "FEwhat_to_watch")
             }
+            val root = post("browse", body)
+            val page = parseFeed(root, includeShorts = false)
+            return@withContext FeedPage(
+                page.videos,
+                page.next,
+                shorts = parseShortsItems(root).take(8),
+                posts = page.posts,
+            )
         }
 
-        // Signed out (or the personalised request failed/ended): load unlimited infinite feed
+        // Signed out only: load unlimited infinite feed
         loadAnonymousInfiniteHomeFeed(next)
     }
 
