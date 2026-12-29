@@ -9,6 +9,7 @@ import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
 import androidx.compose.material.icons.rounded.ThumbUp
 import androidx.compose.material.icons.rounded.WatchLater
 import androidx.compose.material3.contentColorFor
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.LaunchedEffect
@@ -31,7 +32,9 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.History
@@ -42,6 +45,7 @@ import androidx.compose.material.icons.rounded.TravelExplore
 import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -643,6 +647,7 @@ fun LibraryScreen(
     onOpenShorts: (VideoItem) -> Unit = {},
 ) {
     val signedIn = Account.signedIn
+    var showFullHistory by remember { mutableStateOf(false) }
     LaunchedEffect(signedIn) {
         WatchHistory.load()
         LocalPlaylists.load()
@@ -666,25 +671,52 @@ fun LibraryScreen(
             if (signedIn && Account.profile != null) {
                 item(key = "profileHeader") {
                     val profile = Account.profile!!
+                    val handle = profile.handle ?: ("@" + profile.name.replace(" ", "").lowercase())
+                    val channelUrl = "https://www.youtube.com/" + if (handle.startsWith("@")) handle else "@$handle"
                     Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             ChannelAvatar(profile.avatar, profile.name, size = 84)
                             Spacer(Modifier.width(16.dp))
-                            Column {
-                                Text(profile.name, fontSize = 24.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
-                                Text(profile.handle ?: ("@" + profile.name.replace(" ", "").lowercase()), fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    profile.name,
+                                    fontSize = 24.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    handle,
+                                    fontSize = 14.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                             }
                         }
                         Spacer(Modifier.height(16.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             Box(
-                                Modifier.weight(1f).clip(RoundedCornerShape(50)).background(MaterialTheme.colorScheme.onSurface).pressable { onAccount() }.padding(vertical = 12.dp),
+                                Modifier.weight(1f)
+                                    .clip(RoundedCornerShape(50))
+                                    .background(MaterialTheme.colorScheme.onSurface)
+                                    .pressable { onOpenChannel(channelUrl) }
+                                    .padding(vertical = 12.dp),
                                 contentAlignment = Alignment.Center,
-                            ) { Text("View channel", color = MaterialTheme.colorScheme.surface, fontWeight = FontWeight.SemiBold) }
+                            ) {
+                                Text("View channel", color = MaterialTheme.colorScheme.surface, fontWeight = FontWeight.SemiBold)
+                            }
                             Box(
-                                Modifier.weight(1f).clip(RoundedCornerShape(50)).background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)).pressable { onAccount() }.padding(vertical = 12.dp),
+                                Modifier.weight(1f)
+                                    .clip(RoundedCornerShape(50))
+                                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
+                                    .pressable { onAccount() }
+                                    .padding(vertical = 12.dp),
                                 contentAlignment = Alignment.Center,
-                            ) { Text("Settings", color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold) }
+                            ) {
+                                Text("Settings", color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold)
+                            }
                         }
                     }
                 }
@@ -693,7 +725,9 @@ fun LibraryScreen(
                 // Local on-device history (#54): videos played while signed out
                 // are recorded by WatchHistory and shown here.
                 if (WatchHistory.videos.isNotEmpty()) {
-                    item(key = "localHistoryTitle") { SectionTitle(I18n.t("history", "History")) }
+                    item(key = "localHistoryTitle") {
+                        HistorySectionHeader(I18n.t("history", "History")) { showFullHistory = true }
+                    }
                     item(key = "localHistory") {
                         LazyRow(
                             contentPadding = PaddingValues(horizontal = 16.dp),
@@ -728,7 +762,9 @@ fun LibraryScreen(
             // continuation as it nears the end, so old entries show too.
             // On-device plays merge in front (instant, always current).
             val mergedHistory = (WatchHistory.videos + lib.history.videos).distinctBy { it.id }
-            item(key = "historyTitle") { SectionTitle(I18n.t("history", "History")) }
+            item(key = "historyTitle") {
+                HistorySectionHeader(I18n.t("history", "History")) { showFullHistory = true }
+            }
             item(key = "history") {
                 when {
                     mergedHistory.isNotEmpty() -> LazyRow(
@@ -831,6 +867,24 @@ fun LibraryScreen(
 
         }
         }
+    }
+    if (showFullHistory) {
+        val fullHistory = if (signedIn) {
+            (WatchHistory.videos + lib.history.videos).distinctBy { it.id }
+        } else {
+            WatchHistory.videos
+        }
+        FullHistoryOverlay(
+            videos = fullHistory,
+            hasMore = signedIn && lib.history.hasMore,
+            onLoadMore = { if (signedIn) lib.history.loadMore() },
+            onOpen = { video ->
+                showFullHistory = false
+                if (video.looksShort()) onOpenShorts(video) else onOpen(video)
+            },
+            onClearLocal = { WatchHistory.clear() },
+            onDismiss = { showFullHistory = false },
+        )
     }
 }
 
@@ -1365,5 +1419,103 @@ fun SearchScreen(
         }
         }
     }
+    }
+}
+
+@Composable
+private fun HistorySectionHeader(title: String, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            title,
+            fontSize = 20.sp,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+        Spacer(Modifier.width(4.dp))
+        Icon(
+            Icons.Rounded.ChevronRight,
+            contentDescription = "Open full history",
+            tint = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.size(22.dp),
+        )
+    }
+}
+
+@Composable
+private fun FullHistoryOverlay(
+    videos: List<VideoItem>,
+    hasMore: Boolean,
+    onLoadMore: () -> Unit,
+    onOpen: (VideoItem) -> Unit,
+    onClearLocal: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    BackHandler(onBack = onDismiss)
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = onDismiss) {
+                Icon(Icons.Rounded.Close, contentDescription = "Close")
+            }
+            Text(
+                I18n.t("history", "History"),
+                fontSize = 20.sp,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.weight(1f),
+            )
+            if (WatchHistory.videos.isNotEmpty()) {
+                IconButton(onClick = onClearLocal) {
+                    Icon(Icons.Rounded.DeleteOutline, contentDescription = "Clear local history")
+                }
+            }
+        }
+        if (videos.isEmpty()) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text(
+                    "Nothing watched yet.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 14.sp,
+                )
+            }
+        } else {
+            LazyColumn(
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                items(videos, key = { "fh-" + it.id }) { video ->
+                    HistoryCard(video) { onOpen(video) }
+                }
+                if (hasMore) {
+                    item(key = "fh-more") {
+                        LaunchedEffect(videos.size) { onLoadMore() }
+                        Box(
+                            Modifier.fillMaxWidth().padding(16.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            CircularProgressIndicator(
+                                color = MaterialTheme.colorScheme.primary,
+                                strokeWidth = 3.dp,
+                                modifier = Modifier.size(26.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }

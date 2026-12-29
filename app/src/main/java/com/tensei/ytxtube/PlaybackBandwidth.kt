@@ -75,4 +75,15 @@ object PlaybackBandwidth {
         val bps = meter?.bitrateEstimate ?: 0L
         return (bps / 1000L).toInt().coerceAtLeast(0)
     }
+
+    fun reset(context: Context = YTXTubeApplication.appContext) {
+        context.applicationContext
+            .getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .remove(KEY_ESTIMATE_BPS)
+            .apply()
+        synchronized(this) {
+            meter = null
+        }
+    }
 }

@@ -78,3 +78,48 @@ object ShortsSuggestionSettings {
         prefs?.edit()?.putBoolean(KEY_ENABLED, on)?.apply()
     }
 }
+
+object SmartQualitySettings {
+    private const val KEY_WIFI_MAX = "wifi_max_height"
+    private const val KEY_MOBILE_MAX = "mobile_max_height"
+    private var prefs: SharedPreferences? = null
+
+    var wifiMaxHeight by mutableStateOf(2160)
+        private set
+    var mobileMaxHeight by mutableStateOf(480)
+        private set
+
+    fun init(context: Context) {
+        prefs = context.applicationContext.getSharedPreferences("playback", Context.MODE_PRIVATE)
+        wifiMaxHeight = prefs?.getInt(KEY_WIFI_MAX, 2160) ?: 2160
+        mobileMaxHeight = prefs?.getInt(KEY_MOBILE_MAX, 480) ?: 480
+    }
+
+    fun setWifiMax(height: Int) {
+        wifiMaxHeight = height
+        prefs?.edit()?.putInt(KEY_WIFI_MAX, height)?.apply()
+    }
+
+    fun setMobileMax(height: Int) {
+        mobileMaxHeight = height
+        prefs?.edit()?.putInt(KEY_MOBILE_MAX, height)?.apply()
+    }
+}
+
+object DownloadSettings {
+    private const val KEY_WIFI_ONLY = "downloads_wifi_only"
+    private var prefs: SharedPreferences? = null
+
+    var wifiOnly by mutableStateOf(false)
+        private set
+
+    fun init(context: Context) {
+        prefs = context.applicationContext.getSharedPreferences("downloads", Context.MODE_PRIVATE)
+        wifiOnly = prefs?.getBoolean(KEY_WIFI_ONLY, false) ?: false
+    }
+
+    fun setWifiOnly(on: Boolean) {
+        wifiOnly = on
+        prefs?.edit()?.putBoolean(KEY_WIFI_ONLY, on)?.apply()
+    }
+}
