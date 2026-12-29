@@ -174,7 +174,8 @@ class PlaybackService : MediaLibraryService() {
         resumeSaver?.saveNow()
         resumeSaver?.release()
         resumeSaver = null
-        watchTime?.finish()
+        watchTime?.release()
+        watchTime = null
         sponsorSkipper?.release()
         sponsorSkipper = null
         streamRecoverer?.release()

@@ -222,7 +222,7 @@ class PipController(private val activity: ComponentActivity) {
                 videoBounds?.let { b -> setSourceRectHint(android.graphics.Rect(b.left.toInt(), b.top.toInt(), b.right.toInt(), b.bottom.toInt())) }
             }
             .build()
-        return activity.enterPictureInPictureMode(params)
+        return runCatching { activity.enterPictureInPictureMode(params) }.getOrDefault(false)
     }
 
     fun updateAutoPip(enabled: Boolean, videoAspect: Float = 16f / 9f) {
@@ -238,7 +238,7 @@ class PipController(private val activity: ComponentActivity) {
                     builder.setSourceRectHint(android.graphics.Rect(b.left.toInt(), b.top.toInt(), b.right.toInt(), b.bottom.toInt()))
                 }
             }
-            activity.setPictureInPictureParams(builder.build())
+            runCatching { activity.setPictureInPictureParams(builder.build()) }
         }
     }
 

@@ -107,6 +107,12 @@ internal class WatchTimeReporter(private val player: Player) : Player.Listener {
         pings = 0
     }
 
+    /** Flush final ping and terminate the background executor. */
+    fun release() {
+        finish()
+        io.shutdown()
+    }
+
     private fun begin() {
         val id = videoId ?: return
         if (!Account.signedIn) return
@@ -121,7 +127,7 @@ internal class WatchTimeReporter(private val player: Player) : Player.Listener {
         val startSec = player.currentPosition.coerceAtLeast(0L) / 1000.0
         sessionFuture = io.submit<InnerTube.WatchSession?> {
             runCatching { InnerTube.startWatch(id, startSec) }
-                .onFailure { Log.w(TAG, "watch session start failed for $id", it) }
+                .onFailure { if (BuildConfig.DEBUG) Log.w(TAG, "watch session start failed for $id", it) }
                 .getOrNull()
         }
     }
@@ -143,7 +149,8 @@ internal class WatchTimeReporter(private val player: Player) : Player.Listener {
 
     private fun schedule() {
         main.removeCallbacks(tick)
-        main.postDelayed(tick, PING_DELAYS_MS.getOrElse(pings) { PING_DELAYS_MS.last() })
+        val idx = pings.coerceAtMost(PING_DELAYS_MS.lastIndex)
+        main.postDelayed(tick, PING_DELAYS_MS[idx])
     }
 
     private fun onTick() {
@@ -181,18 +188,18 @@ internal class WatchTimeReporter(private val player: Player) : Player.Listener {
         io.execute {
             val session = runCatching { future.get() }.getOrNull()
             if (session == null) {
-                Log.w(TAG, "no watch session for $id; history ping skipped")
+                if (BuildConfig.DEBUG) Log.w(TAG, "no watch session for $id; history ping skipped")
                 return@execute
             }
             runCatching { InnerTube.pingWatchtime(session, position, st, et, state, elapsed, final, durationSec) }
-                .onFailure { Log.w(TAG, "watchtime ping failed for $id", it) }
+                .onFailure { if (BuildConfig.DEBUG) Log.w(TAG, "watchtime ping failed for $id", it) }
         }
     }
 
     private companion object {
-        const val TAG = "YTXTubeHistory"
+        const val TAG = "TuboHistory"
         val VIDEO_ID = Regex("[A-Za-z0-9_-]{11}")
         // First ping early (5s) so even a short watch is recorded online.
-        val PING_DELAYS_MS = longArrayOf(5_000, 10_000, 15_000, 40_000).toList()
+        val PING_DELAYS_MS = longArrayOf(5_000, 10_000, 15_000, 40_000)
     }
 }

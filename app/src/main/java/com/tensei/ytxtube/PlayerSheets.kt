@@ -55,17 +55,17 @@ import androidx.compose.ui.unit.sp
 import com.kyant.backdrop.Backdrop
 import kotlin.math.abs
 
-/** YouTube's exact speed ladder, now including the 2.25x and 2.5x presets. */
+/** Preset playback speeds displayed in two balanced rows. */
 private val YouTubeSpeeds = listOf(1f, 1.5f, 2f, 2.5f, 2.7f, 3f)
 
 @Composable
 fun SpeedSheet(state: PlayerState, backdrop: Backdrop, onDismiss: () -> Unit) {
     val c = MaterialTheme.colorScheme
-    var value by remember { mutableFloatStateOf(PlaybackSpeed.snap(state.speed).coerceIn(1f, 3f)) }
-    LaunchedEffect(state.speed) { value = PlaybackSpeed.snap(state.speed).coerceIn(1f, 3f) }
+    var value by remember { mutableFloatStateOf(PlaybackSpeed.snap(state.speed)) }
+    LaunchedEffect(state.speed) { value = PlaybackSpeed.snap(state.speed) }
 
     fun apply(next: Float) {
-        value = PlaybackSpeed.snap(next.coerceIn(1f, 3f))
+        value = PlaybackSpeed.snap(next.coerceIn(PlaybackSpeed.MIN, PlaybackSpeed.MAX))
         state.commitSpeed(value)
     }
 
@@ -89,9 +89,9 @@ fun SpeedSheet(state: PlayerState, backdrop: Backdrop, onDismiss: () -> Unit) {
             SpeedStepButton(Icons.Rounded.Remove, "Slower") { apply(value - 0.25f) }
             Slider(
                 value = value,
-                onValueChange = { value = PlaybackSpeed.snap(it.coerceIn(1f, 3f)) },
+                onValueChange = { value = PlaybackSpeed.snap(it.coerceIn(PlaybackSpeed.MIN, PlaybackSpeed.MAX)) },
                 onValueChangeFinished = { state.commitSpeed(value) },
-                valueRange = 0.25f..2.5f,
+                valueRange = PlaybackSpeed.MIN..PlaybackSpeed.MAX,
                 colors = SliderDefaults.colors(
                     thumbColor = c.onSurface,
                     activeTrackColor = c.onSurface,
@@ -103,7 +103,7 @@ fun SpeedSheet(state: PlayerState, backdrop: Backdrop, onDismiss: () -> Unit) {
         }
 
         Spacer(Modifier.height(16.dp))
-        YouTubeSpeeds.chunked(5).forEach { row ->
+        YouTubeSpeeds.chunked(3).forEach { row ->
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 row.forEach { speed ->
                     SpeedChip(
@@ -172,7 +172,7 @@ private fun SpeedStepButton(
 @Composable
 fun AudioTrackSheet(state: PlayerState, backdrop: Backdrop, onDismiss: () -> Unit) {
     val c = MaterialTheme.colorScheme
-    LaunchedEffect(Unit) { state.refreshTracks() }
+    LaunchedEffect(state.current?.id) { state.refreshTracks() }
     val activeKey = state.audioOptions.firstOrNull { it.key == AudioTrackPreference.key }?.key
     PlayerGlassSheet("Audio track", backdrop, onDismiss) {
         Text(

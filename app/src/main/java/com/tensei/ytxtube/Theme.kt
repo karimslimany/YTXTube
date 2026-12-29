@@ -27,6 +27,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalView
@@ -68,8 +69,11 @@ val RoundedHeavy: FontFamily
 
 
 private fun hexToHsl(hex: String): Triple<Float, Float, Float> {
-    var h2 = hex.removePrefix("#")
+    var h2 = hex.removePrefix("#").trim()
     if (h2.length == 3) h2 = h2.map { "$it$it" }.joinToString("")
+    if (h2.length != 6 || h2.any { it !in '0'..'9' && it !in 'a'..'f' && it !in 'A'..'F' }) {
+        return Triple(330f, 40f, 36f) // Safe fallback matching Cream Rose
+    }
     val r = h2.substring(0, 2).toInt(16) / 255f
     val g = h2.substring(2, 4).toInt(16) / 255f
     val b = h2.substring(4, 6).toInt(16) / 255f
@@ -369,18 +373,8 @@ fun seedScheme(seedHex: String, dark: Boolean): ColorScheme {
 
 
     val isMoonstone = seedHex.equals(SEED_MOONSTONE, ignoreCase = true)
-    val isPumpkin = seedHex.equals(SEED_PUMPKIN, ignoreCase = true)
-    val accent = when {
-        isMoonstone -> 7f
-        isPumpkin -> 37f
-        else -> maxOf(s, 45f)
-    }
-
-    val surf = when {
-        isMoonstone -> 3f
-        isPumpkin -> 24f
-        else -> if (dark) 12f else 14f
-    }
+    val accent = if (isMoonstone) 7f else maxOf(s, 45f)
+    val surf = if (isMoonstone) 3f else if (dark) 12f else 14f
     return if (!dark) lightColorScheme(
         primary = hsl(h, accent, 42f), onPrimary = Color.White,
         primaryContainer = hsl(h, minOf(accent, 68f), 90f), onPrimaryContainer = hsl(h, accent, 16f),
@@ -533,22 +527,25 @@ fun YtxTubeTheme(content: @Composable () -> Unit) {
     val dark = isDarkTheme()
     val isAmoled = ThemeSettings.mode == "amoled"
     val context = LocalContext.current
-    val baseScheme = schemeFor(context, ThemeSettings.seed, dark)
-    val scheme = if (isAmoled) {
-        baseScheme.copy(
-            background = Color.Black,
-            surface = Color.Black,
-            surfaceVariant = Color(0xFF141414),
-            surfaceContainerLowest = Color.Black,
-            surfaceContainerLow = Color(0xFF050505),
-            surfaceContainer = Color(0xFF0C0C0C),
-            surfaceContainerHigh = Color(0xFF141414),
-            surfaceContainerHighest = Color(0xFF1E1E1E),
-            onBackground = Color(0xFFF5F5F5),
-            onSurface = Color(0xFFF5F5F5),
-            outlineVariant = Color(0xFF1F1F1F),
-        )
-    } else baseScheme
+    val seed = ThemeSettings.seed
+    val scheme = remember(context, seed, dark, isAmoled) {
+        val baseScheme = schemeFor(context, seed, dark)
+        if (isAmoled) {
+            baseScheme.copy(
+                background = Color.Black,
+                surface = Color.Black,
+                surfaceVariant = Color(0xFF141414),
+                surfaceContainerLowest = Color.Black,
+                surfaceContainerLow = Color(0xFF050505),
+                surfaceContainer = Color(0xFF0C0C0C),
+                surfaceContainerHigh = Color(0xFF141414),
+                surfaceContainerHighest = Color(0xFF1E1E1E),
+                onBackground = Color(0xFFF5F5F5),
+                onSurface = Color(0xFFF5F5F5),
+                outlineVariant = Color(0xFF1F1F1F),
+            )
+        } else baseScheme
+    }
 
     SystemBars(dark, scheme.surface)
     MaterialTheme(colorScheme = scheme, shapes = ExpressiveShapes, typography = Typography()) {
