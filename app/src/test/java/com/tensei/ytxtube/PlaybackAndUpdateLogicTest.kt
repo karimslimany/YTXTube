@@ -138,7 +138,7 @@ class PlaybackAndUpdateLogicTest {
 
     @Test fun safeIdStripsPathAndShellCharacters() {
         assertEquals("abc-DEF_123", Downloads.safeId("abc-DEF_123"))
-        assertEquals("_____etc_passwd", Downloads.safeId("../../etc/passwd"))
+        assertEquals("______etc_passwd", Downloads.safeId("../../etc/passwd"))
         assertEquals("a_b_c_d", Downloads.safeId("a/b\\c:d"))
         assertEquals("video", Downloads.safeId(""))
         assertEquals(64, Downloads.safeId("x".repeat(200)).length)
