@@ -231,7 +231,7 @@ class PlaybackService : MediaLibraryService() {
             browser: MediaSession.ControllerInfo,
             params: MediaLibraryService.LibraryParams?,
         ): ListenableFuture<LibraryResult<MediaItem>> = com.google.common.util.concurrent.Futures.immediateFuture(
-            LibraryResult.ofItem(browsable("root", "YTXTube"), params)
+            LibraryResult.ofItem(browsable("root", "Tubo"), params)
         )
 
         override fun onGetChildren(
@@ -266,7 +266,7 @@ class PlaybackService : MediaLibraryService() {
             WatchHistory.load()
             RecentMusic.load()
             val item = when (mediaId) {
-                "root", "history", "music" -> browsable(mediaId, "YTXTube")
+                "root", "history", "music" -> browsable(mediaId, "Tubo")
                 else -> (WatchHistory.videos + RecentMusic.items).firstOrNull { it.id == mediaId }
                     ?.let(::playable)
                     ?: MediaItem.Builder().setMediaId(mediaId).setUri(YouTube.watchUrl(mediaId)).build()

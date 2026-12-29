@@ -175,7 +175,7 @@ class UpdateState(private val scope: CoroutineScope) {
     fun install(context: Context) {
         val file = downloaded ?: return
         if (Build.VERSION.SDK_INT >= 26 && !context.packageManager.canRequestPackageInstalls()) {
-            error = "Allow installs from YTXTube, then tap Install again."
+            error = "Allow installs from Tubo, then tap Install again."
             runCatching {
                 context.startActivity(
                     Intent(
@@ -246,7 +246,10 @@ class UpdateState(private val scope: CoroutineScope) {
                     val candidate = asset.optString("browser_download_url")
                     // Only ever install APKs from the project's own GitHub releases.
                     if (!candidate.startsWith("https://github.com/karimslimany/YTXTube/releases/download/")) continue
-                    if (apkUrl == null || name.equals("Premium.apk", ignoreCase = true)) {
+                    val preferred = name.equals("Tubo.apk", ignoreCase = true) ||
+                        name.equals("YTXTube.apk", ignoreCase = true) ||
+                        name.equals("Premium.apk", ignoreCase = true)
+                    if (apkUrl == null || preferred) {
                         apkUrl = candidate
                         size = asset.optLong("size")
                         // GitHub publishes the asset digest as "sha256:<hex>".
@@ -254,7 +257,7 @@ class UpdateState(private val scope: CoroutineScope) {
                             .removePrefix("sha256:").trim().lowercase()
                             .takeIf { it.matches(Regex("[0-9a-f]{64}")) }.orEmpty()
                     }
-                    if (name.equals("Premium.apk", ignoreCase = true)) break
+                    if (name.equals("Tubo.apk", ignoreCase = true)) break
                 }
                 val url = apkUrl ?: continue
                 // The release body is the changelog (generated from the
@@ -323,6 +326,8 @@ class UpdateState(private val scope: CoroutineScope) {
                         version = version,
                         tag = tag,
                         notes = notes,
+                        // Atom feed lists no assets; YTXTube.apk is the asset name until
+                        // the renamed workflow (Tubo.apk) is pasted. API path accepts both.
                         apkUrl = "https://github.com/karimslimany/YTXTube/releases/download/$tag/YTXTube.apk",
                         sizeBytes = 0L,
                     )
@@ -534,7 +539,7 @@ fun UpdateOverlay(state: UpdateState, backdrop: Backdrop) {
                                 fontWeight = FontWeight.Bold,
                             )
                             Text(
-                                "YTXTube ${update?.version.orEmpty()}" +
+                                "Tubo ${update?.version.orEmpty()}" +
                                     formatUpdateSize(update?.sizeBytes ?: 0L).let { if (it.isBlank()) "" else " · $it" },
                                 color = c.onSurfaceVariant,
                                 fontSize = 12.5.sp,

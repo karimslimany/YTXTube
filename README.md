@@ -1,8 +1,8 @@
 <div align="center">
 
-# YTXTube
+# Tubo
 
-<img src="docs/icon.png" width="200" alt="YTXTube Icon" />
+<img src="docs/icon.png" width="200" alt="Tubo Icon" />
 
 <br/>
 
@@ -20,7 +20,7 @@
 
 ---
 
-This is Karim's personal fork of [YTXTube](https://github.com/Koustubh12345/YTXTube), reshaped around the original YouTube look and feel: a flat bottom bar, an uncluttered player, and Shorts that match YouTube's own layout and icons.
+Tubo is Karim's personal fork of [YTXTube](https://github.com/Koustubh12345/YTXTube), reshaped around the original YouTube look and feel: a flat bottom bar, an uncluttered player, and Shorts that match YouTube's own layout and icons.
 
 ## Features
 
@@ -74,7 +74,7 @@ The release APK is written to `app/build/outputs/apk/release/`. Release signing 
 
 ## Disclaimer
 
-YTXTube is an independent, open-source project and is **not affiliated with or endorsed by Google LLC or YouTube**. All content is streamed directly from YouTube's servers for personal, educational use. Provided "as is" under the GPL-3.0 license without warranty; users are responsible for complying with YouTube's Terms of Service and applicable copyright laws.
+Tubo is an independent, open-source project and is **not affiliated with or endorsed by Google LLC or YouTube**. All content is streamed directly from YouTube's servers for personal, educational use. Provided "as is" under the GPL-3.0 license without warranty; users are responsible for complying with YouTube's Terms of Service and applicable copyright laws.
 
 ---
 

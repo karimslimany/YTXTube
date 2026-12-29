@@ -1,5 +1,6 @@
 {
-  "name": "react-example",
+  "name": "tubo",
+  "description": "Tubo — Liquid Glass YouTube & YouTube Music web player",
   "private": true,
   "version": "0.0.0",
   "type": "module",

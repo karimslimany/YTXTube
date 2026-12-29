@@ -222,7 +222,7 @@ fun HomeScreen(
         resetKey = (scrollToTop + logoScroll) to (lib.home.generation to activeFilter),
         header = {
             Column(Modifier.fillMaxWidth()) {
-                ScreenHeader(title = "Premium", brandMark = true, onBrandClick = {
+                ScreenHeader(title = "Tubo", brandMark = true, onBrandClick = {
                     logoScroll++
                     lib.home.refresh()
                 }) { HeaderActions(onSearch, onAccount) }

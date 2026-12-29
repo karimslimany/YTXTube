@@ -183,7 +183,13 @@ object Downloads {
 
     fun defaultDownloadDir(): File {
         val pubDownloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-        return File(pubDownloads, "YTXTube Downloads")
+        val dir = File(pubDownloads, "Tubo Downloads")
+        // One-time migration from the pre-rename folder, keeping files.
+        val legacy = File(pubDownloads, "YTXTube Downloads")
+        if (!dir.exists() && legacy.isDirectory) {
+            runCatching { legacy.renameTo(dir) }
+        }
+        return if (dir.exists() || !legacy.exists()) dir else legacy
     }
 
     fun init(context: Context) {
