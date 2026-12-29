@@ -3,6 +3,7 @@ package com.tensei.ytxtube
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.app.ForegroundServiceStartNotAllowedException
 import android.app.Service
 import android.content.Context
 import android.content.Intent
@@ -57,13 +58,35 @@ class DownloadService : Service() {
             .setOngoing(true)
             .setProgress(100, percent, Downloads.progress <= 0f)
             .build()
-        if (Build.VERSION.SDK_INT >= 34) {
-            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
+        try {
+            if (Build.VERSION.SDK_INT >= 34) {
+                startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+        } catch (e: Exception) {
+            // API 31+ throws ForegroundServiceStartNotAllowedException when the
+            // app is in the background; the class does not exist below API 31,
+            // so match by name there instead of referencing it directly.
+            val notAllowed = if (Build.VERSION.SDK_INT >= 31) {
+                e is ForegroundServiceStartNotAllowedException
+            } else {
+                e.javaClass.name == "android.app.ForegroundServiceStartNotAllowedException"
+            }
+            if (!notAllowed) throw e
+            stopSelf()
+            return START_NOT_STICKY
         }
         if (!Downloads.busy) stopSelf()
         return START_NOT_STICKY
+    }
+
+    // Android 15+ (API 35) caps dataSync foreground services; the system
+    // calls this when the budget runs out and expects a prompt stopSelf(),
+    // otherwise it crashes the app with ForegroundServiceDidNotStopInTime.
+    @androidx.annotation.RequiresApi(35)
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        stopSelf(startId)
     }
 
     companion object {

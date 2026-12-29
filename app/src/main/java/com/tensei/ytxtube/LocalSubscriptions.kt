@@ -24,6 +24,8 @@ object LocalSubscriptions {
     private const val FEED_CHANNELS = 25
     private const val FEED_PER_CHANNEL = 4
 
+    private val CHANNEL_ID_REGEX = Regex("""UC[A-Za-z0-9_-]{22}""")
+
     private val prefs by lazy {
         YTXTubeApplication.appContext.getSharedPreferences(PREFS, android.content.Context.MODE_PRIVATE)
     }
@@ -31,12 +33,16 @@ object LocalSubscriptions {
     var channels by mutableStateOf<List<ChannelRef>>(emptyList())
         private set
 
-    private var loaded = false
+    @Volatile private var loaded = false
 
+    @Synchronized
     fun load() {
         if (loaded) return
-        loaded = true
-        val raw = prefs.getString(KEY, null) ?: return
+        val raw = prefs.getString(KEY, null)
+        if (raw == null) {
+            loaded = true
+            return
+        }
         runCatching {
             val array = JSONArray(raw)
             val out = ArrayList<ChannelRef>(array.length())
@@ -48,8 +54,10 @@ object LocalSubscriptions {
             }
             channels = out
         }
+        loaded = true
     }
 
+    @Synchronized
     fun add(channel: ChannelRef) {
         load()
         if (channels.any { it.id == channel.id }) return
@@ -57,12 +65,14 @@ object LocalSubscriptions {
         persist()
     }
 
+    @Synchronized
     fun remove(id: String) {
         load()
         channels = channels.filter { it.id != id }
         persist()
     }
 
+    @Synchronized
     fun isSubscribed(id: String): Boolean {
         load()
         return channels.any { it.id == id }
@@ -72,6 +82,7 @@ object LocalSubscriptions {
      * Parse a Takeout subscriptions CSV (also tolerates plain
      * "UC…, name" lines and URLs). Returns how many NEW channels were added.
      */
+    @Synchronized
     fun importCsv(text: String): Int {
         load()
         val before = channels.size
@@ -79,7 +90,7 @@ object LocalSubscriptions {
         for (rawLine in text.lineSequence()) {
             val line = rawLine.trim()
             if (line.isEmpty() || line.startsWith("Channel ID", ignoreCase = true)) continue
-            val id = Regex("""UC[A-Za-z0-9_-]{22}""").find(line)?.value ?: continue
+            val id = CHANNEL_ID_REGEX.find(line)?.value ?: continue
             // Title is the last CSV field in the Takeout format.
             val title = parseCsvLine(line).lastOrNull()?.trim()?.takeIf { it.isNotBlank() && !it.contains("youtube.com") && it != id } ?: ""
             found.putIfAbsent(id, ChannelRef(id, title, null))
@@ -147,6 +158,7 @@ object LocalSubscriptions {
         return FeedPage(merged, null)
     }
 
+    @Synchronized
     private fun persist() {
         runCatching {
             val array = JSONArray()
