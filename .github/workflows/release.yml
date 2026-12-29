@@ -9,11 +9,13 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
@@ -29,10 +31,13 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
-          validate-wrappers: false
+          validate-wrappers: true
 
       - name: Grant Execute Permission for Gradlew
         run: chmod +x gradlew
+
+      - name: Run Unit Tests
+        run: ./gradlew :app:testDebugUnitTest --stacktrace
 
       - name: Build Release APK
         run: ./gradlew :app:assembleRelease --stacktrace
@@ -51,11 +56,36 @@ jobs:
           name: YTXTube
           path: YTXTube.apk
 
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download APK Artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: YTXTube
+
       - name: Read Version
         id: version
         run: |
           VERSION=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts)
           echo "version=$VERSION" >> $GITHUB_OUTPUT
+
+      - name: Guard Against Existing Release Tag
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          if git rev-parse "v$VERSION" >/dev/null 2>&1; then
+            echo "::error::Tag v$VERSION already exists. Bump versionName instead of overwriting the existing release."
+            exit 1
+          fi
 
       - name: Generate Release Notes
         env:
@@ -65,29 +95,6 @@ jobs:
           if [ -n "$PREV_TAG" ] && git rev-parse "$PREV_TAG" >/dev/null 2>&1; then
             RANGE="$PREV_TAG..HEAD"
           else
-            RANGE="HEAD~20..HEAD"
-          fi
-          {
-            echo "What's new in $VERSION:"
-            echo
-            git log $RANGE --no-merges --pretty=format:'%s' \
-              | sed -E 's/, [0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$//' \
-              | awk 'NF && !seen[$0]++ { print "• " $0 }' \
-              | head -n 20
-          } > release-notes.md
-          if [ "$(wc -l < release-notes.md)" -le 2 ]; then
-            echo "• $(git log -1 --pretty=format:'%s' | sed -E 's/, [0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$//')" >> release-notes.md
-          fi
-          cat release-notes.md
-
-      - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: v${{ steps.version.outputs.version }}
-          name: YTXTube ${{ steps.version.outputs.version }}
-          files: YTXTube.apk
-          body_path: release-notes.md
-          draft: false
-          prerelease: false
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+            COUNT=$(git rev-list --count HEAD)
+            if [ "$COUNT" -gt 20 ]; then
+              RANGE="HEAD~20..HEAD"
