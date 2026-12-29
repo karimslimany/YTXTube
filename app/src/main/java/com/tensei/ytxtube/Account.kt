@@ -644,19 +644,21 @@ object Account {
 
     private fun persistAccounts() {
         val array = JSONArray()
-        entries.forEach { entry ->
-            array.put(
-                JSONObject()
-                    .put("id", entry.id)
-                    .put("name", entry.name)
-                    .put("handle", entry.handle ?: "")
-                    .put("avatar", entry.avatar ?: "")
-                    .put("cookies", entry.cookies)
-                    .put("clientVersion", entry.clientVersion)
-                    .put("visitor", entry.visitor ?: "")
-                    .put("email", entry.email ?: "")
-                    .put("pageId", entry.pageId ?: ""),
-            )
+        synchronized(entries) {
+            entries.forEach { entry ->
+                array.put(
+                    JSONObject()
+                        .put("id", entry.id)
+                        .put("name", entry.name)
+                        .put("handle", entry.handle ?: "")
+                        .put("avatar", entry.avatar ?: "")
+                        .put("cookies", entry.cookies)
+                        .put("clientVersion", entry.clientVersion)
+                        .put("visitor", entry.visitor ?: "")
+                        .put("email", entry.email ?: "")
+                        .put("pageId", entry.pageId ?: ""),
+                )
+            }
         }
         store?.put(KEY_ACCOUNTS, array.toString())
         store?.put(KEY_ACTIVE, activeAccountId)

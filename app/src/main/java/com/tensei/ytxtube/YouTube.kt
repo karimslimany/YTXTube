@@ -3,6 +3,7 @@ package com.tensei.ytxtube
 import android.content.Context
 import android.media.MediaCodecList
 import android.os.Build
+import android.util.LruCache
 import android.content.SharedPreferences
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
@@ -298,7 +299,7 @@ object YouTube {
                 rounds++
                 val more = runCatching {
                     InnerTube.postAny("next", org.json.JSONObject().put("continuation", token))
-                }.getOrNull() ?: break
+                }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }.getOrNull() ?: break
                 fromFeed += InnerTube.parseFeed(more, includeShorts = false).videos
                     .filter { v -> v.id != id && fromFeed.none { it.id == v.id } }
                 var nextToken: String? = null
@@ -344,13 +345,13 @@ object YouTube {
                 }
             }
             list
-        }.getOrNull()
+        }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }.getOrNull()
 
         if (!parsed.isNullOrEmpty()) return parsed
 
         return runCatching {
             search(title).filter { it.id != id }
-        }.getOrDefault(emptyList())
+        }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }.getOrDefault(emptyList())
     }
 
 
@@ -490,7 +491,7 @@ object YouTube {
 object StreamCache {
     private const val MAX_AGE_MS = 30 * 60 * 1000L // stream URLs are IP-bound and expire; 4h cache caused frequent 403s
     private class Entry(val info: StreamInfo, val loadedAt: Long)
-    private val entries = ConcurrentHashMap<String, Entry>()
+    private val entries = LruCache<String, Entry>(60)
 
     
 
@@ -499,10 +500,10 @@ object StreamCache {
     fun invalidate(id: String) { entries.remove(id) }
 
 
-    fun invalidateAll() = entries.clear()
+    fun invalidateAll() = entries.evictAll()
 
     fun get(id: String): StreamInfo? =
-        entries[id]?.takeIf { System.currentTimeMillis() - it.loadedAt < MAX_AGE_MS }?.info
+        entries.get(id)?.takeIf { System.currentTimeMillis() - it.loadedAt < MAX_AGE_MS }?.info
 
     
 
@@ -515,7 +516,7 @@ object StreamCache {
         val mine = FutureTask {
             try {
                 StreamInfo.getInfo(ServiceList.YouTube, YouTube.watchUrl(id)).also {
-                    entries[id] = Entry(it, System.currentTimeMillis())
+                    entries.put(id, Entry(it, System.currentTimeMillis()))
                     Net.noteMediaHost(StreamSelection.pick(it).let { p -> (p.video ?: p.muxed)?.content })
                     CaptionTracks.put(id, CaptionTracks.fromStreamInfo(it))
                     if (it.subtitles.isEmpty()) runCatching { CaptionTracks.load(id) }
@@ -525,7 +526,7 @@ object StreamCache {
 
                     entries.remove(id)
                     StreamInfo.getInfo(ServiceList.YouTube, YouTube.watchUrl(id)).also {
-                        entries[id] = Entry(it, System.currentTimeMillis())
+                        entries.put(id, Entry(it, System.currentTimeMillis()))
                         Net.noteMediaHost(StreamSelection.pick(it).let { p -> (p.video ?: p.muxed)?.content })
                         CaptionTracks.put(id, CaptionTracks.fromStreamInfo(it))
                         if (it.subtitles.isEmpty()) runCatching { CaptionTracks.load(id) }

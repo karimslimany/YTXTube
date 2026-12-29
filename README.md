@@ -8,7 +8,7 @@
 
 **A lightweight (~4.25 MB) YouTube client for Android with a clean, YouTube-style interface, ad-free playback, Shorts, SponsorBlock, downloads, and background play.**
 
-[![Version](https://img.shields.io/badge/Version-2.3.6.37-E50914?style=flat-square&logo=android&logoColor=white)](https://github.com/karimslimany/YTXTube/releases/latest)
+[![Version](https://img.shields.io/badge/Version-2.3.6.52-E50914?style=flat-square&logo=android&logoColor=white)](https://github.com/karimslimany/YTXTube/releases/latest)
 [![Android](https://img.shields.io/badge/Android-7.0%2B-3DDC84?style=flat-square&logo=android&logoColor=white)](https://github.com/karimslimany/YTXTube/releases/latest)
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPLv3-blue.svg?style=flat-square)](LICENSE)
 

@@ -329,7 +329,7 @@ class UpdateState(private val scope: CoroutineScope) {
                         .joinToString("\n")
                         .takeUnless { it.contains("Fixed Shorts — plays instantly") }
                         .orEmpty()
-                    val atomDigest = Regex("SHA-256\\s*\\(Tubo\\.apk\\):\\s*([0-9a-fA-F]{64})")
+                    val atomDigest = Regex("SHA-256\\s*\\(Tubo\\.apk\\):\\s*`?([0-9a-fA-F]{64})")
                         .find(notes)?.groupValues?.get(1)?.lowercase().orEmpty()
                     best = UpdateInfo(
                         version = version,

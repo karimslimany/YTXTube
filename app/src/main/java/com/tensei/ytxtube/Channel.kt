@@ -117,7 +117,7 @@ class ChannelState(val url: String, private val scope: CoroutineScope) {
                 .onSuccess { base ->
                     var d = base
                     details = d
-                    if (Account.signedIn) launch { subscribed = runCatching { InnerTube.channelSubscribed(d.id) }.getOrNull() }
+                    if (Account.signedIn) launch { subscribed = runCatching { InnerTube.channelSubscribed(d.id) }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }.getOrNull() }
                     runCatching { YouTube.channelVideos(d, null) }
                         .onSuccess { p ->
                             videos = p.videos
@@ -126,11 +126,12 @@ class ChannelState(val url: String, private val scope: CoroutineScope) {
                             details = d
                         }
                         .onFailure {
+                            if (it is kotlinx.coroutines.CancellationException) throw it
                             details = d
                             error = YouTube.friendlyError(it)
                         }
                 }
-                .onFailure { error = YouTube.friendlyError(it) }
+                .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it; error = YouTube.friendlyError(it) }
             loading = false
         }
     }
@@ -144,6 +145,7 @@ class ChannelState(val url: String, private val scope: CoroutineScope) {
                     liveVideos = p.videos.ifEmpty { videos.filter { it.isLive } }
                 }
                 .onFailure {
+                    if (it is kotlinx.coroutines.CancellationException) throw it
                     liveVideos = videos.filter { it.isLive }
                 }
             liveLoading = false
@@ -160,6 +162,7 @@ class ChannelState(val url: String, private val scope: CoroutineScope) {
                     shorts = p.videos
                     shortsNext = p.next
                 }
+                .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
             shortsLoading = false
         }
     }
@@ -176,6 +179,7 @@ class ChannelState(val url: String, private val scope: CoroutineScope) {
                     shorts = shorts + p.videos.filter { seen.add(it.id) }
                     shortsNext = p.next
                 }
+                .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
             shortsLoading = false
         }
     }
@@ -189,6 +193,7 @@ class ChannelState(val url: String, private val scope: CoroutineScope) {
                     communityPosts = p.posts
                 }
                 .onFailure {
+                    if (it is kotlinx.coroutines.CancellationException) throw it
                     communityPosts = emptyList()
                 }
             communityLoading = false
@@ -207,6 +212,7 @@ class ChannelState(val url: String, private val scope: CoroutineScope) {
                     videos = videos + p.videos.filter { seen.add(it.id) }
                     next = p.next
                 }
+                .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
             loading = false
         }
     }
@@ -217,7 +223,7 @@ class ChannelState(val url: String, private val scope: CoroutineScope) {
         subscribed = !before
         scope.launch {
             runCatching { InnerTube.setSubscribed(id, !before) }
-                .onFailure { subscribed = before; onError("Couldn't update your subscription.") }
+                .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it; subscribed = before; onError("Couldn't update your subscription.") }
         }
     }
 }
