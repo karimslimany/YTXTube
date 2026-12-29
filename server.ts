@@ -124,6 +124,28 @@ function ownerKey(req: express.Request): string {
   return '';
 }
 const jobOwners = new Map<string, string>();
+
+// Download-job bounds: cap concurrent jobs globally and per owner, and sweep
+// finished jobs (and their files) after a TTL so the maps/disk cannot grow
+// without bound on a long-running server.
+const MAX_ACTIVE_JOBS_GLOBAL = 10;
+const MAX_ACTIVE_JOBS_PER_OWNER = 2;
+const JOB_TTL_MS = 2 * 60 * 60 * 1000;
+setInterval(() => {
+  const cutoff = Date.now() - JOB_TTL_MS;
+  for (const [id, job] of downloadJobs.entries()) {
+    if (job.status !== 'downloading' && job.status !== 'queued' && job.createdAt < cutoff) {
+      const filePath = jobFilePaths.get(id);
+      if (filePath && filePath.startsWith(DOWNLOAD_DIR + path.sep)) {
+        fs.rmSync(filePath, { force: true });
+      }
+      jobFilePaths.delete(id);
+      downloadJobs.delete(id);
+      jobOwners.delete(id);
+      jobAbortControllers.delete(id);
+    }
+  }
+}, 15 * 60 * 1000).unref();
 function signFileToken(jobId: string): string {
   const payload = Buffer.from(JSON.stringify({ j: jobId, exp: Date.now() + 60 * 60 * 1000 })).toString('base64url');
   return payload + '.' + crypto.createHmac('sha256', sessionKey).update(payload).digest('base64url');
@@ -448,8 +470,8 @@ async function startServer() {
         readable.on('error', () => {
           if (!res.headersSent) res.end();
         });
-        req.on('close', () => {
-          readable.destroy();
+        res.on('close', () => {
+          if (!res.writableEnded) readable.destroy();
         });
         readable.pipe(res);
       } else {
@@ -520,8 +542,21 @@ async function startServer() {
       createdAt: Date.now(),
     };
 
+    const reqOwner = ownerKey(req);
+    let activeAll = 0;
+    let activeMine = 0;
+    for (const j of downloadJobs.values()) {
+      if (j.status === 'queued' || j.status === 'downloading') {
+        activeAll += 1;
+        if (reqOwner && jobOwners.get(j.id) === reqOwner) activeMine += 1;
+      }
+    }
+    if (activeAll >= MAX_ACTIVE_JOBS_GLOBAL || activeMine >= MAX_ACTIVE_JOBS_PER_OWNER) {
+      res.status(429).json({ error: 'Too many active downloads. Please wait for current jobs to finish.' });
+      return;
+    }
     downloadJobs.set(id, job);
-    jobOwners.set(id, ownerKey(req));
+    jobOwners.set(id, reqOwner);
     const audioItag = typeof body.audioItag === 'number' && Number.isInteger(body.audioItag) ? body.audioItag : undefined;
     void executeDownloadJob(job, itag, audioItag, session);
 
@@ -611,21 +646,56 @@ async function startServer() {
   ]);
 
   function isPrivateIp(ip: string): boolean {
-    const clean = ip.replace(/^\[|\]$/g, '').toLowerCase();
-    if (clean === '::1' || clean.startsWith('fc') || clean.startsWith('fd') || clean.startsWith('fe80:')) {
-      return true;
+    const clean = ip.replace(/^\[|\]$/g, '').split('%')[0].toLowerCase();
+    const isPrivateV4 = (v4: string): boolean => {
+      const parts = v4.split('.');
+      if (parts.length !== 4 || parts.some((s) => !/^\d{1,3}$/.test(s) || Number(s) > 255)) return true;
+      const [a, b] = parts.map(Number);
+      return (
+        a === 0 ||
+        a === 10 ||
+        a === 127 ||
+        (a === 100 && b >= 64 && b <= 127) ||
+        (a === 169 && b === 254) ||
+        (a === 172 && b >= 16 && b <= 31) ||
+        (a === 192 && b === 168) ||
+        (a === 192 && b === 0) ||
+        (a === 198 && (b === 18 || b === 19)) ||
+        a >= 224
+      );
+    };
+    if (!clean.includes(':')) return isPrivateV4(clean);
+    // IPv4-mapped IPv6, dotted form (::ffff:1.2.3.4).
+    if (clean.startsWith('::ffff:') && clean.slice(7).includes('.')) {
+      return isPrivateV4(clean.slice(7));
     }
-    const v4 = clean.startsWith('::ffff:') ? clean.slice(7) : clean;
-    const parts = v4.split('.').map(Number);
-    if (parts.length !== 4 || parts.some((n) => Number.isNaN(n) || n < 0 || n > 255)) return false;
-    const [a, b] = parts;
+    // Parse hextets numerically: textual prefixes like "fc" would also match
+    // a public address whose first group is 0x00fc, so compare values.
+    const halves = clean.split('::');
+    if (halves.length > 2) return true;
+    const head = halves[0] ? halves[0].split(':') : [];
+    const tail = halves.length === 2 && halves[1] ? halves[1].split(':') : [];
+    if (halves.length === 1 && head.length !== 8) return true;
+    if (head.length + tail.length > 8) return true;
+    const groups = [...head, ...Array(8 - head.length - tail.length).fill('0'), ...tail]
+      .map((g) => (/^[0-9a-f]{1,4}$/.test(g) ? parseInt(g, 16) : NaN));
+    if (groups.some((g) => Number.isNaN(g))) return true;
+    const [g0, g1] = groups;
+    if (groups.every((g) => g === 0)) return true; // :: unspecified
+    if (groups.slice(0, 7).every((g) => g === 0) && groups[7] === 1) return true; // ::1
+    // IPv4-mapped in hex form (::ffff:xxxx:xxxx).
+    if (groups.slice(0, 5).every((g) => g === 0) && groups[5] === 0xffff) {
+      return isPrivateV4(`${groups[6] >> 8}.${groups[6] & 0xff}.${groups[7] >> 8}.${groups[7] & 0xff}`);
+    }
     return (
-      a === 0 ||
-      a === 10 ||
-      a === 127 ||
-      (a === 169 && b === 254) ||
-      (a === 172 && b >= 16 && b <= 31) ||
-      (a === 192 && b === 168)
+      (g0 & 0xfe00) === 0xfc00 || // fc00::/7 unique local
+      (g0 & 0xffc0) === 0xfe80 || // fe80::/10 link local
+      (g0 & 0xff00) === 0xff00 || // ff00::/8 multicast
+      (g0 === 0x0100 && g1 === 0 && groups[2] === 0 && groups[3] === 0) || // 100::/64 discard
+      (g0 === 0x2001 && g1 === 0x0db8) || // 2001:db8::/32 documentation
+      (g0 === 0x2001 && g1 >= 0x0010 && g1 <= 0x001f) || // 2001:10::/28 ORCHID
+      g0 === 0x2002 || // 2002::/16 6to4
+      (g0 === 0x0064 && g1 === 0xff9b) // 64:ff9b::/96 NAT64
     );
   }
 
@@ -712,8 +782,8 @@ async function startServer() {
       readable.on('error', () => {
         if (!res.headersSent) res.end();
       });
-      req.on('close', () => {
-        readable.destroy();
+      res.on('close', () => {
+        if (!res.writableEnded) readable.destroy();
       });
       readable.pipe(res);
     } catch {

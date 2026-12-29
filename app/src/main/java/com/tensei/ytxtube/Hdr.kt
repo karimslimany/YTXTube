@@ -52,7 +52,11 @@ object HdrSupport {
         return when {
             codec.contains("vp9.2") || codec.contains("vp09.02") -> true
             codec.startsWith("av01") -> av1BitDepth(codec) >= 10
-            codec.startsWith("hev1") || codec.startsWith("hvc1") -> true
+            // HEVC Main (8-bit SDR, hev1.1/hvc1.1) is not HDR: only Main10
+            // profile (.2) or an explicit 10-bit marker counts.
+            codec.startsWith("hev1") || codec.startsWith("hvc1") ->
+                codec.startsWith("hev1.2.") || codec.startsWith("hvc1.2.") ||
+                    codec.contains(".10.") || codec.endsWith(".10")
             else -> false
         }
     }

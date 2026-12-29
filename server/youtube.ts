@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type {
   CommentItem,
   FeedCategory,
@@ -541,7 +542,11 @@ export async function resolveVideoStreams(
   if (!isValidYouTubeId(videoId)) {
     throw new Error('Invalid YouTube video ID');
   }
-  const authKey = session?.sapisid ? 'auth' : 'anon';
+  // Per-account cache isolation: two signed-in accounts must never share a
+  // streamCache entry (URLs can be account-bound). Hash, never store raw.
+  const authKey = session?.sapisid
+    ? `u:${createHash('sha256').update(session.sapisid).digest('hex').slice(0, 24)}`
+    : 'anon';
   const cacheKey = `${videoId}:${authKey}`;
   const existing = streamCache.get(cacheKey);
   if (existing && existing.expiresAt > Date.now() && existing.urlsByItag.size > 0) {
@@ -614,6 +619,10 @@ export async function resolveVideoStreams(
     videoDetails,
     authKey,
   };
+  if (!streamCache.has(cacheKey) && streamCache.size >= 100) {
+    const oldestKey = streamCache.keys().next().value;
+    if (oldestKey) streamCache.delete(oldestKey);
+  }
   streamCache.set(cacheKey, entry);
   return entry;
 }
