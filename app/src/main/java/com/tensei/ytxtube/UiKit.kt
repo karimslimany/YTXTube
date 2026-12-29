@@ -21,17 +21,16 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.unit.Dp
 import androidx.compose.foundation.layout.mandatorySystemGestures
 import androidx.compose.foundation.layout.windowInsetsBottomHeight
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.FastForward
-import androidx.compose.material.icons.rounded.MoreVert
-import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.outlined.ThumbUp
+import androidx.compose.material.icons.rounded.VolumeOff
+import androidx.compose.material.icons.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.ThumbUp
 import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material3.Icon
@@ -42,14 +41,19 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import kotlinx.coroutines.withContext
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
@@ -64,7 +68,6 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import coil.compose.AsyncImage
@@ -109,25 +112,36 @@ private val ScreenHeaderHorizontal = 16.dp
 fun ScreenHeader(
     title: String,
     brandMark: Boolean = false,
+    onBrandClick: (() -> Unit)? = null,
     actions: @Composable () -> Unit = {},
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surface)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+            ) { }
             .statusBarsPadding()
-            .padding(horizontal = ScreenHeaderHorizontal, vertical = 8.dp),
+            .padding(horizontal = ScreenHeaderHorizontal, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (brandMark) {
-            BrandMark()
+            Box(Modifier.clickable { onBrandClick?.invoke() }) { BrandMark() }
             Spacer(Modifier.width(8.dp))
         }
         Text(
             text = title,
             modifier = Modifier.weight(1f),
-            fontFamily = RoundedHeavy,
+            fontFamily = androidx.compose.ui.text.font.FontFamily(
+                androidx.compose.ui.text.font.Font(
+                    androidx.compose.ui.text.font.DeviceFontFamilyName("sans-serif-condensed"),
+                    weight = FontWeight.Bold,
+                ),
+            ),
             fontWeight = FontWeight.Bold,
-            fontSize = 22.sp,
+            fontSize = 26.sp,
             letterSpacing = (-0.5).sp,
             maxLines = 1,
         )
@@ -160,7 +174,7 @@ fun BrandMark() {
     Image(
         painter = painterResource(R.drawable.ic_brand),
         contentDescription = null,
-        modifier = Modifier.size(26.dp),
+        modifier = Modifier.size(30.dp),
     )
 }
 
@@ -245,6 +259,8 @@ fun Modifier.prefetchOnPress(videoId: String): Modifier = pointerInput(videoId) 
 
 
 val LocalVideoMenu = staticCompositionLocalOf<(VideoItem) -> Unit> { {} }
+val LocalPlayerOpen = staticCompositionLocalOf { false }
+val LocalOpenDownloads = staticCompositionLocalOf<() -> Unit> { {} }
 
 @Composable
 fun Thumbnail(url: String?, modifier: Modifier = Modifier, radius: Int = 22, videoId: String? = null) {
@@ -352,7 +368,7 @@ fun ChannelAvatar(
 
 
 @Composable
-fun VideoCard(video: VideoItem, onClick: () -> Unit, modifier: Modifier = Modifier) {
+fun VideoCard(video: VideoItem, onClick: () -> Unit, modifier: Modifier = Modifier, preview: Boolean = false) {
     val c = MaterialTheme.colorScheme
     val menu = LocalVideoMenu.current
     Column(
@@ -363,14 +379,18 @@ fun VideoCard(video: VideoItem, onClick: () -> Unit, modifier: Modifier = Modifi
             .padding(bottom = 16.dp),
     ) {
         Box(Modifier.fillMaxWidth()) {
-            Thumbnail(
-                video.thumbnail,
-                Modifier.fillMaxWidth().aspectRatio(16f / 9f),
-                radius = 0,
-                videoId = video.id,
-            )
+            if (preview) {
+                InlinePreview(video, Modifier.fillMaxWidth().aspectRatio(16f / 9f))
+            } else {
+                Thumbnail(
+                    video.thumbnail,
+                    Modifier.fillMaxWidth().aspectRatio(16f / 9f),
+                    radius = 0,
+                    videoId = video.id,
+                )
+            }
             DurationPill(video.durationSec, Modifier.align(Alignment.BottomEnd).padding(8.dp), isLive = video.isLive)
-            ResumeBar(video.id, Modifier.align(Alignment.BottomStart))
+            ResumeBar(video.id, Modifier.align(Alignment.BottomStart).padding(horizontal = 2.dp))
         }
         Row(
             modifier = Modifier
@@ -386,9 +406,9 @@ fun VideoCard(video: VideoItem, onClick: () -> Unit, modifier: Modifier = Modifi
             Column(Modifier.weight(1f)) {
                 Text(
                     video.title,
-                    fontWeight = FontWeight.Normal,
-                    fontSize = 15.sp,
-                    lineHeight = 20.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 16.sp,
+                    lineHeight = 21.sp,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -400,19 +420,6 @@ fun VideoCard(video: VideoItem, onClick: () -> Unit, modifier: Modifier = Modifi
                     lineHeight = 16.sp,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .pressable(onClick = { menu(video) }),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    Icons.Rounded.MoreVert,
-                    contentDescription = "Options",
-                    tint = c.onSurfaceVariant,
-                    modifier = Modifier.size(20.dp),
                 )
             }
         }
@@ -652,5 +659,78 @@ fun CommunityCard(post: CommunityPost, modifier: Modifier = Modifier) {
         }
         Spacer(Modifier.height(12.dp))
         Box(Modifier.fillMaxWidth().height(1.dp).background(c.outlineVariant.copy(alpha = 0.3f)))
+    }
+}
+
+/** Inline muted autoplay preview (Wi-Fi only) with mute / pin shortcuts. */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+@Composable
+fun InlinePreview(video: VideoItem, modifier: Modifier = Modifier) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var muted by remember(video.id) { mutableStateOf(true) }
+    var pinned by remember(video.id) { mutableStateOf(false) }
+    val exo = remember(video.id) {
+        androidx.media3.exoplayer.ExoPlayer.Builder(context).build().apply {
+            volume = 0f
+            repeatMode = androidx.media3.common.Player.REPEAT_MODE_ONE
+        }
+    }
+    DisposableEffect(video.id) { onDispose { exo.release() } }
+    LaunchedEffect(video.id) {
+        kotlinx.coroutines.delay(700)
+        val info = withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching { StreamCache.getOrLoad(video.id) }.getOrNull()
+        } ?: return@LaunchedEffect
+        val picked = StreamSelection.pick(info)
+        fun source(url: String): androidx.media3.exoplayer.source.MediaSource {
+            val item = androidx.media3.common.MediaItem.Builder().setUri(url).setMediaId(video.id).build()
+            return androidx.media3.exoplayer.source.ProgressiveMediaSource.Factory(
+                MediaCache.dataSourceFactory(context),
+            ).createMediaSource(item)
+        }
+        val mediaSource = when {
+            picked.muxed?.content?.isNotBlank() == true -> source(picked.muxed.content)
+            picked.video?.content?.isNotBlank() == true && picked.audio?.content?.isNotBlank() == true ->
+                androidx.media3.exoplayer.source.MergingMediaSource(
+                    source(picked.video.content), source(picked.audio.content),
+                )
+            else -> null
+        } ?: return@LaunchedEffect
+        exo.setMediaSource(mediaSource)
+        exo.prepare()
+        exo.play()
+    }
+    LaunchedEffect(muted) { exo.volume = if (muted) 0f else 1f }
+    Box(modifier.background(Color.Black)) {
+        androidx.compose.ui.viewinterop.AndroidView(
+            factory = { ctx -> android.view.SurfaceView(ctx).also { exo.setVideoSurfaceView(it) } },
+            modifier = Modifier.fillMaxSize(),
+        )
+        Column(
+            Modifier.align(Alignment.TopEnd).padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            PreviewShortcutIcon(if (muted) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp) { muted = !muted }
+            PreviewShortcutIcon(Icons.Rounded.PushPin, active = pinned) { pinned = !pinned }
+        }
+    }
+}
+
+@Composable
+private fun PreviewShortcutIcon(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    active: Boolean = false,
+    onClick: () -> Unit,
+) {
+    Box(
+        Modifier
+            .size(44.dp)
+            .clip(CircleShape)
+            .background(if (active) Color.White else Color.Black.copy(alpha = 0.55f))
+            .pressable { onClick() },
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(icon, contentDescription = null, tint = if (active) Color.Black else Color.White, modifier = Modifier.size(22.dp))
     }
 }

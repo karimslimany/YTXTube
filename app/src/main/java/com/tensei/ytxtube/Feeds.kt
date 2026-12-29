@@ -1,6 +1,7 @@
 package com.tensei.ytxtube
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -8,14 +9,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -29,14 +27,11 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CloudOff
-import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.layout.ContentScale
-import coil.compose.AsyncImage
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
@@ -48,6 +43,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineScope
@@ -71,6 +67,9 @@ class FeedState(
     /** Shorts shelf items carried by the first page (Home). */
     var shorts by mutableStateOf<List<VideoItem>>(emptyList())
         private set
+    /** Channel community posts woven into the feed, YouTube-style. */
+    var posts by mutableStateOf<List<CommunityPost>>(emptyList())
+        private set
     var loading by mutableStateOf(false)
         private set
     var error by mutableStateOf<String?>(null)
@@ -83,12 +82,19 @@ class FeedState(
         private set
     private var next: String? = null
     private var loaded = false
+    private var lastLoadedAtMs = 0L
 
     private val shown = HashSet<String>()
     private var job: Job? = null
     val hasMore get() = next != null
 
     fun ensureLoaded() { if (!loaded && !loading) refresh() }
+
+    /** Reload when the last successful load is older than [maxAgeMs]. */
+    fun refreshIfStale(maxAgeMs: Long) {
+        if (loading) return
+        if (!loaded || System.currentTimeMillis() - lastLoadedAtMs > maxAgeMs) refresh()
+    }
 
     fun refresh() {
         loaded = true
@@ -99,7 +105,9 @@ class FeedState(
         job = scope.launch {
             runCatching { if (freshOnRefresh && shown.isNotEmpty()) loadFresh() else loader(null) }
                 .onSuccess {
+                    lastLoadedAtMs = System.currentTimeMillis()
                     videos = it.videos
+                    posts = it.posts
                     if (it.shorts.isNotEmpty()) shorts = it.shorts
                     next = it.next
                     generation++
@@ -121,6 +129,8 @@ class FeedState(
                     val seen = videos.mapTo(HashSet()) { it.id }
                     val added = page.videos.filter { seen.add(it.id) }
                     videos = videos + added
+                    val seenPosts = posts.mapTo(HashSet()) { it.id }
+                    posts = posts + page.posts.filter { seenPosts.add(it.id) }
                     if (freshOnRefresh) added.forEach { v -> shown += v.id }
                     next = page.next
                 }
@@ -146,13 +156,13 @@ class FeedState(
             pages++
         }
         if (fresh.isEmpty()) return first
-        return FeedPage(fresh.values.toList(), token, shorts = first.shorts)
+        return FeedPage(fresh.values.toList(), token, shorts = first.shorts, posts = first.posts)
     }
 
     fun reset() {
         job?.cancel()
         shown.clear()
-        videos = emptyList(); shorts = emptyList(); next = null; loaded = false; loading = false; error = null
+        videos = emptyList(); shorts = emptyList(); posts = emptyList(); next = null; loaded = false; loading = false; error = null
     }
 
     private companion object {
@@ -226,7 +236,7 @@ fun FeedList(
     feed: FeedState,
     contentPadding: PaddingValues,
     onOpen: (VideoItem) -> Unit,
-    header: LazyListScope.() -> Unit = {},
+    header: androidx.compose.foundation.lazy.grid.LazyGridScope.() -> Unit = {},
     scrollToTop: Int = 0,
     pullToRefresh: Boolean = true,
 
@@ -243,7 +253,18 @@ fun FeedList(
     onOpenShort: (VideoItem) -> Unit = {},
 ) {
     val c = MaterialTheme.colorScheme
-    val listVideos = videos ?: feed.videos
+    val hiddenVersion = HiddenStore.version
+    var category by remember { mutableStateOf("Home") }
+    val allFeedVideos = (videos ?: feed.videos).filter { !HiddenStore.isHidden(it) }
+    val listVideos = when (category) {
+        "Live" -> allFeedVideos.filter { it.isLive }
+        "Podcasts" -> allFeedVideos.filter { it.durationSec >= 1200 }
+        "Music" -> allFeedVideos.filter {
+            val text = (it.title + " " + it.channel).lowercase()
+            "music" in text || "song" in text || "أغنية" in text || "موسيقى" in text
+        }
+        else -> allFeedVideos
+    }
     val scope = rememberCoroutineScope()
     LaunchedEffect(listVideos, channelAvatarSeed) {
         ChannelAvatars.resolve(scope, listVideos, channelAvatarSeed)
@@ -251,6 +272,15 @@ fun FeedList(
     val list = rememberScrollToTop(scrollToTop)
 
     LaunchedEffect(feed.generation, filterScrollKey) { list.scrollToItem(0) }
+    val playerOpen = LocalPlayerOpen.current
+    val previewId by remember(playerOpen) {
+        derivedStateOf {
+            if (playerOpen || NetworkSpeed.isOnMobileData() || PowerSaver.active) null
+            else list.layoutInfo.visibleItemsInfo
+                .firstOrNull { it.offset >= -50 && it.key is String && listVideos.any { v -> v.id == it.key } }
+                ?.key as? String
+        }
+    }
     val nearEnd by remember {
         derivedStateOf {
             val last = list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
@@ -258,41 +288,66 @@ fun FeedList(
         }
     }
     LaunchedEffect(nearEnd, listVideos.size) { if (nearEnd && listVideos.isNotEmpty()) feed.loadMore() }
+    val gridState = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
+    LaunchedEffect(scrollToTop) { if (scrollToTop > 0) gridState.animateScrollToItem(0) }
     PullToRefresh(enabled = pullToRefresh, refreshing = feed.refreshing, onRefresh = feed::refresh, topPadding = indicatorTop) {
-    LazyColumn(state = list, contentPadding = contentPadding) {
+    androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
+        columns = androidx.compose.foundation.lazy.grid.GridCells.Adaptive(320.dp),
+        state = gridState,
+        contentPadding = contentPadding,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
         header()
-        // YouTube weaves a Shorts shelf into Home after the first few
-        // videos; mirror that instead of mixing Shorts in as video cards.
+        item(key = "category_chips", span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                items(listOf("Home", "Subs", "Music", "Live", "Podcasts")) { label ->
+                    val selected = category == label
+                    Text(
+                        label,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp,
+                        color = c.onSurface,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(if (selected) Color(0xFF2A1218).copy(alpha = 0.85f) else Color.Transparent)
+                            .then(
+                                if (selected) Modifier.border(
+                                    1.dp,
+                                    androidx.compose.ui.graphics.Brush.horizontalGradient(
+                                        listOf(Color(0xFFFF4D6D).copy(alpha = 0.55f), Color(0xFF8E2434).copy(alpha = 0.35f)),
+                                    ),
+                                    RoundedCornerShape(50),
+                                ) else Modifier,
+                            )
+                            .clickable { category = label }
+                            .padding(horizontal = 16.dp, vertical = 9.dp),
+                    )
+                }
+            }
+        }
+        // Channel posts appear between videos, like the regular YouTube app.
         val shelfAt = if (shortsShelf.isNotEmpty()) minOf(4, listVideos.size) else -1
-        if (shelfAt >= 0) {
-            items(listVideos.take(shelfAt), key = { it.id }) { video ->
-                VideoCard(
-                    video,
-                    onClick = { onOpen(video) },
-                    modifier = Modifier.animateItem(),
-                )
+        var postIndex = 0
+        listVideos.chunked(6).forEachIndexed { chunkIndex, chunk ->
+            items(count = chunk.size, key = { chunk[it].id }) { index ->
+                val video = chunk[index]
+                VideoCard(video, onClick = { onOpen(video) }, preview = video.id == previewId)
             }
-            item(key = "shorts_shelf") { ShortsShelf(shortsShelf, onOpenShort) }
-            items(listVideos.drop(shelfAt), key = { it.id }) { video ->
-                VideoCard(
-                    video,
-                    onClick = { onOpen(video) },
-                    modifier = Modifier.animateItem(),
-                )
+            if (chunkIndex == 0 && shelfAt >= 0) {
+                item(key = "shorts_shelf", span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) { ShortsShelf(shortsShelf, onOpenShort) }
             }
-        } else {
-            items(listVideos, key = { it.id }) { video ->
-                VideoCard(
-                    video,
-                    onClick = { onOpen(video) },
-                    modifier = Modifier.animateItem(),
-                )
+            feed.posts.getOrNull(postIndex)?.let { post ->
+                postIndex++
+                item(key = "post-" + post.id, span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) { CommunityCard(post) }
             }
         }
         when {
 
 
-            feed.error != null && listVideos.isEmpty() -> item {
+            feed.error != null && listVideos.isEmpty() -> item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
                 EmptyState(
                     icon = Icons.Rounded.CloudOff,
                     title = "Couldn't load this",
@@ -300,7 +355,7 @@ fun FeedList(
                     action = { PillButton("Try again", { feed.refresh() }) },
                 )
             }
-            feed.loading || feed.hasMore -> item {
+            feed.loading || feed.hasMore -> item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
                 Box(Modifier.fillMaxWidth().padding(28.dp), Alignment.Center) {
                     CircularProgressIndicator(color = c.primary, strokeWidth = 4.dp, modifier = Modifier.size(32.dp))
                 }
@@ -392,3 +447,4 @@ fun ShortsShelf(shorts: List<VideoItem>, onOpenShort: (VideoItem) -> Unit) {
         }
     }
 }
+

@@ -5,14 +5,12 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.MusicNote
-import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.ui.graphics.Brush
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.rememberLauncherForActivityResult
 
 import android.content.Context
-import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -61,24 +59,16 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.automirrored.rounded.NavigateNext
 import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.DataUsage
 import androidx.compose.material.icons.rounded.Delete
-import androidx.compose.material.icons.rounded.FileDownload
-import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Palette
-import androidx.compose.material.icons.rounded.Person
-import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Storage
-import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.Search
@@ -115,7 +105,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -128,6 +117,10 @@ fun SettingsScreen(
     onAccountSwitched: () -> Unit = {},
     contentPadding: PaddingValues = PaddingValues(0.dp),
     onCheckUpdate: () -> Unit = {},
+    updateChecking: Boolean = false,
+    updateFeedback: String? = null,
+    updateFeedbackError: Boolean = false,
+    onUpdateFeedbackDismiss: () -> Unit = {},
 ) {
     val c = MaterialTheme.colorScheme
     val context = LocalContext.current
@@ -138,8 +131,9 @@ fun SettingsScreen(
     var cacheMessage by remember { mutableStateOf<String?>(null) }
     var activeFloatingSection by remember { mutableStateOf<SettingsFloatingSection?>(null) }
     var showSignOutConfirm by remember { mutableStateOf(false) }
-    var checkingUpdate by remember { mutableStateOf(false) }
-    var updateFeedback by remember { mutableStateOf<String?>(null) }
+    // Driven by UpdateState in MainActivity: the spinner appears the
+    // moment the check starts, the result dialog when it finishes.
+    val checkingUpdate = updateChecking
 
     val isOverlayOpen = activeFloatingSection != null || showSignOutConfirm || checkingUpdate || updateFeedback != null
     val blurRadius by animateDpAsState(
@@ -222,82 +216,6 @@ fun SettingsScreen(
                     )
                 }
 
-                SettingsSectionHeader(I18n.t("about", "About"))
-                SettingsCard {
-                    SettingsRow(
-                        icon = Icons.Rounded.Info,
-                        title = I18n.t("version", "Version"),
-                        subtitle = "YTXTube ${BuildConfig.VERSION_NAME}",
-                        trailing = {
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(Color(0xFF132818))
-                                    .padding(horizontal = 10.dp, vertical = 5.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(6.dp)
-                                            .clip(CircleShape)
-                                            .background(Color(0xFF2ECC71))
-                                    )
-                                    Spacer(Modifier.width(5.dp))
-                                    Text(
-                                        text = I18n.t("up_to_date", "Up to date"),
-                                        color = Color(0xFF2ECC71),
-                                        fontWeight = FontWeight.SemiBold,
-                                        fontSize = 11.sp,
-                                    )
-                                }
-                            }
-                        }
-                    )
-                    SettingsRow(
-                        icon = Icons.Rounded.FileDownload,
-                        title = I18n.t("check_updates", "Check for updates"),
-                        subtitle = I18n.t("check_updates_sub", "New GitHub releases install from inside the app"),
-                        onClick = {
-                            if (checkingUpdate) return@SettingsRow
-                            checkingUpdate = true
-                            updateFeedback = null
-                            scope.launch {
-                                val start = System.currentTimeMillis()
-                                onCheckUpdate()
-                                val elapsed = System.currentTimeMillis() - start
-                                if (elapsed < 1200) delay(1200 - elapsed)
-                                checkingUpdate = false
-                                updateFeedback = "You're on the latest version (${BuildConfig.VERSION_NAME})"
-                            }
-                        },
-                    )
-                    val openRepo: (String) -> Unit = { url ->
-                        runCatching {
-                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                        }
-                    }
-                    val ytxRepo = "https://github.com/Koustubh12345/YTXTube"
-                    SettingsRow(
-                        icon = Icons.Rounded.Code,
-                        title = I18n.t("open_source", "Open Source"),
-                        subtitle = I18n.t("open_source_sub", "View source code on GitHub"),
-                        onClick = { openRepo(ytxRepo) },
-                    )
-                    val telegram = "https://t.me/getthefckoutofheree"
-                    val openTelegram: () -> Unit = {
-                        val app = Intent(Intent.ACTION_VIEW, Uri.parse("tg://resolve?domain=getthefckoutofheree"))
-                        val web = Intent(Intent.ACTION_VIEW, Uri.parse(telegram))
-                        runCatching { context.startActivity(app) }
-                            .onFailure { runCatching { context.startActivity(web) } }
-                    }
-                    SettingsRow(
-                        icon = Icons.Rounded.Person,
-                        title = I18n.t("developer", "Developer"),
-                        subtitle = "@getthefckoutofheree",
-                        onClick = openTelegram,
-                    )
-                }
             }
         }
 
@@ -333,7 +251,7 @@ fun SettingsScreen(
                         subtitle = I18n.t("general_modification_sub", "Font, gestures, quality & downloads"),
                         onDismiss = { activeFloatingSection = null },
                     ) {
-                        GeneralModificationContent(context = context)
+                        GeneralModificationContent(context = context, onCheckUpdate = onCheckUpdate)
                     }
                 }
                 SettingsFloatingSection.STORAGE_USAGE -> {
@@ -470,7 +388,7 @@ fun SettingsScreen(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
                         onClick = {
-                            if (!checkingUpdate) updateFeedback = null
+                            if (!checkingUpdate) onUpdateFeedbackDismiss()
                         },
                     ),
                 contentAlignment = Alignment.Center,
@@ -515,19 +433,19 @@ fun SettingsScreen(
                             modifier = Modifier
                                 .size(44.dp)
                                 .clip(CircleShape)
-                                .background(Color(0xFF132818)),
+                                .background(if (updateFeedbackError) Color(0xFF2A1313) else Color(0xFF132818)),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
-                                Icons.Rounded.Check,
+                                if (updateFeedbackError) Icons.Rounded.Close else Icons.Rounded.Check,
                                 contentDescription = null,
-                                tint = Color(0xFF2ECC71),
+                                tint = if (updateFeedbackError) Color(0xFFE74C3C) else Color(0xFF2ECC71),
                                 modifier = Modifier.size(22.dp),
                             )
                         }
                         Spacer(Modifier.height(14.dp))
                         Text(
-                            text = "Up to date",
+                            text = if (updateFeedbackError) "Couldn't check" else "Up to date",
                             fontFamily = RoundedHeavy,
                             fontWeight = FontWeight.Bold,
                             fontSize = 18.sp,
@@ -545,7 +463,7 @@ fun SettingsScreen(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(c.primary)
-                                .pressable { updateFeedback = null }
+                                .pressable { onUpdateFeedbackDismiss() }
                                 .padding(horizontal = 22.dp, vertical = 8.dp),
                             contentAlignment = Alignment.Center,
                         ) {
@@ -1263,7 +1181,7 @@ private fun DownloadFolderSelectionDialog(
 }
 
 @Composable
-private fun GeneralModificationContent(context: Context) {
+private fun GeneralModificationContent(context: Context, onCheckUpdate: () -> Unit = {}) {
     val c = MaterialTheme.colorScheme
     var showVideoQualityDialog by remember { mutableStateOf(false) }
     var showShortsQualityDialog by remember { mutableStateOf(false) }
@@ -1280,6 +1198,32 @@ private fun GeneralModificationContent(context: Context) {
                 File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "YTXTube Downloads")
             }
             Downloads.setCustomDownloadDir(path)
+        }
+    }
+
+    var backupMessage by remember { mutableStateOf<String?>(null) }
+    val exportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json"),
+    ) { uri: Uri? ->
+        if (uri != null) {
+            val ok = runCatching {
+                context.contentResolver.openOutputStream(uri)?.use {
+                    it.write(SettingsBackup.export(context).toByteArray())
+                }
+            }.isSuccess
+            backupMessage = if (ok) "Settings exported" else "Export failed"
+        }
+    }
+    val importLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri: Uri? ->
+        if (uri != null) {
+            val text = runCatching {
+                context.contentResolver.openInputStream(uri)?.bufferedReader()?.readText()
+            }.getOrNull()
+            backupMessage = if (text != null && SettingsBackup.import(context, text)) {
+                "Settings imported. Restart the app to apply."
+            } else "Import failed"
         }
     }
 
@@ -1316,6 +1260,51 @@ private fun GeneralModificationContent(context: Context) {
             subtitle = I18n.t("enable_pip_sub", "Allow video to keep playing in a floating window when leaving the app"),
             checked = PipSettings.enabled,
             onCheckedChange = { PipSettings.set(it) },
+        )
+
+        HorizontalDivider(color = c.onSurface.copy(alpha = 0.08f))
+
+        SettingsSwitchRow(
+            title = "Limit quality on mobile data",
+            subtitle = "Cap at 480p on metered networks; full quality on Wi-Fi",
+            checked = QualityPreference.mobileCapEnabled,
+            onCheckedChange = { QualityPreference.setMobileCap(it) },
+        )
+
+        HorizontalDivider(color = c.onSurface.copy(alpha = 0.08f))
+
+        SettingsSwitchRow(
+            title = "New video notifications",
+            subtitle = "Check subscribed channels every 6 hours",
+            checked = NewVideoAlerts.enabled,
+            onCheckedChange = { NewVideoAlerts.setEnabled(context, it) },
+        )
+
+        HorizontalDivider(color = c.onSurface.copy(alpha = 0.08f))
+
+        SettingsRow(
+            icon = Icons.Rounded.Download,
+            title = "Check for updates",
+            subtitle = "Update inside the app",
+            onClick = onCheckUpdate,
+        )
+
+        HorizontalDivider(color = c.onSurface.copy(alpha = 0.08f))
+
+        SettingsRow(
+            icon = Icons.Rounded.Download,
+            title = "Export settings",
+            subtitle = backupMessage ?: "Settings and local subscriptions in one file (no account data)",
+            onClick = { exportLauncher.launch("ytxtube-settings.json") },
+        )
+
+        HorizontalDivider(color = c.onSurface.copy(alpha = 0.08f))
+
+        SettingsRow(
+            icon = Icons.Rounded.Download,
+            title = "Import settings",
+            subtitle = "Restore from a previously exported file",
+            onClick = { importLauncher.launch(arrayOf("application/json")) },
         )
 
         HorizontalDivider(color = c.onSurface.copy(alpha = 0.08f))

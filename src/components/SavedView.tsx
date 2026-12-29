@@ -137,7 +137,7 @@ export function SavedView({ jobs, onDeleteJob, onGoExplore }: SavedViewProps) {
           </h2>
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
             {completedJobs.map((job) => {
-              const downloadHref = job.directUrl || `/api/downloads/${job.id}/file`;
+              const downloadHref = job.directUrl || job.fileUrl || `/api/downloads/${job.id}/file`;
               return (
                 <div
                   key={job.id}
@@ -319,7 +319,7 @@ export function SavedView({ jobs, onDeleteJob, onGoExplore }: SavedViewProps) {
                   className="h-44 w-44 rounded-2xl object-cover shadow-lg"
                 />
                 <audio
-                  src={previewJob.directUrl || `/api/downloads/${previewJob.id}/file?mode=inline`}
+                  src={previewJob.directUrl || (previewJob.fileUrl ? `${previewJob.fileUrl}&mode=inline` : `/api/downloads/${previewJob.id}/file?mode=inline`)}
                   controls
                   autoPlay
                   className="w-full"
@@ -327,7 +327,7 @@ export function SavedView({ jobs, onDeleteJob, onGoExplore }: SavedViewProps) {
               </div>
             ) : (
               <video
-                src={previewJob.directUrl || `/api/downloads/${previewJob.id}/file?mode=inline`}
+                src={previewJob.directUrl || (previewJob.fileUrl ? `${previewJob.fileUrl}&mode=inline` : `/api/downloads/${previewJob.id}/file?mode=inline`)}
                 controls
                 autoPlay
                 className="aspect-video w-full rounded-2xl bg-black"

@@ -1148,7 +1148,24 @@ export async function fetchTrackLyrics(title: string, artist: string): Promise<L
   return { synced: false, lines: [], source: 'Unavailable' };
 }
 
+// Random per-browser id so the server can isolate download jobs per owner
+// even without a signed-in YouTube session.
+export function clientIdHeaders(): Record<string, string> {
+  try {
+    let id = window.localStorage.getItem('ytxtube_client_id');
+    if (!id) {
+      id = crypto.randomUUID();
+      window.localStorage.setItem('ytxtube_client_id', id);
+    }
+    return { 'X-Client-Id': id };
+  } catch {
+    return {};
+  }
+}
+
 export async function fetchServerDownloadJobs(): Promise<DownloadJob[]> {
-  const data = await tryBackendJson<{ jobs?: DownloadJob[] }>('/api/downloads');
+  const data = await tryBackendJson<{ jobs?: DownloadJob[] }>('/api/downloads', {
+    headers: clientIdHeaders(),
+  });
   return data?.jobs || [];
 }

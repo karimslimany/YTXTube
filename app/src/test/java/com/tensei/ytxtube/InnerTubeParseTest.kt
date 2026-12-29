@@ -61,7 +61,7 @@ class InnerTubeParseTest {
     }
 
     @Test fun searchResults() {
-        val page = InnerTube.parseFeed(fixture("search"))
+        val page = InnerTube.parseFeed(fixture("search"), includeShorts = false)
         assertTrue("got ${page.videos.size}", page.videos.size >= 10)
         assertNotNull("search continuation", page.next)
         assertTrue("channel names", page.videos.count { it.channel.isNotBlank() } >= page.videos.size * 0.8)

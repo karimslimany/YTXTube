@@ -49,6 +49,7 @@ class PlayerState(private val scope: CoroutineScope) {
         private set
     var details by mutableStateOf<VideoDetails?>(null)
         private set
+    val chapters: List<Chapter> get() = Chapters.parse(details?.description)
     var loading by mutableStateOf(false)
         private set
     var error by mutableStateOf<String?>(null)
@@ -67,17 +68,17 @@ class PlayerState(private val scope: CoroutineScope) {
 
     var speed by mutableFloatStateOf(1f)
         private set
-    var loopEnabled by mutableStateOf(false)
+    var loopEnabled by mutableStateOf(PlaybackPresets.loopEnabled)
         private set
-    var shuffleEnabled by mutableStateOf(false)
+    var shuffleEnabled by mutableStateOf(PlaybackPresets.shuffleEnabled)
         private set
     var isMusicMode by mutableStateOf(false)
-    var autoPlayEnabled by mutableStateOf(true)
+    var autoPlayEnabled by mutableStateOf(PlaybackPresets.autoPlayEnabled)
         private set
     var videoZoom by mutableFloatStateOf(1f)
 
     /** Fit / Zoom-to-fill / Stretch (#47: stretch was requested alongside zoom). */
-    var aspectMode by mutableStateOf(VideoAspectMode.FIT)
+    var aspectMode by mutableStateOf(PlaybackPresets.aspectMode)
 
     val zoomToFill: Boolean get() = aspectMode == VideoAspectMode.FILL
 
@@ -89,6 +90,7 @@ class PlayerState(private val scope: CoroutineScope) {
             VideoAspectMode.FILL -> VideoAspectMode.STRETCH
             VideoAspectMode.STRETCH -> VideoAspectMode.FIT
         }
+        PlaybackPresets.saveAspectMode(aspectMode)
         actionMessage = when (aspectMode) {
             VideoAspectMode.FILL -> "Zoomed to fill screen"
             VideoAspectMode.STRETCH -> "Stretched to fill screen"
@@ -98,6 +100,7 @@ class PlayerState(private val scope: CoroutineScope) {
 
     fun toggleAutoPlay() {
         autoPlayEnabled = !autoPlayEnabled
+        PlaybackPresets.setAutoPlay(autoPlayEnabled)
         actionMessage = if (autoPlayEnabled) "Autoplay on" else "Autoplay off"
     }
 
@@ -158,6 +161,7 @@ class PlayerState(private val scope: CoroutineScope) {
         val next = !player.shuffleModeEnabled
         player.shuffleModeEnabled = next
         shuffleEnabled = next
+        PlaybackPresets.setShuffle(next)
         actionMessage = if (shuffleEnabled) "Shuffle on" else "Shuffle off"
     }
 
@@ -174,12 +178,25 @@ class PlayerState(private val scope: CoroutineScope) {
         }
     }
 
+    private val previousStack = ArrayDeque<VideoItem>()
+    private var navigatingBack = false
+
     fun skipPrevious() {
-        val player = controller ?: return
-        if (player.currentPosition > 3000) {
+        val player = controller
+        if (player != null && player.currentPosition > 3000) {
             player.seekTo(0)
-        } else {
-            player.seekTo(0)
+            return
+        }
+        val prev = previousStack.removeLastOrNull()
+        if (prev == null) {
+            player?.seekTo(0)
+            return
+        }
+        navigatingBack = true
+        try {
+            if (isMusicMode) openMusic(prev, expand = expanded) else open(prev, expand = expanded)
+        } finally {
+            navigatingBack = false
         }
     }
 
@@ -188,12 +205,15 @@ class PlayerState(private val scope: CoroutineScope) {
         val next = if (player.repeatMode == Player.REPEAT_MODE_ONE) Player.REPEAT_MODE_OFF else Player.REPEAT_MODE_ONE
         player.repeatMode = next
         loopEnabled = next == Player.REPEAT_MODE_ONE
+        PlaybackPresets.setLoop(loopEnabled)
         actionMessage = if (loopEnabled) "Loop on" else "Loop off"
     }
     var speedPanelOpen by mutableStateOf(false)
 
     var holdSpeedActive by mutableStateOf(false)
         internal set
+    var holdSpeedLocked by mutableStateOf(false)
+        private set
 
     var scrubPreviewMs by mutableStateOf<Long?>(null)
         internal set
@@ -236,6 +256,22 @@ class PlayerState(private val scope: CoroutineScope) {
 
     var decodedHeight by mutableStateOf<Int?>(null)
         private set
+
+    /** Dynamic button labels, YouTube-style: always show the current value. */
+    val speedLabel: String get() = PlaybackSpeed.label(speed) + "×"
+    val qualityLabel: String
+        get() = decodedHeight?.let { "${it}p" }
+            ?: details?.quality?.substringBefore(' ')
+            ?: QualityPreference.height?.let { "${it}p" }
+            ?: "Auto"
+    val qualityBadge: String?
+        get() = when (val h = decodedHeight ?: QualityPreference.height) {
+            null -> null
+            in 2160..Int.MAX_VALUE -> "4K"
+            in 1440..2159 -> "2K"
+            in 720..1439 -> "HD"
+            else -> null
+        }
 
     var expanded by mutableStateOf(false)
 
@@ -310,8 +346,10 @@ class PlayerState(private val scope: CoroutineScope) {
         runCatching { applyVideoTrack() }
         if (expand) expanded = true
         if (current?.id == item.id && error == null) return
+        if (!navigatingBack) current?.takeIf { it.id != item.id }?.let { previousStack.addLast(it) }
         known[item.id] = item
         show(item, startPlayback = true)
+        saveSession(force = true)
     }
 
     fun openMusic(item: VideoItem, expand: Boolean = true) {
@@ -329,8 +367,10 @@ class PlayerState(private val scope: CoroutineScope) {
         musicQueue = items.drop(index + 1).filter { it.id != item.id }
         if (expand) expanded = true
         if (current?.id == item.id && error == null) return
+        if (!navigatingBack) current?.takeIf { it.id != item.id }?.let { previousStack.addLast(it) }
         known[item.id] = item
         show(item, startPlayback = true)
+        saveSession(force = true)
     }
 
     fun playNextMusic(item: VideoItem) {
@@ -342,6 +382,15 @@ class PlayerState(private val scope: CoroutineScope) {
         continueIfEnded(player)
     }
 
+    fun playLastMusic(item: VideoItem) {
+        val player = controller ?: return
+        known[item.id] = item
+        if (current == null || player.mediaItemCount == 0) { openMusic(item, expand = false); return }
+        player.addMediaItem(mediaItemFor(item))
+        actionMessage = "Added last in queue"
+        continueIfEnded(player)
+    }
+
     
 
 
@@ -350,6 +399,7 @@ class PlayerState(private val scope: CoroutineScope) {
     private var openedAt = 0L
 
     private fun show(item: VideoItem, startPlayback: Boolean) {
+        holdSpeedLocked = false
         endHoldSpeed()
         openedAt = android.os.SystemClock.elapsedRealtime()
         Log.i("YTXTubeTime", "open ${item.id}")
@@ -463,11 +513,11 @@ class PlayerState(private val scope: CoroutineScope) {
             .build()
     }
 
-    private fun startPlayback(item: VideoItem) {
+    private fun startPlayback(item: VideoItem, startPositionMs: Long? = null, autoPlay: Boolean = true) {
         val player = controller ?: run { pendingStart = item; return }
 
-        replaceCurrent(player, item, positionMs = ResumeStore.startPosition(item.id))
-        player.play()
+        replaceCurrent(player, item, positionMs = startPositionMs ?: ResumeStore.startPosition(item.id))
+        if (autoPlay) player.play() else player.pause()
         if (selectedSubtitleLanguage != null) setSubtitleLanguage(selectedSubtitleLanguage)
         refreshTracks()
     }
@@ -519,7 +569,7 @@ class PlayerState(private val scope: CoroutineScope) {
         known[item.id] = item
         if (current == null || player.mediaItemCount == 0) { open(item, expand = false); return }
         player.addMediaItem(mediaItemFor(item))
-        actionMessage = "Added to queue"
+        actionMessage = "Added last in queue"
         continueIfEnded(player)
     }
 
@@ -545,6 +595,35 @@ class PlayerState(private val scope: CoroutineScope) {
         val player = controller ?: return
         val from = player.currentMediaItemIndex + 1
         queue = (from until player.mediaItemCount).map { i -> itemFor(player.getMediaItemAt(i)) }
+        QueueStore.save(queue)
+        saveSession(force = true)
+    }
+
+    private var lastSessionSaveAtMs = 0L
+    private var lastSessionSavedPositionMs = -1L
+
+    /** Persist tab-independent playback session for restore after close/crash/update. */
+    fun saveSession(force: Boolean = false) {
+        val item = current ?: return
+        val now = android.os.SystemClock.elapsedRealtime()
+        var position = controller?.currentPosition?.coerceAtLeast(0L) ?: positionMs
+        // Right after a restore the player may briefly report 0; never let
+        // that overwrite the saved position we just restored from.
+        if (position == 0L && lastSessionSavedPositionMs > 10_000) position = lastSessionSavedPositionMs
+        if (!force && now - lastSessionSaveAtMs < 4_000 &&
+            kotlin.math.abs(position - lastSessionSavedPositionMs) < 4_000
+        ) return
+        lastSessionSaveAtMs = now
+        lastSessionSavedPositionMs = position
+        SessionStore.savePlayer(
+            current = item,
+            queue = if (isMusicMode) musicQueue else queue,
+            queueIndex = 0,
+            positionMs = position,
+            wasPlaying = controller?.playWhenReady == true,
+            expanded = expanded,
+            isMusicMode = isMusicMode,
+        )
     }
 
     private fun itemFor(media: MediaItem): VideoItem = known[media.mediaId] ?: VideoItem(
@@ -881,6 +960,8 @@ class PlayerState(private val scope: CoroutineScope) {
             if (player.playbackState == Player.STATE_IDLE) player.prepare()
             player.play()
         }
+        isPlaying = player.isPlaying
+        saveSession(force = true)
     }
 
 
@@ -922,6 +1003,7 @@ class PlayerState(private val scope: CoroutineScope) {
 
     fun beginHoldSpeed(): Boolean {
         val player = controller ?: return false
+        if (holdSpeedLocked) { unlockHoldSpeed(); return false }
         if (scrubDragging || speedBeforeHold != null) return false
         if (!player.isPlaying) return false
         speedBeforeHold = player.playbackParameters.speed
@@ -930,7 +1012,19 @@ class PlayerState(private val scope: CoroutineScope) {
         return true
     }
 
+    /** Swipe down while holding 2x locks it (YouTube-style); tap the pill to unlock. */
+    fun lockHoldSpeed() {
+        if (holdSpeedActive) holdSpeedLocked = true
+    }
+
+    fun unlockHoldSpeed() {
+        if (!holdSpeedLocked) return
+        holdSpeedLocked = false
+        endHoldSpeed()
+    }
+
     fun endHoldSpeed() {
+        if (holdSpeedLocked) return
         val restore = speedBeforeHold ?: return
         speedBeforeHold = null
         holdSpeedActive = false
@@ -953,6 +1047,7 @@ class PlayerState(private val scope: CoroutineScope) {
     fun commitSpeed(value: Float) {
         previewSpeed(value)
         val s = PlaybackSpeed.snap(value)
+        PlaybackSpeed.saveForChannel(current?.channel, s)
         if (!PlaybackSpeed.remember) return
         if (PlaybackSpeed.isNormal(s) && !PlaybackSpeed.isNormal(PlaybackSpeed.saved)) PlaybackSpeed.setRemember(false, 1f)
         else PlaybackSpeed.save(s)
@@ -1004,6 +1099,7 @@ class PlayerState(private val scope: CoroutineScope) {
     }
 
     fun close() {
+        SessionStore.clearPlayer()
         loadJob?.cancel()
         controller?.run { stop(); clearMediaItems() }
         queue = emptyList()
@@ -1023,11 +1119,40 @@ class PlayerState(private val scope: CoroutineScope) {
 
 
     internal fun onConnected() {
+        controller?.repeatMode =
+            if (PlaybackPresets.loopEnabled) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+        controller?.shuffleModeEnabled = PlaybackPresets.shuffleEnabled
         syncFromPlayer()
         applyVideoTrack()
         controller?.videoSize?.let(::takeVideoSize)
         pendingStart?.let { pendingStart = null; startPlayback(it); return }
         val player = controller ?: return
+        if (player.mediaItemCount == 0 && current == null) {
+            val session = SessionStore.loadPlayer()
+            if (session != null) {
+                isMusicMode = session.isMusicMode
+                expanded = false
+                lastSessionSavedPositionMs = session.positionMs
+                known[session.current.id] = session.current
+                session.queue.forEach { known[it.id] = it }
+                if (isMusicMode) musicQueue = session.queue
+                show(session.current, startPlayback = false)
+                // Restore paused at the saved position, queue behind it.
+                startPlayback(session.current, startPositionMs = session.positionMs, autoPlay = false)
+                if (session.queue.isNotEmpty()) {
+                    player.addMediaItems(session.queue.map { mediaItemFor(it) })
+                }
+                rebuildQueue()
+                syncFromPlayer()
+                return
+            }
+        }
+        if (player.mediaItemCount <= 1) {
+            QueueStore.load().forEach { item ->
+                known[item.id] = item
+                player.addMediaItem(mediaItemFor(item))
+            }
+        }
         rebuildQueue()
         val playing = player.currentMediaItem ?: return
         if (current != null || playing.mediaId.isBlank()) return
@@ -1066,6 +1191,7 @@ class PlayerState(private val scope: CoroutineScope) {
         } else if (selectedSubtitleLanguage == null) {
             captionText = null
         }
+        saveSession()
     }
 
     internal val listener = object : Player.Listener {
@@ -1215,10 +1341,11 @@ fun rememberPlayerState(): PlayerState {
         }
     }
 
-    LaunchedEffect(state.isPlaying) {
+    LaunchedEffect(state.isPlaying, PowerSaver.active) {
         while (isActive && state.isPlaying) {
             state.syncFromPlayer()
-            delay(250)
+            // Battery/heat saver: poll position half as often.
+            delay(if (PowerSaver.active) 1_000 else 500)
         }
     }
     return state

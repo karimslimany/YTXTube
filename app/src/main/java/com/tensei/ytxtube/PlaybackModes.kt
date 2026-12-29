@@ -43,6 +43,15 @@ object PlaybackSpeed {
 
     val forNewVideo: Float get() = if (remember) saved else 1f
 
+    fun forChannel(channel: String?): Float? =
+        channel?.takeIf { it.isNotBlank() }?.let { prefs?.getFloat("channel_speed_" + it.lowercase(), 0f) }
+            ?.takeIf { it > 0f }?.let { snap(it) }
+
+    fun saveForChannel(channel: String?, speed: Float) {
+        val key = channel?.takeIf { it.isNotBlank() }?.lowercase() ?: return
+        prefs?.edit()?.putFloat("channel_speed_$key", snap(speed))?.apply()
+    }
+
     fun setRemember(on: Boolean, current: Float) {
         remember = on
         saved = snap(current)
@@ -73,6 +82,60 @@ object PlaybackSpeed {
 
 
 
+
+/**
+ * Player presets the viewer sets once and expects every later video — and
+ * the next app launch — to honour: autoplay on/off (the autoplay "lock"),
+ * loop, and the video aspect mode. These used to live only in PlayerState,
+ * so turning autoplay off lasted until the app process died and the next
+ * launch silently turned it back on.
+ */
+object PlaybackPresets {
+    private const val KEY_AUTOPLAY = "autoplay_enabled"
+    private const val KEY_LOOP = "loop_enabled"
+    private const val KEY_ASPECT = "aspect_mode"
+    private const val KEY_SHUFFLE = "shuffle_enabled"
+    private var prefs: SharedPreferences? = null
+
+    var autoPlayEnabled by mutableStateOf(true)
+        private set
+    var loopEnabled by mutableStateOf(false)
+        private set
+    var aspectMode by mutableStateOf(VideoAspectMode.FIT)
+        private set
+    var shuffleEnabled by mutableStateOf(false)
+        private set
+
+    fun init(context: Context) {
+        prefs = context.getSharedPreferences("playback", Context.MODE_PRIVATE)
+        autoPlayEnabled = prefs?.getBoolean(KEY_AUTOPLAY, true) ?: true
+        loopEnabled = prefs?.getBoolean(KEY_LOOP, false) == true
+        aspectMode = runCatching {
+            VideoAspectMode.valueOf(prefs?.getString(KEY_ASPECT, null) ?: VideoAspectMode.FIT.name)
+        }.getOrDefault(VideoAspectMode.FIT)
+        shuffleEnabled = prefs?.getBoolean(KEY_SHUFFLE, false) == true
+    }
+
+    fun setAutoPlay(on: Boolean) {
+        autoPlayEnabled = on
+        prefs?.edit()?.putBoolean(KEY_AUTOPLAY, on)?.apply()
+    }
+
+    fun setLoop(on: Boolean) {
+        loopEnabled = on
+        prefs?.edit()?.putBoolean(KEY_LOOP, on)?.apply()
+    }
+
+    fun setShuffle(on: Boolean) {
+        shuffleEnabled = on
+        prefs?.edit()?.putBoolean(KEY_SHUFFLE, on)?.apply()
+    }
+
+    fun saveAspectMode(mode: VideoAspectMode) {
+        aspectMode = mode
+        prefs?.edit()?.putString(KEY_ASPECT, mode.name)?.apply()
+    }
+}
 
 object AudioOnly {
     private const val KEY = "audio_only"

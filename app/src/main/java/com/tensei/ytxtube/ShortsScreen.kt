@@ -3,7 +3,6 @@ package com.tensei.ytxtube
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.view.KeyEvent
 import android.view.TextureView
 import android.widget.Toast
 import androidx.activity.enableEdgeToEdge
@@ -18,11 +17,9 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -34,6 +31,7 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -44,25 +42,18 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Comment
-import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.MusicNote
-import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.FastForward
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.ThumbDown
-import androidx.compose.material.icons.rounded.ThumbUp
 import androidx.compose.material.icons.rounded.VolumeOff
 import androidx.compose.material.icons.rounded.VolumeUp
+import androidx.compose.material.icons.outlined.ThumbDown
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -85,6 +76,12 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
@@ -104,11 +101,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.C
-import androidx.media3.exoplayer.dash.DashMediaSource
-import androidx.media3.exoplayer.dash.manifest.DashManifestParser
-import org.schabi.newpipe.extractor.services.youtube.dashmanifestcreators.YoutubeProgressiveDashManifestCreator
 import org.schabi.newpipe.extractor.stream.Stream
-import java.io.ByteArrayInputStream
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
@@ -116,6 +109,13 @@ import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.dash.DashMediaSource
+import androidx.media3.exoplayer.dash.manifest.AdaptationSet
+import androidx.media3.exoplayer.dash.manifest.DashManifest
+import androidx.media3.exoplayer.dash.manifest.DashManifestParser
+import androidx.media3.exoplayer.dash.manifest.Period
+import androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.MergingMediaSource
@@ -126,15 +126,14 @@ import androidx.media3.exoplayer.source.preload.PreloadManagerListener
 import androidx.media3.exoplayer.source.preload.TargetPreloadStatusControl
 import androidx.media3.exoplayer.upstream.DefaultAllocator
 import coil.compose.AsyncImage
-import com.kyant.backdrop.Backdrop
-import com.kyant.backdrop.backdrops.layerBackdrop
-import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import org.schabi.newpipe.extractor.services.youtube.dashmanifestcreators.YoutubeProgressiveDashManifestCreator
 import org.schabi.newpipe.extractor.stream.StreamInfo
-import kotlin.math.absoluteValue
+import java.io.ByteArrayInputStream
 
 
 @Stable
@@ -332,8 +331,13 @@ fun ShortsScreen(
     // samples that are already buffered instead of rebuilding the source.
     val preload = remember { ShortsPreloader(context) }
     val exo = preload.player
+    // Shorts write to the account's online history too (#54), not only the
+    // local on-device list.
+    val watchTime = remember { WatchTimeReporter(exo).also(exo::addListener) }
     DisposableEffect(Unit) {
         onDispose {
+            watchTime.finish()
+            exo.removeListener(watchTime)
             exo.release()
             preload.release()
         }
@@ -343,7 +347,10 @@ fun ShortsScreen(
     val inPip = pip?.active == true
 
     DisposableEffect(exo) {
-        (context as? MainActivity)?.shortsPlayerHolder = exo
+        (context as? MainActivity)?.also { act ->
+            act.shortsPlayerHolder = exo
+            act.playerHolder?.controller?.pause()
+        }
         onDispose {
             if ((context as? MainActivity)?.shortsPlayerHolder == exo) {
                 (context as? MainActivity)?.shortsPlayerHolder = null
@@ -359,8 +366,20 @@ fun ShortsScreen(
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner, exo) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
-            if (event == androidx.lifecycle.Lifecycle.Event.ON_PAUSE || event == androidx.lifecycle.Lifecycle.Event.ON_STOP) {
-                exo.pause()
+            // Background: keep playing audio only (no PiP), video track off
+            // to save data/battery; restore video when back in foreground.
+            when (event) {
+                androidx.lifecycle.Lifecycle.Event.ON_STOP -> {
+                    exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
+                        .setTrackTypeDisabled(androidx.media3.common.C.TRACK_TYPE_VIDEO, true)
+                        .build()
+                }
+                androidx.lifecycle.Lifecycle.Event.ON_START -> {
+                    exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
+                        .setTrackTypeDisabled(androidx.media3.common.C.TRACK_TYPE_VIDEO, false)
+                        .build()
+                }
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -400,10 +419,15 @@ fun ShortsScreen(
     var likeBump by remember { mutableIntStateOf(0) }
     var dislikeBump by remember { mutableIntStateOf(0) }
     var subscribed by remember { mutableStateOf(false) }
+    var saved by remember { mutableStateOf(false) }
+    var menuOpen by remember { mutableStateOf(false) }
+    // Set the moment the user taps like/dislike on this Short, so the
+    // slower account-state fetch can never overwrite their tap.
+    var likeTouched by remember { mutableStateOf(false) }
     val comments = remember { CommentsState(scope) }
     var commentsOpen by remember { mutableStateOf(false) }
+    var commentsLoadedId by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(commentsOpen) { onCommentsOpenChange(commentsOpen) }
-    var downloadOpen by remember { mutableStateOf(false) }
     var overlayWasPlaying by remember { mutableStateOf(false) }
     var scrubbing by remember { mutableStateOf(false) }
     var scrubPosition by remember { mutableLongStateOf(0L) }
@@ -416,11 +440,6 @@ fun ShortsScreen(
         } else {
             exo.playWhenReady = true
         }
-    }
-
-    fun pauseForOverlay() {
-        overlayWasPlaying = exo.playWhenReady
-        if (overlayWasPlaying) exo.pause()
     }
 
     fun resumeAfterOverlayPanel() {
@@ -495,13 +514,58 @@ fun ShortsScreen(
         likeBump = 0
         dislikeBump = 0
         subscribed = false
+        saved = false
+        menuOpen = false
+        likeTouched = false
         commentsOpen = false
-        downloadOpen = false
+        comments.clearFor(currentId)
         scrubbing = false
 
+        // Prefetch the comments page in the background so the rail can
+        // show the real comment count (and the sheet opens instantly)
+        // without delaying playback start.
+        launch {
+            delay(700)
+            if (current?.id == currentId) {
+                commentsLoadedId = currentId
+                comments.load(currentId)
+            }
+        }
         launch {
             val count = withContext(Dispatchers.IO) { fetchDislikeCount(currentId) }
             if (current?.id == currentId) dislikes = count
+        }
+        // Account like/subscribe state in parallel with extraction, not
+        // after playback starts: the rail must show the real state early,
+        // and a user tap in the meantime always wins (likeTouched).
+        if (Account.signedIn) {
+            launch {
+                val st = runCatching { InnerTube.videoState(currentId) }.getOrNull()
+                if (st != null && current?.id == currentId) {
+                    if (!likeTouched) {
+                        liked = st.like == LikeStatus.Like
+                        disliked = st.like == LikeStatus.Dislike
+                    }
+                    subscribed = st.subscribed == true
+                }
+            }
+        }
+        // A preloaded source already has buffered samples: start it now
+        // instead of waiting for extraction just to fill in details.
+        val preloaded = preload.take(currentId)
+        if (preloaded != null) {
+            exo.setMediaSource(preloaded)
+            exo.prepare()
+            exo.play()
+            current?.let { WatchHistory.recordShort(it) }
+            val loaded = withContext(Dispatchers.IO) {
+                runCatching { StreamCache.getOrLoad(currentId) }.getOrNull()
+            }
+            if (current?.id == currentId && loaded != null) {
+                info = loaded
+                likeCount = loaded.likeCount
+            }
+            return@LaunchedEffect
         }
         val loaded = withContext(Dispatchers.IO) {
             runCatching { StreamCache.getOrLoad(currentId) }.getOrNull()
@@ -513,7 +577,7 @@ fun ShortsScreen(
             return@LaunchedEffect
         }
         likeCount = loaded.likeCount
-        val source = preload.take(currentId) ?: shortsSource(context, loaded, currentId)
+        val source = shortsSource(context, loaded, currentId)
         if (source == null) {
             loading = false
             playError = "This Short has no playable stream."
@@ -523,22 +587,16 @@ fun ShortsScreen(
         exo.prepare()
         exo.play()
         current?.let { WatchHistory.recordShort(it) }
-        if (Account.signedIn) {
-            runCatching { InnerTube.videoState(currentId) }.getOrNull()?.let { st ->
-                liked = st.like == LikeStatus.Like
-                disliked = st.like == LikeStatus.Dislike
-                subscribed = st.subscribed == true
-            }
-        }
     }
 
-    // Resolve several Shorts ahead while this one plays and hand them to Media3's
-    // preload manager. It buffers the first seconds of each source in rank order;
+    // Resolve only the next Short while this one plays and hand it to Media3's
+    // preload manager. Preloading several ahead stole bandwidth from the playing
+    // Short and dragged its quality down; one slice is the whole head start.
     // a swipe then adopts that wrapped source instead of rebuilding it. Keyed on
     // the pager's TARGET page so the incoming Short is already buffered when
     // the snap lands, not started after it.
     LaunchedEffect(feed.videos, targetPage) {
-        val upcoming = feed.videos.drop(targetPage + 1).take(6)
+        val upcoming = feed.videos.drop(targetPage + 1).take(1)
         val keep = upcoming.mapTo(HashSet()) { it.id }
         feed.videos.getOrNull(targetPage)?.let { keep.add(it.id) }
         preload.setCurrentPlayingIndex(targetPage)
@@ -572,7 +630,10 @@ fun ShortsScreen(
         context.startActivity(Intent.createChooser(intent, "Share Short"))
     }
 
-    val glassTint = glassOverlayFill(0.5f)
+    // Progress/details/rail sit above the system navigation bar, not
+    // under it: callers pass 0, so add the real nav inset here.
+    val navInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val bottomPad = bottomInset + maxOf(navInset, 18.dp)
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         if (feed.videos.isEmpty()) {
@@ -592,15 +653,16 @@ fun ShortsScreen(
                 }
             }
         } else {
+            val pagerFraction by animateFloatAsState(
+                if (commentsOpen) 0.38f else 1f, tween(300), label = "pagerFraction",
+            )
             VerticalPager(
                 state = pager,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.fillMaxWidth().fillMaxHeight(pagerFraction).align(Alignment.TopCenter),
                 beyondViewportPageCount = 1,
                 pageSpacing = 0.dp,
             ) { index ->
                 val item = feed.videos.getOrNull(index) ?: return@VerticalPager
-                val pageOffset = ((pager.currentPage - index) + pager.currentPageOffsetFraction)
-                    .absoluteValue.coerceIn(0f, 1f)
                 val pageFocus = remember { FocusRequester() }
                 var selfFocused by remember { mutableStateOf(false) }
                 LaunchedEffect(index, page) {
@@ -608,23 +670,9 @@ fun ShortsScreen(
                         runCatching { pageFocus.requestFocus() }
                     }
                 }
-                val backdrop = rememberLayerBackdrop()
-                val glass = glassSpec(
-                    shape = CircleShape,
-                    tint = glassTint,
-                    blur = 16.dp,
-                    refractionHeight = 9.dp,
-                    refractionAmount = 14.dp,
-                )
                 Box(
                     Modifier
                         .fillMaxSize()
-                        .graphicsLayer {
-                            val s = 1f - 0.05f * pageOffset
-                            scaleX = s
-                            scaleY = s
-                            alpha = 1f - 0.3f * pageOffset
-                        }
                         .then(
                             if (TvMode.isTv) Modifier
                                 .focusRequester(pageFocus)
@@ -662,9 +710,7 @@ fun ShortsScreen(
                         )
                         .background(Color.Black),
                 ) {
-                    // Everything the glass samples lives in this layer. The buttons are drawn
-                    // outside it so a backdrop can never contain the surface that samples it.
-                    Box(Modifier.fillMaxSize().layerBackdrop(backdrop)) {
+                    Box(Modifier.fillMaxSize()) {
                     if (index == page && playError == null) {
 
 
@@ -702,21 +748,21 @@ fun ShortsScreen(
                         Box(
                             Modifier
                                 .fillMaxWidth()
-                                .height(220.dp)
+                                .height(260.dp)
                                 .align(Alignment.BottomCenter)
                                 .background(
                                     Brush.verticalGradient(
-                                        listOf(Color.Transparent, Color.Black.copy(alpha = 0.72f)),
+                                        listOf(Color.Transparent, Color.Black.copy(alpha = 0.62f)),
                                     ),
                                 ),
                         )
                         Box(
                             Modifier
                                 .fillMaxWidth()
-                                .height(130.dp)
+                                .height(110.dp)
                                 .background(
                                     Brush.verticalGradient(
-                                        listOf(Color.Black.copy(alpha = 0.55f), Color.Transparent),
+                                        listOf(Color.Black.copy(alpha = 0.34f), Color.Transparent),
                                     ),
                                 ),
                         )
@@ -724,55 +770,192 @@ fun ShortsScreen(
                     }
 
                     var is2xSpeed by remember { mutableStateOf(false) }
+                    var is2xLocked by remember { mutableStateOf(false) }
+                    // 2x pill auto-hides: stays while holding, shows briefly
+                    // on lock and on cancel, then fades out while locked.
+                    var pill2xVisible by remember { mutableStateOf(false) }
+                    var pill2xCancelled by remember { mutableStateOf(false) }
+                    var was2xLocked by remember { mutableStateOf(false) }
+                    LaunchedEffect(is2xSpeed, is2xLocked) {
+                        when {
+                            is2xLocked -> {
+                                was2xLocked = true
+                                pill2xCancelled = false
+                                pill2xVisible = true
+                                delay(1200)
+                                pill2xVisible = false
+                            }
+                            is2xSpeed -> {
+                                pill2xCancelled = false
+                                pill2xVisible = true
+                            }
+                            was2xLocked -> {
+                                was2xLocked = false
+                                pill2xCancelled = true
+                                pill2xVisible = true
+                                delay(1200)
+                                pill2xVisible = false
+                                pill2xCancelled = false
+                            }
+                            else -> pill2xVisible = false
+                        }
+                    }
+                    val pill2xAlpha by animateFloatAsState(
+                        if (pill2xVisible) 1f else 0f, tween(250), label = "pill2xAlpha",
+                    )
+                    var heartBurst by remember { mutableIntStateOf(0) }
+                    LaunchedEffect(index == page) {
+                        if (index != page && (is2xSpeed || is2xLocked)) {
+                            is2xSpeed = false
+                            is2xLocked = false
+                            exo.setPlaybackSpeed(1.0f)
+                        }
+                    }
                     Box(
                         Modifier
                             .fillMaxSize()
                             .pointerInput(index == page) {
                                 if (index != page) return@pointerInput
-                                detectTapGestures(
-                                    onTap = { togglePlayback() },
-                                    onPress = {
-                                        var activated = false
-                                        val holdJob = scope.launch {
-                                            kotlinx.coroutines.delay(200)
-                                            activated = true
-                                            is2xSpeed = true
-                                            exo.setPlaybackSpeed(2.0f)
+                                var lastTapAt = 0L
+                                var pendingTap: kotlinx.coroutines.Job? = null
+                                awaitEachGesture {
+                                    val down = awaitFirstDown(requireUnconsumed = false)
+                                    val downAt = down.uptimeMillis
+                                    var moved = false
+                                    var holding = false
+                                    var released = false
+                                    while (!released) {
+                                        // Time-based hold: micro-movements must not
+                                        // reset the timer (that killed 2x on device).
+                                        val remaining = 450L - (android.os.SystemClock.uptimeMillis() - downAt)
+                                        val event = when {
+                                            holding || moved -> awaitPointerEvent()
+                                            remaining <= 0 -> null
+                                            else -> withTimeoutOrNull(remaining) { awaitPointerEvent() }
                                         }
-                                        try {
-                                            tryAwaitRelease()
-                                        } finally {
-                                            holdJob.cancel()
-                                            if (activated) {
-                                                exo.setPlaybackSpeed(1.0f)
-                                                is2xSpeed = false
+                                        if (event == null) {
+                                            // Held: 2x, like YouTube.
+                                            // Holding again while locked unlocks.
+                                            if (!moved && !holding) {
+                                                holding = true
+                                                if (is2xLocked) {
+                                                    is2xLocked = false
+                                                    is2xSpeed = false
+                                                    exo.setPlaybackSpeed(1.0f)
+                                                } else {
+                                                    is2xSpeed = true
+                                                    exo.setPlaybackSpeed(2.0f)
+                                                }
+                                            }
+                                            continue
+                                        }
+                                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                        val dx = change.position.x - down.position.x
+                                        val dy = change.position.y - down.position.y
+                                        if (holding) {
+                                            // Consume so the pager does not change
+                                            // page while swipe-down locks 2x.
+                                            change.consume()
+                                            if (!is2xLocked && is2xSpeed && dy > 90f) {
+                                                is2xLocked = true
+                                            }
+                                        }
+                                        if (!holding && (kotlin.math.abs(dx) > 48f || kotlin.math.abs(dy) > 48f)) {
+                                            moved = true
+                                        }
+                                        if (!change.pressed) released = true
+                                    }
+                                    if (holding) {
+                                        if (!is2xLocked) {
+                                            is2xSpeed = false
+                                            exo.setPlaybackSpeed(1.0f)
+                                        }
+                                    } else if (!moved) {
+                                        val now = System.currentTimeMillis()
+                                        if (now - lastTapAt < 300) {
+                                            // Double tap: like, with heart burst.
+                                            pendingTap?.cancel()
+                                            lastTapAt = 0L
+                                            heartBurst++
+                                            if (!liked) {
+                                                if (!requireSignIn()) return@awaitEachGesture
+                                                likeTouched = true
+                                                val wasDisliked = disliked
+                                                liked = true
+                                                if (disliked) { disliked = false; dislikeBump -= 1 }
+                                                likeBump += 1
+                                                scope.launch {
+                                                    runCatching { InnerTube.setLike(item.id, LikeStatus.Like) }
+                                                        .onFailure {
+                                                            if (current?.id == item.id) {
+                                                                liked = false
+                                                                likeBump -= 1
+                                                                if (wasDisliked) { disliked = true; dislikeBump += 1 }
+                                                            }
+                                                            Toast.makeText(context, "Couldn't like. Try again.", Toast.LENGTH_SHORT).show()
+                                                        }
+                                                }
+                                            }
+                                        } else {
+                                            lastTapAt = now
+                                            pendingTap = scope.launch {
+                                                kotlinx.coroutines.delay(280)
+                                                togglePlayback()
                                             }
                                         }
                                     }
-                                )
+                                }
                             },
                     )
 
-                    if (is2xSpeed && index == page) {
+                    if (heartBurst > 0 && index == page) {
+                        var heartScale by remember(heartBurst) { mutableFloatStateOf(0.4f) }
+                        var heartAlpha by remember(heartBurst) { mutableFloatStateOf(1f) }
+                        LaunchedEffect(heartBurst) {
+                            heartScale = 1.15f
+                            kotlinx.coroutines.delay(420)
+                            heartAlpha = 0f
+                        }
+                        val animScale by animateFloatAsState(heartScale, tween(220), label = "heartScale")
+                        val animAlpha by animateFloatAsState(heartAlpha, tween(260), label = "heartAlpha")
+                        Icon(
+                            Icons.Rounded.Favorite,
+                            contentDescription = null,
+                            tint = Color.White.copy(alpha = animAlpha),
+                            modifier = Modifier
+                                .size(96.dp)
+                                .align(Alignment.Center)
+                                .graphicsLayer { scaleX = animScale; scaleY = animScale },
+                        )
+                    }
+
+                    if (pill2xAlpha > 0.01f && index == page) {
                         Box(
                             modifier = Modifier
                                 .align(Alignment.TopCenter)
                                 .padding(top = 70.dp)
+                                .graphicsLayer { alpha = pill2xAlpha }
                                 .clip(RoundedCornerShape(20.dp))
                                 .background(Color.Black.copy(alpha = 0.65f))
                                 .padding(horizontal = 14.dp, vertical = 7.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(
-                                    Icons.Rounded.FastForward,
-                                    contentDescription = null,
-                                    tint = Color.White,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                                Spacer(Modifier.width(6.dp))
+                                if (!is2xLocked && !pill2xCancelled) {
+                                    Icon(
+                                        Icons.Rounded.FastForward,
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                }
                                 Text(
-                                    "2X Speed",
+                                    when {
+                                        pill2xCancelled -> "2× off"
+                                        is2xLocked -> "2×"
+                                        else -> "2× · Swipe down to lock"
+                                    },
                                     color = Color.White,
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 12.5.sp,
@@ -792,18 +975,18 @@ fun ShortsScreen(
                     if (index == page && !playing && !loading && playError == null) {
                         Box(
                             Modifier
-                                .size(56.dp)
+                                .size(64.dp)
                                 .align(Alignment.Center)
                                 .pressable(pressedScale = 0.9f) { exo.playWhenReady = true }
                                 .clip(CircleShape)
-                                .liquidGlass(backdrop, glass),
+                                .background(Color.Black.copy(alpha = 0.45f)),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
                                 Icons.Rounded.PlayArrow,
                                 contentDescription = "Play",
                                 tint = Color.White,
-                                modifier = Modifier.size(30.dp),
+                                modifier = Modifier.size(36.dp),
                             )
                         }
                     }
@@ -841,39 +1024,66 @@ fun ShortsScreen(
                         }
                     }
 
-                    if (!inPip) {
+                    val toggleDislike: () -> Unit = toggleDislike@{
+
+                            if (!requireSignIn()) return@toggleDislike
+                            likeTouched = true
+                            val beforeLiked = liked
+                            val beforeDisliked = disliked
+                            val next = !beforeDisliked
+                            disliked = next
+                            if (next) liked = false
+                            dislikeBump += (if (next) 1 else 0) - (if (beforeDisliked) 1 else 0)
+                            if (beforeLiked) likeBump -= 1
+                            val target = if (next) LikeStatus.Dislike else LikeStatus.None
+                            scope.launch {
+                                runCatching { InnerTube.setLike(item.id, target) }.onFailure {
+                                    if (current?.id == item.id) {
+                                        liked = beforeLiked
+                                        disliked = beforeDisliked
+                                        dislikeBump -= (if (next) 1 else 0) - (if (beforeDisliked) 1 else 0)
+                                        if (beforeLiked) likeBump += 1
+                                    }
+                                    Toast.makeText(context, "Couldn't update dislike. Try again.", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                    }
+
+                    if (index == page && !inPip && !commentsOpen) {
                         ShortsTopBar(
-                            onBack = onBack,
+                            onSearch = onSearch,
+                            menuOpen = menuOpen,
+                            onMenuOpenChange = { menuOpen = it },
+                            disliked = disliked,
+                            onDislike = toggleDislike,
                             muted = muted,
                             onToggleMute = { muted = !muted },
-                            onSearch = onSearch,
                             refreshing = feed.refreshing,
                             onRefresh = {
                                 feed.refresh(context)
                                 scope.launch { if (feed.videos.isNotEmpty()) pager.scrollToPage(0) }
                             },
-                            backdrop = backdrop,
-                            glass = glass,
                         )
                     }
 
-                    if (index == page && !inPip) {
+                    if (index == page && !inPip && !commentsOpen) {
                         val currentLikeCount = if (likeCount >= 0) (likeCount + likeBump).coerceAtLeast(0L) else if (liked) 1L else -1L
-                        val currentDislikes = if (dislikes >= 0) (dislikes + dislikeBump).coerceAtLeast(0L) else if (disliked) 1L else -1L
                         ShortsRail(
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)
                                 .padding(
-                                    end = 8.dp,
-                                    bottom = bottomInset + 22.dp,
+                                    end = 18.dp,
+                                    bottom = bottomPad + 36.dp,
                                 ),
                             item = item,
                             info = info,
                             liked = liked,
-                            disliked = disliked,
                             likeCount = currentLikeCount,
-                            dislikes = currentDislikes,
+                            commentCount = comments.total.toLong(),
+                            saved = saved,
                             onLike = {
+                                if (!requireSignIn()) return@ShortsRail
+                                likeTouched = true
                                 val beforeLiked = liked
                                 val beforeDisliked = disliked
                                 val next = !beforeLiked
@@ -881,40 +1091,60 @@ fun ShortsScreen(
                                 if (next) disliked = false
                                 likeBump += (if (next) 1 else 0) - (if (beforeLiked) 1 else 0)
                                 if (beforeDisliked) dislikeBump -= 1
-                                if (Account.signedIn) {
-                                    val target = if (next) LikeStatus.Like else LikeStatus.None
-                                    scope.launch {
-                                        runCatching { InnerTube.setLike(item.id, target) }
-                                    }
-                                }
-                            },
-                            onDislike = {
-                                val beforeLiked = liked
-                                val beforeDisliked = disliked
-                                val next = !beforeDisliked
-                                disliked = next
-                                if (next) liked = false
-                                dislikeBump += (if (next) 1 else 0) - (if (beforeDisliked) 1 else 0)
-                                if (beforeLiked) likeBump -= 1
-                                if (Account.signedIn) {
-                                    val target = if (next) LikeStatus.Dislike else LikeStatus.None
-                                    scope.launch {
-                                        runCatching { InnerTube.setLike(item.id, target) }
+                                val target = if (next) LikeStatus.Like else LikeStatus.None
+                                scope.launch {
+                                    runCatching { InnerTube.setLike(item.id, target) }.onFailure {
+                                        if (current?.id == item.id) {
+                                            liked = beforeLiked
+                                            disliked = beforeDisliked
+                                            likeBump -= (if (next) 1 else 0) - (if (beforeLiked) 1 else 0)
+                                            if (beforeDisliked) dislikeBump += 1
+                                        }
+                                        Toast.makeText(context, "Couldn't update like. Try again.", Toast.LENGTH_SHORT).show()
                                     }
                                 }
                             },
                             onShare = { share(item) },
                             onComments = {
-                                pauseForOverlay()
-                                comments.load(item.id)
+                                if (commentsLoadedId != item.id) {
+                                    commentsLoadedId = item.id
+                                    comments.load(item.id)
+                                }
                                 commentsOpen = true
                             },
-                            onDownload = {
-                                pauseForOverlay()
-                                downloadOpen = true
+                            onSave = {
+                                if (!requireSignIn()) return@ShortsRail
+                                val target = !saved
+                                saved = target
+                                scope.launch {
+                                    runCatching { InnerTube.setInWatchLater(item.id, target) }
+                                        .onSuccess {
+                                            Toast.makeText(
+                                                context,
+                                                if (target) "Saved to Watch later" else "Removed from Watch later",
+                                                Toast.LENGTH_SHORT,
+                                            ).show()
+                                        }
+                                        .onFailure {
+                                            if (current?.id == item.id) saved = !target
+                                            Toast.makeText(context, "Couldn't save. Try again.", Toast.LENGTH_SHORT).show()
+                                        }
+                                }
                             },
-                            backdrop = backdrop,
-                            glass = glass,
+                            onRemix = {
+                                Toast.makeText(context, "Remix isn't available yet.", Toast.LENGTH_SHORT).show()
+                            },
+                            onOpenChannel = {
+                                val url = info?.uploaderUrl
+                                    ?: item.channelUrl
+                                    ?: item.channelId()?.let { "https://www.youtube.com/channel/$it" }
+                                if (url != null) {
+                                    exo.pause()
+                                    onOpenChannel(url)
+                                } else {
+                                    Toast.makeText(context, "Channel unavailable", Toast.LENGTH_SHORT).show()
+                                }
+                            },
                         )
 
                         ShortsDetails(
@@ -922,11 +1152,13 @@ fun ShortsScreen(
                                 .align(Alignment.BottomStart)
                                 .padding(
                                     start = 16.dp,
-                                    end = 82.dp,
-                                    bottom = bottomInset + 20.dp,
+                                    end = 76.dp,
+                                    bottom = bottomPad + 36.dp,
                                 ),
                             item = item,
                             info = info,
+                            published = item.uploaded?.takeIf { it.isNotBlank() }
+                                ?: info?.let { YouTube.uploadedText(it.textualUploadDate, it.uploadDate) },
                             subscribed = subscribed,
                             onSubscribe = {
                                 if (!requireSignIn()) return@ShortsDetails
@@ -966,7 +1198,7 @@ fun ShortsScreen(
                                 Modifier
                                     .align(Alignment.BottomStart)
                                     .fillMaxWidth()
-                                    .padding(bottom = bottomInset + 2.dp)
+                                    .padding(bottom = bottomPad + 4.dp)
                                     .height(20.dp)
                                     .pointerInput(duration) {
                                         awaitEachGesture {
@@ -999,7 +1231,7 @@ fun ShortsScreen(
                                     },
                             ) {
                                 val y = size.height / 2f
-                                val stroke = 2.5.dp.toPx()
+                                val stroke = 2.dp.toPx()
                                 drawLine(
                                     Color.White.copy(alpha = 0.24f),
                                     Offset(0f, y),
@@ -1008,15 +1240,15 @@ fun ShortsScreen(
                                     cap = StrokeCap.Round,
                                 )
                                 drawLine(
-                                    Color.White.copy(alpha = 0.92f),
+                                    Color(0xFFFF0033),
                                     Offset(0f, y),
                                     Offset(size.width * fraction, y),
                                     strokeWidth = stroke,
                                     cap = StrokeCap.Round,
                                 )
                                 drawCircle(
-                                    Color.White,
-                                    radius = if (scrubbing) 5.5.dp.toPx() else 4.dp.toPx(),
+                                    Color(0xFFFF0033),
+                                    radius = if (scrubbing) 5.5.dp.toPx() else 3.5.dp.toPx(),
                                     center = Offset(size.width * fraction, y),
                                 )
                             }
@@ -1060,7 +1292,7 @@ fun ShortsScreen(
         if (commentsOpen) {
             CommentsPanel(
                 state = comments,
-                partialTop = 0.dp,
+                partialTop = LocalConfiguration.current.screenHeightDp.dp * 0.38f,
                 onClose = {
                     commentsOpen = false
                     resumeAfterOverlayPanel()
@@ -1070,16 +1302,165 @@ fun ShortsScreen(
             )
         }
 
-        if (downloadOpen) {
-            current?.let { short ->
-                DownloadQualitySheet(
-                    video = short,
-                    onDownloadStarted = { message ->
-                        Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+    }
+}
+
+
+// One consistent outlined icon set for Shorts, drawn with a single
+// stroke width and optical size like the original YouTube rail,
+// instead of mismatched Material glyphs.
+private enum class ShortsGlyph { Heart, Comment, Bookmark, Share, Remix, Search, More }
+
+@Composable
+private fun ShortsGlyphIcon(
+    glyph: ShortsGlyph,
+    tint: Color,
+    filled: Boolean = false,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier) {
+        val u = size.width / 24f
+        fun x(v: Float) = v * u
+        val stroke = Stroke(width = 1.9f * u, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        fun draw(path: Path, fill: Boolean = false) {
+            if (fill) drawPath(path, tint) else drawPath(path, tint, style = stroke)
+        }
+        when (glyph) {
+            ShortsGlyph.Heart -> draw(Path().apply {
+                moveTo(x(12f), x(20.3f))
+                cubicTo(x(7f), x(16.3f), x(3.6f), x(13.1f), x(3.6f), x(9.7f))
+                cubicTo(x(3.6f), x(7.1f), x(5.5f), x(5.2f), x(7.9f), x(5.2f))
+                cubicTo(x(9.5f), x(5.2f), x(11f), x(6f), x(12f), x(7.2f))
+                cubicTo(x(13f), x(6f), x(14.5f), x(5.2f), x(16.1f), x(5.2f))
+                cubicTo(x(18.5f), x(5.2f), x(20.4f), x(7.1f), x(20.4f), x(9.7f))
+                cubicTo(x(20.4f), x(13.1f), x(17f), x(16.3f), x(12f), x(20.3f))
+                close()
+            }, fill = filled)
+            ShortsGlyph.Comment -> {
+                draw(Path().apply {
+                    moveTo(x(7f), x(4.2f))
+                    lineTo(x(17f), x(4.2f))
+                    quadraticBezierTo(x(19.8f), x(4.2f), x(19.8f), x(7f))
+                    lineTo(x(19.8f), x(13.2f))
+                    quadraticBezierTo(x(19.8f), x(16f), x(17f), x(16f))
+                    lineTo(x(10.2f), x(16f))
+                    lineTo(x(5.6f), x(19.8f))
+                    lineTo(x(5.6f), x(16f))
+                    quadraticBezierTo(x(4.2f), x(16f), x(4.2f), x(13.2f))
+                    lineTo(x(4.2f), x(7f))
+                    quadraticBezierTo(x(4.2f), x(4.2f), x(7f), x(4.2f))
+                    close()
+                })
+                drawLine(tint, Offset(x(8.2f), x(8.8f)), Offset(x(15.8f), x(8.8f)), strokeWidth = 1.9f * u, cap = StrokeCap.Round)
+                drawLine(tint, Offset(x(8.2f), x(12f)), Offset(x(13.4f), x(12f)), strokeWidth = 1.9f * u, cap = StrokeCap.Round)
+            }
+            ShortsGlyph.Bookmark -> draw(Path().apply {
+                moveTo(x(6.2f), x(3.8f))
+                lineTo(x(17.8f), x(3.8f))
+                lineTo(x(17.8f), x(20.2f))
+                lineTo(x(12f), x(16.4f))
+                lineTo(x(6.2f), x(20.2f))
+                close()
+            }, fill = filled)
+            ShortsGlyph.Share -> draw(Path().apply {
+                moveTo(x(13.2f), x(4.2f))
+                lineTo(x(20.4f), x(11.2f))
+                lineTo(x(13.2f), x(18.2f))
+                lineTo(x(13.2f), x(14f))
+                cubicTo(x(8.8f), x(14f), x(5.8f), x(15.8f), x(4f), x(19.6f))
+                cubicTo(x(4.2f), x(12.8f), x(7.4f), x(9.2f), x(13.2f), x(8.6f))
+                close()
+            })
+            ShortsGlyph.Remix -> {
+                val rect = Rect(x(5.2f), x(5.2f), x(18.8f), x(18.8f))
+                draw(Path().apply { arcTo(rect, 195f, 145f, false) })
+                draw(Path().apply {
+                    moveTo(x(18.2f), x(6.1f)); lineTo(x(18.1f), x(9.9f)); lineTo(x(14.7f), x(8.7f))
+                })
+                draw(Path().apply { arcTo(rect, 15f, 145f, false) })
+                draw(Path().apply {
+                    moveTo(x(5.8f), x(17.9f)); lineTo(x(5.9f), x(14.1f)); lineTo(x(9.3f), x(15.3f))
+                })
+                drawLine(tint, Offset(x(12f), x(9.4f)), Offset(x(12f), x(14.6f)), strokeWidth = 1.9f * u, cap = StrokeCap.Round)
+                drawLine(tint, Offset(x(9.4f), x(12f)), Offset(x(14.6f), x(12f)), strokeWidth = 1.9f * u, cap = StrokeCap.Round)
+            }
+            ShortsGlyph.Search -> {
+                drawCircle(tint, radius = x(6f), center = Offset(x(10.8f), x(10.8f)), style = stroke)
+                drawLine(tint, Offset(x(15.3f), x(15.3f)), Offset(x(20f), x(20f)), strokeWidth = 1.9f * u, cap = StrokeCap.Round)
+            }
+            ShortsGlyph.More -> {
+                for (cx in listOf(5.5f, 12f, 18.5f)) {
+                    drawCircle(tint, radius = x(1.55f), center = Offset(x(cx), x(12f)))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ShortsTopBar(
+    onSearch: () -> Unit,
+    menuOpen: Boolean,
+    onMenuOpenChange: (Boolean) -> Unit,
+    disliked: Boolean,
+    onDislike: () -> Unit,
+    muted: Boolean,
+    onToggleMute: () -> Unit,
+    refreshing: Boolean,
+    onRefresh: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(WindowInsets.statusBars.asPaddingValues())
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.End,
+    ) {
+        ShortsCircleButton(ShortsGlyph.Search, "Search", onSearch)
+        Box {
+            ShortsCircleButton(
+                ShortsGlyph.More,
+                "More options",
+                { onMenuOpenChange(true) },
+                loading = refreshing,
+            )
+            DropdownMenu(
+                expanded = menuOpen,
+                onDismissRequest = { onMenuOpenChange(false) },
+            ) {
+                DropdownMenuItem(
+                    text = { Text(if (disliked) "Remove dislike" else "Dislike") },
+                    leadingIcon = {
+                        Icon(
+                            if (disliked) Icons.Rounded.ThumbDown else Icons.Outlined.ThumbDown,
+                            contentDescription = null,
+                        )
                     },
-                    onDismiss = {
-                        downloadOpen = false
-                        resumeAfterOverlayPanel()
+                    onClick = {
+                        onMenuOpenChange(false)
+                        onDislike()
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text(if (muted) "Unmute" else "Mute") },
+                    leadingIcon = {
+                        Icon(
+                            if (muted) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp,
+                            contentDescription = null,
+                        )
+                    },
+                    onClick = {
+                        onMenuOpenChange(false)
+                        onToggleMute()
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text("Load new Shorts") },
+                    enabled = !refreshing,
+                    onClick = {
+                        onMenuOpenChange(false)
+                        onRefresh()
                     },
                 )
             }
@@ -1088,74 +1469,28 @@ fun ShortsScreen(
 }
 
 @Composable
-private fun ShortsTopBar(
-    onBack: () -> Unit,
-    muted: Boolean,
-    onToggleMute: () -> Unit,
-    onSearch: () -> Unit,
-    refreshing: Boolean,
-    onRefresh: () -> Unit,
-    backdrop: Backdrop,
-    glass: GlassSpec,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(WindowInsets.statusBars.asPaddingValues())
-            .padding(horizontal = 6.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        ShortsCircleButton(Icons.AutoMirrored.Rounded.ArrowBack, "Back", onBack, backdrop, glass)
-        Spacer(Modifier.width(8.dp))
-        Text(
-            "Shorts",
-            color = Color.White,
-            fontSize = 18.sp,
-            fontWeight = FontWeight.Bold,
-        )
-        Spacer(Modifier.weight(1f))
-        ShortsCircleButton(if (muted) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp, "Sound", onToggleMute, backdrop, glass)
-        Spacer(Modifier.width(6.dp))
-        ShortsCircleButton(
-            Icons.Rounded.Refresh,
-            if (refreshing) "Loading new Shorts" else "Load new Shorts",
-            onRefresh,
-            backdrop,
-            glass,
-            loading = refreshing,
-            enabled = !refreshing,
-        )
-        Spacer(Modifier.width(6.dp))
-        ShortsCircleButton(Icons.Rounded.Search, "Search", onSearch, backdrop, glass)
-    }
-}
-
-@Composable
 private fun ShortsCircleButton(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    glyph: ShortsGlyph,
     label: String,
     onClick: () -> Unit,
-    backdrop: Backdrop,
-    glass: GlassSpec,
     loading: Boolean = false,
     enabled: Boolean = true,
 ) {
     Box(
         Modifier
-            .size(32.dp)
+            .size(44.dp)
             .pressable(enabled = enabled, onClick = onClick)
-            .clip(CircleShape)
-            .liquidGlass(backdrop, glass),
+            .clip(CircleShape),
         contentAlignment = Alignment.Center,
     ) {
         if (loading) {
             CircularProgressIndicator(
-                modifier = Modifier.size(15.dp),
+                modifier = Modifier.size(18.dp),
                 color = Color.White,
                 strokeWidth = 2.dp,
             )
         } else {
-            Icon(icon, contentDescription = label, tint = Color.White, modifier = Modifier.size(16.dp))
+            ShortsGlyphIcon(glyph, Color.White, modifier = Modifier.size(27.dp))
         }
     }
 }
@@ -1166,84 +1501,130 @@ private fun ShortsRail(
     item: VideoItem,
     info: StreamInfo?,
     liked: Boolean,
-    disliked: Boolean,
     likeCount: Long,
-    dislikes: Long,
+    commentCount: Long,
+    saved: Boolean,
     onLike: () -> Unit,
-    onDislike: () -> Unit,
     onShare: () -> Unit,
     onComments: () -> Unit,
-    onDownload: () -> Unit,
-    backdrop: Backdrop,
-    glass: GlassSpec,
+    onSave: () -> Unit,
+    onRemix: () -> Unit,
+    onOpenChannel: () -> Unit,
 ) {
+    val channel = info?.uploaderName?.ifBlank { null } ?: item.channel.ifBlank { "YouTube" }
     Column(
         modifier = modifier,
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
+        // Image rail: bare thin outlined icons, no circle background,
+        // count/label tight underneath each icon.
         ShortsAction(
-            icon = Icons.Rounded.ThumbUp,
-            label = countLabel(likeCount, I18n.t("like", "Like")),
-            tint = if (liked) Color(0xFFFF2D55) else Color.White,
+            glyph = ShortsGlyph.Heart,
+            label = countLabel(likeCount),
+            tint = if (liked) Color(0xFFFF0033) else Color.White,
+            filled = liked,
             active = liked,
-            backdrop = backdrop,
-            glass = glass,
             onClick = onLike,
         )
         ShortsAction(
-            icon = Icons.Rounded.ThumbDown,
-            label = countLabel(dislikes, I18n.t("dislike", "Dislike")),
-            tint = if (disliked) Color(0xFFFF2D55) else Color.White,
-            active = disliked,
-            backdrop = backdrop,
-            glass = glass,
-            onClick = onDislike,
+            ShortsGlyph.Comment,
+            countLabel(commentCount),
+            onClick = onComments,
         )
-        ShortsAction(Icons.Rounded.Comment, I18n.t("comments", "Comments"), backdrop = backdrop, glass = glass, onClick = onComments)
-        ShortsAction(Icons.Rounded.Download, I18n.t("download", "Download"), backdrop = backdrop, glass = glass, onClick = onDownload)
-        ShortsAction(Icons.Rounded.Share, I18n.t("share", "Share"), backdrop = backdrop, glass = glass, onClick = onShare)
+        ShortsAction(
+            glyph = ShortsGlyph.Bookmark,
+            label = "",
+            filled = saved,
+            active = saved,
+            onClick = onSave,
+        )
+        ShortsAction(ShortsGlyph.Share, "", onClick = onShare)
+        ShortsAction(ShortsGlyph.Remix, "", onClick = onRemix)
+        // Audio/channel thumbnail: small rounded square with a music
+        // badge, as at the bottom of the image rail.
+        Box(
+            Modifier
+                .size(40.dp)
+                .pressable(onClick = onOpenChannel),
+        ) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .clip(RoundedCornerShape(10.dp))
+                    .border(1.5.dp, Color.White.copy(alpha = 0.85f), RoundedCornerShape(10.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                ChannelAvatar(
+                    info?.uploaderAvatars?.maxByOrNull { it.width }?.url ?: item.avatar,
+                    channel,
+                    size = 40,
+                )
+            }
+            Box(
+                Modifier
+                    .align(Alignment.BottomEnd)
+                    .size(16.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.72f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    Icons.Rounded.MusicNote,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(11.dp),
+                )
+            }
+        }
     }
 }
 
 @Composable
 private fun ShortsAction(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    glyph: ShortsGlyph,
     label: String,
     tint: Color = Color.White,
+    filled: Boolean = false,
     active: Boolean = false,
-    backdrop: Backdrop,
-    glass: GlassSpec,
     onClick: () -> Unit,
 ) {
     val scale by animateFloatAsState(
-        targetValue = if (active) 1.16f else 1f,
-        animationSpec = spring(dampingRatio = 0.45f, stiffness = 450f),
+        targetValue = if (active) 1.18f else 1f,
+        animationSpec = spring(dampingRatio = 0.42f, stiffness = 450f),
         label = "actionScale",
     )
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Box(
-            Modifier
-                .size(38.dp)
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier
+            .pressable(onClick = onClick)
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+    ) {
+        ShortsGlyphIcon(
+            glyph,
+            tint,
+            filled = filled,
+            modifier = Modifier
+                .size(32.dp)
                 .graphicsLayer {
                     scaleX = scale
                     scaleY = scale
-                }
-                .pressable(onClick = onClick)
-                .clip(CircleShape)
-                .liquidGlass(backdrop, glass),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(20.dp))
-        }
-        Spacer(Modifier.height(3.dp))
-        Text(
-            label,
-            color = Color.White,
-            fontSize = 10.sp,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
+                },
         )
+        Spacer(Modifier.height(3.dp))
+        if (label.isEmpty()) {
+            // Reserve the count line's height so every icon keeps the
+            // same spacing whether or not YouTube provides a count.
+            Spacer(Modifier.height(16.dp))
+        } else {
+            Text(
+                label,
+                color = Color.White,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+            )
+        }
     }
 }
 
@@ -1252,6 +1633,7 @@ private fun ShortsDetails(
     modifier: Modifier,
     item: VideoItem,
     info: StreamInfo?,
+    published: String?,
     subscribed: Boolean,
     onSubscribe: () -> Unit,
     onOpenChannel: () -> Unit,
@@ -1263,14 +1645,14 @@ private fun ShortsDetails(
                 ChannelAvatar(
                     info?.uploaderAvatars?.maxByOrNull { it.width }?.url ?: item.avatar,
                     channel,
-                    size = 34,
+                    size = 36,
                 )
             }
             Spacer(Modifier.width(9.dp))
             Text(
                 channel,
                 color = Color.White,
-                fontSize = 13.5.sp,
+                fontSize = 14.sp,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -1278,60 +1660,80 @@ private fun ShortsDetails(
                     .weight(1f, fill = false)
                     .pressable(onClick = onOpenChannel),
             )
+            Spacer(Modifier.width(10.dp))
             if (!subscribed) {
-                Spacer(Modifier.width(10.dp))
                 Box(
                     Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(Color.White)
+                        .clip(CircleShape)
+                        .background(Color(0xFF3EA6FF))
                         .pressable(onClick = onSubscribe)
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                        .padding(horizontal = 11.dp, vertical = 5.dp),
                 ) {
-                    Text(I18n.t("subscribe", "Subscribe"), color = Color.Black, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Text(I18n.t("subscribe", "Subscribe"), color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
                 }
             } else {
-                Spacer(Modifier.width(10.dp))
                 Box(
                     Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .border(1.dp, Color.White.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.18f))
                         .pressable(onClick = onSubscribe)
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                        .padding(horizontal = 11.dp, vertical = 5.dp),
                 ) {
-                    Text(I18n.t("subscribed", "Subscribed"), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Text(I18n.t("subscribed", "Subscribed"), color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
         }
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(9.dp))
         Text(
             info?.name?.ifBlank { null } ?: item.title,
             color = Color.White,
-            fontSize = 14.sp,
+            fontSize = 14.5.sp,
             lineHeight = 19.sp,
             fontWeight = FontWeight.Medium,
-            maxLines = 2,
+            maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        Spacer(Modifier.height(7.dp))
+        Spacer(Modifier.height(8.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Rounded.MusicNote, contentDescription = null, tint = Color.White.copy(alpha = 0.9f), modifier = Modifier.size(14.dp))
-            Spacer(Modifier.width(5.dp))
-            Text(
-                "Shorts",
-                color = Color.White.copy(alpha = 0.85f),
-                fontSize = 11.5.sp,
-                fontWeight = FontWeight.SemiBold,
-            )
+            Box(
+                Modifier
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = 0.16f))
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        Icons.Rounded.MusicNote,
+                        contentDescription = null,
+                        tint = Color.White.copy(alpha = 0.92f),
+                        modifier = Modifier.size(13.dp),
+                    )
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        "Shorts",
+                        color = Color.White.copy(alpha = 0.92f),
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                    )
+                    if (!published.isNullOrBlank()) {
+                        Text(
+                            "  ·  $published",
+                            color = Color.White.copy(alpha = 0.8f),
+                            fontSize = 11.5.sp,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
         }
     }
 }
 
-@Composable
-private fun countLabel(value: Long, fallback: String = "Like"): String = when {
-    value < 0 -> fallback
+private fun countLabel(value: Long): String = when {
+    value < 0 -> ""
     value >= 1_000_000 -> String.format("%.1fM", value / 1_000_000f).replace(".0M", "M")
     value >= 1_000 -> String.format("%.1fK", value / 1_000f).replace(".0K", "K")
-    value <= 0 -> fallback
     else -> value.toString()
 }
 
@@ -1361,6 +1763,7 @@ private fun ShortsVideo(player: ExoPlayer, modifier: Modifier = Modifier) {
             9f / 16f
         }
         val containerRatio = if (maxHeight.value > 0f) maxWidth / maxHeight else ratio
+        // Fit the whole Short centered on screen (no crop pushing it high).
         val videoWidth = if (ratio >= containerRatio) maxWidth else maxHeight * ratio
         val videoHeight = if (ratio >= containerRatio) maxWidth / ratio else maxHeight
         AndroidView(
@@ -1392,14 +1795,14 @@ private class ShortsPreloader(context: Context) {
     private val loadControl = DefaultLoadControl.Builder()
         .setAllocator(DefaultAllocator(true, 64 * 1024))
         .setBufferDurationsMs(
-            500,
-            6_000,
-            150,
+            4_000,
+            15_000,
             300,
+            800,
         )
         .setBackBuffer(2_000, true)
         .setPrioritizeTimeOverSizeThresholds(true)
-        .setTargetBufferBytes(12 * 1024 * 1024)
+        .setTargetBufferBytes(24 * 1024 * 1024)
         .build()
 
     @Volatile
@@ -1412,11 +1815,7 @@ private class ShortsPreloader(context: Context) {
             // from the current page. The immediate next Short gets the deepest
             // head start, the ones after it progressively less.
             val distance = (rank - currentIndex).coerceAtLeast(1)
-            val targetMs = when (distance) {
-                1 -> 5_000L
-                2 -> 3_000L
-                else -> 1_500L
-            }
+            val targetMs = 4_000L
             DefaultPreloadManager.PreloadStatus.specifiedRangeLoaded(targetMs)
         },
     )
@@ -1427,7 +1826,21 @@ private class ShortsPreloader(context: Context) {
     private val manager = builder.build()
 
     val player: ExoPlayer = builder.buildExoPlayer(
-        ExoPlayer.Builder(context).setBandwidthMeter(PlaybackBandwidth.get()),
+        ExoPlayer.Builder(context)
+            .setBandwidthMeter(PlaybackBandwidth.get())
+            .setTrackSelector(
+                DefaultTrackSelector(
+                    context,
+                    AdaptiveTrackSelection.Factory(1_000, 20_000, 15_000, 0.85f),
+                ).apply {
+                    setParameters(
+                        buildUponParameters()
+                            .setAllowVideoMixedDecoderSupportAdaptiveness(true)
+                            .setAllowVideoNonSeamlessAdaptiveness(true)
+                            .setExceedRendererCapabilitiesIfNecessary(false),
+                    )
+                },
+            ),
     ).apply {
         videoScalingMode = C.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING
         repeatMode = Player.REPEAT_MODE_ONE
@@ -1545,13 +1958,68 @@ private fun createStreamSource(context: Context, stream: Stream, mediaId: String
 private fun shortsSource(context: Context, info: StreamInfo, mediaId: String): MediaSource? {
     val picked = StreamSelection.pickShorts(info)
 
+    // Auto/HIGH play an adaptive ladder instead of one fixed rendition: a fixed
+    // pick made from a momentary estimate stayed at 360p for the whole Short,
+    // while the ladder climbs as real throughput is measured. Auto caps at
+    // 1080p (480p on mobile data when the toggle is on); HIGH goes to 2160p.
+    val mode = QualityPreference.shortsQualityMode
+    val audio = picked.audio
+    if (
+        QualityPreference.height == null && audio != null && info.duration > 0 &&
+        (mode == PlaybackQualityMode.AUTO || mode == PlaybackQualityMode.HIGH)
+    ) {
+        val maxTier = if (mode == PlaybackQualityMode.HIGH) {
+            2160
+        } else {
+            NetworkSpeed.cappedHeight(
+                1080,
+                QualityPreference.mobileCapEnabled,
+                NetworkSpeed.isOnMobileData(),
+            )
+        }
+        val ladder = StreamSelection.autoLadder(info, maxTier)
+        val manifests = ladder.mapNotNull { stream ->
+            runCatching {
+                val xml = YoutubeProgressiveDashManifestCreator.fromProgressiveStreamingUrl(
+                    stream.content, stream.itagItem!!, info.duration,
+                )
+                DashManifestParser().parse(
+                    Uri.parse(stream.content), ByteArrayInputStream(xml.toByteArray()),
+                )
+            }.getOrNull()
+        }
+        if (manifests.size >= 2) {
+            val representations =
+                manifests.map { it.getPeriod(0).adaptationSets[0].representations[0] }
+            val base = manifests.first()
+            val manifest = DashManifest(
+                base.availabilityStartTimeMs, base.durationMs, base.minBufferTimeMs, false,
+                C.TIME_UNSET, C.TIME_UNSET, C.TIME_UNSET, C.TIME_UNSET, null, null, null, null,
+                listOf(
+                    Period(
+                        "0", 0,
+                        listOf(
+                            AdaptationSet(
+                                0, C.TRACK_TYPE_VIDEO, representations,
+                                emptyList(), emptyList(), emptyList(),
+                            ),
+                        ),
+                    ),
+                ),
+            )
+            val mediaItem = MediaItem.Builder().setMediaId(mediaId).build()
+            val videoSource = DashMediaSource.Factory(MediaCache.dataSourceFactory(context))
+                .createMediaSource(manifest, mediaItem)
+            return MergingMediaSource(videoSource, createStreamSource(context, audio, mediaId))
+        }
+    }
+
     val muxed = picked.muxed
     if (muxed != null && !muxed.content.isNullOrBlank()) {
         return createStreamSource(context, muxed, mediaId)
     }
 
     val video = picked.video
-    val audio = picked.audio
     if (video != null && audio != null && !video.content.isNullOrBlank() && !audio.content.isNullOrBlank()) {
         val videoSource = createStreamSource(context, video, mediaId)
         val audioSource = createStreamSource(context, audio, mediaId)

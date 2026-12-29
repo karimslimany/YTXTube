@@ -1,6 +1,8 @@
 package com.tensei.ytxtube
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.upstream.BandwidthMeter
 import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
@@ -14,13 +16,18 @@ import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
  * on Wi-Fi it often reports hundreds of megabits while the internet connection behind it
  * is far slower.
  *
- * The initial estimate is deliberately conservative. ExoPlayer's adaptive selector starts
- * from it and climbs as measurements arrive, so a fast connection reaches high quality
- * within a couple of seconds while a slow one never starts on a rendition it cannot feed.
+ * The last measured estimate is persisted and reused as the next session's starting
+ * point, so a connection that proved it can feed 1080p does not restart every video
+ * (and every Short) from a low guess and climb again. A wide sliding window keeps one
+ * slow segment from poisoning the estimate.
  */
 @OptIn(UnstableApi::class)
 object PlaybackBandwidth {
-    private const val INITIAL_BITRATE_BPS = 2_500_000L
+    private const val DEFAULT_INITIAL_BPS = 3_500_000L
+    private const val MIN_INITIAL_BPS = 1_000_000L
+    private const val MAX_INITIAL_BPS = 16_000_000L
+    private const val PREFS = "playback_bandwidth"
+    private const val KEY_ESTIMATE_BPS = "estimate_bps"
 
     @Volatile
     private var meter: DefaultBandwidthMeter? = null
@@ -35,10 +42,29 @@ object PlaybackBandwidth {
         meter?.let { return it }
         synchronized(this) {
             meter?.let { return it }
+            val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val stored = prefs.getLong(KEY_ESTIMATE_BPS, 0L)
+            val initial = if (stored > 0L) {
+                stored.coerceIn(MIN_INITIAL_BPS, MAX_INITIAL_BPS)
+            } else {
+                DEFAULT_INITIAL_BPS
+            }
             val built = DefaultBandwidthMeter.Builder(context)
-                .setInitialBitrateEstimate(INITIAL_BITRATE_BPS)
+                .setInitialBitrateEstimate(initial)
+                .setSlidingWindowMaxWeight(4_000)
                 .setResetOnNetworkTypeChange(true)
                 .build()
+            var lastSavedAt = 0L
+            built.addEventListener(
+                Handler(Looper.getMainLooper()),
+                BandwidthMeter.EventListener { _, _, bitrateEstimate ->
+                    val now = System.currentTimeMillis()
+                    if (bitrateEstimate > 0L && now - lastSavedAt > 10_000L) {
+                        lastSavedAt = now
+                        prefs.edit().putLong(KEY_ESTIMATE_BPS, bitrateEstimate).apply()
+                    }
+                },
+            )
             meter = built
             return built
         }

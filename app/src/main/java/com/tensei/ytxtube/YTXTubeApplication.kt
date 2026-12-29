@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Context
 import coil.ImageLoader
 import coil.ImageLoaderFactory
+import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import com.tensei.ytxtube.potoken.PoTokenGenerator
 import org.schabi.newpipe.extractor.NewPipe
@@ -39,6 +40,7 @@ class YTXTubeApplication : Application(), ImageLoaderFactory {
         HdrSupport.init(this)
         QualityPreference.init(this)
         PlaybackSpeed.init(this)
+        PlaybackPresets.init(this)
         AudioOnly.init(this)
         AudioTrackPreference.init(this)
         CaptionPreference.init(this)
@@ -47,15 +49,25 @@ class YTXTubeApplication : Application(), ImageLoaderFactory {
         PipSettings.init(this)
         MiniPlayerSettings.init(this)
         ShortsSuggestionSettings.init(this)
+        PowerSaver.init(this)
+        SessionStore.init(this)
         ResumeStore.init(this)
+        HiddenStore.init(this)
+        QueueStore.init(this)
         Account.init(this)
-        SponsorBlock.init(this)
-        SearchHistory.init(this)
-        Downloads.init(this)
+        // Cold start: not needed for the first frame; init off the main
+        // thread. Each is idempotent and first use happens well after start.
+        Thread({
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
+            runCatching { NewVideoAlerts.init(this) }
+            runCatching { SponsorBlock.init(this) }
+            runCatching { SearchHistory.init(this) }
+            runCatching { Downloads.init(this) }
+        }, "ytx-bg-init").start()
 
         getSystemService(android.net.ConnectivityManager::class.java)?.registerDefaultNetworkCallback(
             object : android.net.ConnectivityManager.NetworkCallback() {
-                private var last: android.net.Network? = null
+                @Volatile private var last: android.net.Network? = null
                 override fun onAvailable(network: android.net.Network) {
                     if (last != null && last != network) StreamCache.invalidateAll()
                     last = network
@@ -67,6 +79,19 @@ class YTXTubeApplication : Application(), ImageLoaderFactory {
 
     override fun newImageLoader(): ImageLoader = ImageLoader.Builder(this)
         .crossfade(180)
-        .memoryCache { MemoryCache.Builder(this).maxSizePercent(0.25).build() }
+        // Share Net's client: one connection pool/dispatcher/cache.
+        .okHttpClient { Net.client }
+        .memoryCache {
+            val lowRam = runCatching {
+                getSystemService(android.app.ActivityManager::class.java)?.isLowRamDevice == true
+            }.getOrDefault(false)
+            MemoryCache.Builder(this).maxSizePercent(if (lowRam) 0.15 else 0.25).build()
+        }
+        .diskCache {
+            DiskCache.Builder()
+                .directory(cacheDir.resolve("image_cache"))
+                .maxSizeBytes(50L * 1024 * 1024)
+                .build()
+        }
         .build()
 }

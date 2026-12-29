@@ -152,13 +152,71 @@ class PipController(private val activity: ComponentActivity) {
     val supported = activity.packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
 
     var videoBounds: Rect? = null
+    var playing: Boolean = true
+        private set
 
+    fun setPlaying(value: Boolean) {
+        if (playing == value) return
+        playing = value
+        if (active && supported) {
+            runCatching {
+                activity.setPictureInPictureParams(
+                    PictureInPictureParams.Builder()
+                        .setActions(listOf(audioOnlyAction(), previousAction(), nextAction()))
+                        .build(),
+                )
+            }
+        }
+    }
+
+
+    fun audioOnlyAction(): android.app.RemoteAction {
+        val intent = android.content.Intent(MainActivity.ACTION_PIP_AUDIO_ONLY).setPackage(activity.packageName)
+        val pending = android.app.PendingIntent.getBroadcast(
+            activity, 7, intent,
+            android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE,
+        )
+        return android.app.RemoteAction(
+            android.graphics.drawable.Icon.createWithResource(activity, R.drawable.ic_headphones),
+            "Audio only", "Audio only", pending,
+        )
+    }
+
+    fun nextAction(): android.app.RemoteAction {
+        val intent = android.content.Intent(MainActivity.ACTION_PIP_NEXT).setPackage(activity.packageName)
+        val pending = android.app.PendingIntent.getBroadcast(
+            activity, 8, intent,
+            android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE,
+        )
+        return android.app.RemoteAction(
+            android.graphics.drawable.Icon.createWithResource(activity, R.drawable.ic_skip_next),
+            "Next", "Next video", pending,
+        )
+    }
+
+    fun previousAction(): android.app.RemoteAction {
+        val intent = android.content.Intent(MainActivity.ACTION_PIP_PREVIOUS).setPackage(activity.packageName)
+        val pending = android.app.PendingIntent.getBroadcast(
+            activity, 9, intent,
+            android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE,
+        )
+        return android.app.RemoteAction(
+            android.graphics.drawable.Icon.createWithResource(
+                activity,
+                if (playing) R.drawable.ic_pause else R.drawable.ic_play_pause,
+            ),
+            if (playing) "Pause" else "Play",
+            if (playing) "Pause" else "Play",
+            pending,
+        )
+    }
 
     fun enter(videoAspect: Float): Boolean {
         if (!supported) return false
 
         val ratio = videoAspect.coerceIn(0.42f, 2.38f)
         val params = PictureInPictureParams.Builder()
+            .setActions(listOf(audioOnlyAction(), previousAction(), nextAction()))
             .setAspectRatio(Rational((ratio * 1000).toInt(), 1000))
             .apply {
                 videoBounds?.let { b -> setSourceRectHint(android.graphics.Rect(b.left.toInt(), b.top.toInt(), b.right.toInt(), b.bottom.toInt())) }
@@ -171,6 +229,7 @@ class PipController(private val activity: ComponentActivity) {
         if (!supported) return
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
             val builder = PictureInPictureParams.Builder()
+                .setActions(listOf(audioOnlyAction(), previousAction(), nextAction()))
                 .setAutoEnterEnabled(enabled)
             if (enabled) {
                 val ratio = videoAspect.coerceIn(0.42f, 2.38f)

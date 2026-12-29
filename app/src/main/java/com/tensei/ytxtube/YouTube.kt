@@ -1,6 +1,8 @@
 package com.tensei.ytxtube
 
 import android.content.Context
+import android.media.MediaCodecList
+import android.os.Build
 import android.content.SharedPreferences
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
@@ -13,7 +15,6 @@ import org.schabi.newpipe.extractor.Image
 import org.schabi.newpipe.extractor.MediaFormat
 import org.schabi.newpipe.extractor.Page
 import org.schabi.newpipe.extractor.channel.ChannelInfo
-import org.schabi.newpipe.extractor.channel.tabs.ChannelTabInfo
 import org.schabi.newpipe.extractor.channel.tabs.ChannelTabs
 import org.schabi.newpipe.extractor.kiosk.KioskInfo
 import org.schabi.newpipe.extractor.linkhandler.ListLinkHandler
@@ -265,7 +266,8 @@ object YouTube {
             likes = info.likeCount,
             subscribers = info.uploaderSubscriberCount,
             related = info.relatedItems.filterIsInstance<StreamInfoItem>().mapNotNull { it.toVideoItem() }.let { list ->
-                if (list.isNotEmpty()) list else fetchFallbackRelated(id, info.name)
+                if (list.size >= 80) list
+                else (list + fetchFallbackRelated(id, info.name)).distinctBy { it.id }.filter { it.id != id }
             },
             playable = picked.isPlayable,
             quality = picked.playedHeight?.let { "${it}p${if (picked.hdr) " HDR" else ""}" }
@@ -280,6 +282,34 @@ object YouTube {
     private suspend fun fetchFallbackRelated(id: String, title: String): List<VideoItem> {
         val parsed = runCatching {
             val next = InnerTube.postAny("next", org.json.JSONObject().put("videoId", id))
+            // Current WEB /next returns lockupViewModel items, not the old
+            // compactVideoRenderer; parseFeed already understands both.
+            val fromFeed = InnerTube.parseFeed(next, includeShorts = false).videos
+                .filter { it.id != id }.toMutableList()
+            // Follow the secondary-results continuation for a full list.
+            var token: String? = null
+            next.walk { key, obj ->
+                if (token == null && key == "continuationCommand") {
+                    token = obj.optString("token").ifBlank { null }
+                }
+            }
+            var rounds = 0
+            while (token != null && fromFeed.size < 80 && rounds < 6) {
+                rounds++
+                val more = runCatching {
+                    InnerTube.postAny("next", org.json.JSONObject().put("continuation", token))
+                }.getOrNull() ?: break
+                fromFeed += InnerTube.parseFeed(more, includeShorts = false).videos
+                    .filter { v -> v.id != id && fromFeed.none { it.id == v.id } }
+                var nextToken: String? = null
+                more.walk { key, obj ->
+                    if (nextToken == null && key == "continuationCommand") {
+                        nextToken = obj.optString("token").ifBlank { null }
+                    }
+                }
+                token = nextToken?.takeIf { it != token }
+            }
+            if (fromFeed.isNotEmpty()) return@runCatching fromFeed
             val list = mutableListOf<VideoItem>()
             next.walk { key, obj ->
                 if (key == "compactVideoRenderer" || key == "videoRenderer") {
@@ -405,7 +435,7 @@ object YouTube {
 
 
 
-    private fun uploadedText(textual: String?, date: DateWrapper?): String? {
+    fun uploadedText(textual: String?, date: DateWrapper?): String? {
         val then = date?.offsetDateTime()?.toInstant()
         if (then != null) return relativeTime(then)
         if (textual != null) {
@@ -458,7 +488,7 @@ object YouTube {
 
 
 object StreamCache {
-    private const val MAX_AGE_MS = 4 * 60 * 60 * 1000L
+    private const val MAX_AGE_MS = 30 * 60 * 1000L // stream URLs are IP-bound and expire; 4h cache caused frequent 403s
     private class Entry(val info: StreamInfo, val loadedAt: Long)
     private val entries = ConcurrentHashMap<String, Entry>()
 
@@ -581,8 +611,9 @@ object QualityPreference {
     private const val KEY_SPECIFIC_SHORTS = "specific_shorts_height"
     private var prefs: SharedPreferences? = null
 
-    @Volatile
-    var height: Int? = null
+    // Compose state so the dynamic quality pill redraws the moment the
+    // viewer picks a different quality.
+    var height by mutableStateOf<Int?>(null)
         private set
 
     /** Prefer HDR when the screen and a decoder both support it. */
@@ -594,7 +625,7 @@ object QualityPreference {
      * can turn HDR off entirely — in Auto as well as for a fixed quality —
      * without pinning a resolution. Defaults on for HDR-capable devices.
      */
-    var hdrEnabled by mutableStateOf(true)
+    var hdrEnabled by mutableStateOf(false)
         private set
 
     /** HDR is only ever used when the master switch, the pick and the device all allow it. */
@@ -603,6 +634,14 @@ object QualityPreference {
     fun applyHdrEnabled(enabled: Boolean) {
         hdrEnabled = enabled
         prefs?.edit()?.putBoolean(KEY_HDR_ENABLED, enabled)?.apply()
+    }
+
+    var mobileCapEnabled by mutableStateOf(true)
+        private set
+
+    fun setMobileCap(on: Boolean) {
+        mobileCapEnabled = on
+        prefs?.edit()?.putBoolean("mobile_cap_480", on)?.apply()
     }
 
     var videoQualityMode by mutableStateOf(PlaybackQualityMode.AUTO)
@@ -631,9 +670,10 @@ object QualityPreference {
 
     fun init(context: Context) {
         prefs = context.getSharedPreferences("playback", Context.MODE_PRIVATE)
+        mobileCapEnabled = prefs?.getBoolean("mobile_cap_480", true) != false
         height = prefs?.getInt(KEY, 0)?.takeIf { it > 0 }?.takeIf { it in QUALITY_LADDER }
         hdr = prefs?.getBoolean(KEY_HDR, HdrSupport.isSupported) ?: HdrSupport.isSupported
-        hdrEnabled = prefs?.getBoolean(KEY_HDR_ENABLED, HdrSupport.isSupported) ?: HdrSupport.isSupported
+        hdrEnabled = prefs?.getBoolean(KEY_HDR_ENABLED, false) ?: false
         videoQualityMode = PlaybackQualityMode.fromKey(prefs?.getString(KEY_VIDEO_MODE, "AUTO"))
         shortsQualityMode = PlaybackQualityMode.fromKey(prefs?.getString(KEY_SHORTS_MODE, "AUTO"))
         specificVideoHeight = prefs?.getInt(KEY_SPECIFIC_VIDEO, 0)?.takeIf { it > 0 }
@@ -721,6 +761,35 @@ object StreamSelection {
 
     private const val MAX_TIER = 2160
 
+    // Hardware decoder presence decides codec preference: VP9/AV1 give the same
+    // picture for far fewer bits than AVC, but only when decoded in hardware;
+    // software decoding would trade bandwidth for heat and battery.
+    private val hwDecoders: Set<String> by lazy {
+        runCatching {
+            MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
+                .filter { !it.isEncoder }
+                .filter {
+                    Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || it.isHardwareAccelerated
+                }
+                .flatMap { it.supportedTypes.asList() }
+                .map { it.lowercase(Locale.US) }
+                .toSet()
+        }.getOrDefault(emptySet())
+    }
+
+    /** Higher is more bitrate-efficient on this device. */
+    private fun codecRank(stream: VideoStream): Int {
+        val codec = stream.codec?.lowercase(Locale.US).orEmpty()
+        return when {
+            codec.startsWith("vp9") || codec.startsWith("vp09") ->
+                if ("video/x-vnd.on2.vp9" in hwDecoders) 3 else 0
+            codec.startsWith("av01") ->
+                if ("video/av01" in hwDecoders) 2 else 0
+            codec.startsWith("avc") -> 1
+            else -> 0
+        }
+    }
+
     data class Picked(val video: VideoStream?, val audio: AudioStream?, val muxed: VideoStream?, val hlsUrl: String? = null) {
         val isPlayable get() = (video != null && audio != null) || muxed != null || !hlsUrl.isNullOrBlank()
 
@@ -752,17 +821,22 @@ object StreamSelection {
         val hls = info.hlsUrl?.ifBlank { null }
 
         fun formatRank(format: MediaFormat?) = when (format) {
-            MediaFormat.MPEG_4 -> 0
-            MediaFormat.WEBM -> 1
+            // VP9/WebM first when hardware-decoded: same quality, fewer bits.
+            MediaFormat.WEBM -> if ("video/x-vnd.on2.vp9" in hwDecoders) 0 else 1
+            MediaFormat.MPEG_4 -> if ("video/x-vnd.on2.vp9" in hwDecoders) 1 else 0
             else -> 2
         }
-        val chosen = QualityPreference.height
+        var chosen = QualityPreference.height
 
         // Auto uses the measured throughput, not the link speed: a Wi-Fi link can report
         // hundreds of megabits while the connection behind it cannot feed 4K. A manual
         // choice still wins and is honoured as the closest rendition at or below it.
         val hdr = QualityPreference.effectiveHdr
         val videoMode = QualityPreference.videoQualityMode
+        chosen = chosen ?: if (
+            QualityPreference.mobileCapEnabled && NetworkSpeed.isOnMobileData() &&
+            videoMode != PlaybackQualityMode.SPECIFIC
+        ) 480 else null
         val candidates = usableVideos(info, hdr)
         val video = when {
             chosen != null -> {
@@ -846,16 +920,19 @@ object StreamSelection {
             !it.audioTrackId.isNullOrBlank() || !it.audioTrackName.isNullOrBlank() || it.audioLocale != null
         }
         val byKey = LinkedHashMap<String, AudioStream>()
-        usable.sortedByDescending { it.averageBitrate }.forEach { stream ->
+        // Only drop untagged streams when a track is explicitly marked
+        // ORIGINAL: otherwise the untagged bucket may BE the original audio
+        // and dropping it would leave only dubs to choose from (#57).
+        val hasExplicitOriginal = usable.any { it.audioTrackType == AudioTrackType.ORIGINAL }
+        usable.sortedByDescending { maxOf(it.averageBitrate, it.bitrate) }.forEach { stream ->
             val key = audioTrackKey(stream)
-            if (named && key == "default") return@forEach
+            if (named && hasExplicitOriginal && key == "default") return@forEach
             byKey.putIfAbsent(key, stream)
         }
         return byKey.values
             .sortedWith(
                 compareBy<AudioStream> { if (it.audioTrackType == null || it.audioTrackType == AudioTrackType.ORIGINAL) 0 else 1 }
-                    .thenBy { if (it.format == MediaFormat.M4A) 0 else 1 }
-                    .thenByDescending { it.averageBitrate },
+                    .thenByDescending { maxOf(it.averageBitrate, it.bitrate) },
             )
             .map { stream ->
                 val original = stream.audioTrackType == null || stream.audioTrackType == AudioTrackType.ORIGINAL
@@ -877,27 +954,13 @@ object StreamSelection {
      * viewer explicitly chooses another track; a stale preference falls back to Original rather
      * than leaving the video silent.
      */
-    fun selectAudio(info: StreamInfo): AudioStream? {
-        val tracks = audioTracks(info)
-        if (tracks.isEmpty()) return null
-        val wanted = AudioTrackPreference.key
-        if (wanted != null) {
-            tracks.firstOrNull { it.key == wanted }?.let { return it.stream }
-            // Preferences written by the old key format carried the itag as a suffix.
-            tracks.firstOrNull { wanted.startsWith(it.key) }?.let { return it.stream }
-        } else {
-            // No explicit pick (#39): if YouTube offers an auto-dub in the
-            // app's own language, prefer it over the original — that's what
-            // the reporter asked for (e.g. Vietnamese UI → Vietnamese dub).
-            val lang = LanguageSettings.effectiveLanguageCode()
-            tracks.firstOrNull {
-                !it.isOriginal &&
-                    it.stream.audioTrackType == AudioTrackType.DUBBED &&
-                    it.stream.audioLocale?.language?.substringBefore('-') == lang
-            }?.let { return it.stream }
-        }
-        return tracks.firstOrNull { it.isOriginal }?.stream ?: tracks.first().stream
-    }
+    fun selectAudio(info: StreamInfo): AudioStream? =
+        chooseAudioTrack(
+            tracks = audioTracks(info),
+            wanted = AudioTrackPreference.key,
+            keyOf = { it.key },
+            isOriginal = { it.isOriginal },
+        )?.stream
 
     /**
      * Shorts use the original audio and the best rendition the measured connection can
@@ -905,13 +968,18 @@ object StreamSelection {
      * adaptive pair; it is usually capped at 360p/720p.
      */
     fun pickShorts(info: StreamInfo): Picked {
-        val chosen = QualityPreference.height
+        // Same 480p mobile-data cap as long videos (it was missing here,
+        // so Shorts started on the heaviest rendition on mobile data).
+        val chosen = QualityPreference.height ?: if (
+            QualityPreference.mobileCapEnabled && NetworkSpeed.isOnMobileData() &&
+            QualityPreference.shortsQualityMode != PlaybackQualityMode.SPECIFIC
+        ) 480 else null
         val hdr = QualityPreference.effectiveHdr
         fun order(): Comparator<VideoStream> =
             compareBy<VideoStream> { it.tier() }
                 .thenBy { if (hdr && HdrSupport.isHdr(it)) 1 else 0 }
                 .thenBy { it.fps }
-                .thenBy { if (it.format == MediaFormat.WEBM) 1 else 0 }
+                .thenBy { codecRank(it) }
                 .thenBy { it.bitrate }
 
         fun lowest(): Comparator<VideoStream> =
@@ -947,13 +1015,15 @@ object StreamSelection {
                     ?: candidates.maxWithOrNull(order())
             }
             else -> {
+                // Auto: cap at 1080p. A phone screen gains nothing from
+                // 1440p/2160p Shorts, but the first frame waits on it.
                 val budget = NetworkSpeed.sustainableKbps()
-                candidates.filter { it.fitsKbps(budget) }.maxWithOrNull(order())
+                candidates.filter { it.tier() <= 1080 && it.fitsKbps(budget) }.maxWithOrNull(order())
                     ?: candidates.minWithOrNull(lowest())
             }
         }
-        // Shorts honour the same audio choice as long videos (#39): the
-        // user's picked track, or a dub in the app's language when offered.
+        // Shorts honour the same audio choice as long videos: the user's
+        // explicitly picked track, otherwise the original audio (#57).
         val audio = selectAudio(info)
             ?: info.audioStreams.filter { it.isUrl }
                 .maxByOrNull { kotlin.math.max(it.averageBitrate, it.bitrate) }
@@ -1020,7 +1090,9 @@ object StreamSelection {
             .map { (_, sameTier) ->
                 sameTier.maxWith(
                     compareBy<VideoStream> { if (hdr && HdrSupport.isHdr(it)) 2 else 0 }
-                        .thenBy { it.fps * 100_000L + it.bitrate },
+                        .thenBy { codecRank(it) }
+                        .thenBy { it.fps }
+                        .thenBy { it.bitrate },
                 )
             }
             .sortedBy { it.tier() }
@@ -1106,12 +1178,14 @@ fun sharpenChannelAvatarUrl(url: String, minEdgePx: Int): String {
     val normalized = normalizeChannelAvatarUrl(url)
     val m = Regex("=s(\\d+)").find(normalized) ?: return normalized
     val current = m.groupValues[1].toIntOrNull() ?: return normalized
-    if ("/ytc/" in normalized && current > 96 && "googleusercontent.com" !in normalized) {
+    // ytc avatars are small sources: always serve the 96px variant,
+    // never upscale beyond it (blur) nor leave a tiny =s6/=s88.
+    if ("/ytc/" in normalized) {
         return normalized.replace(Regex("=s\\d+"), "=s96")
     }
     if (current >= minEdgePx) return normalized
 
-    val ceiling = if ("/ytc/" in normalized && "googleusercontent.com" !in normalized) 96 else 800
+    val ceiling = if ("/ytc/" in normalized) 96 else 800
     val edge = minOf(minEdgePx, ceiling).coerceAtLeast(current)
     return normalized.replace(Regex("=s\\d+"), "=s$edge")
 }

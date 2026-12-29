@@ -14,7 +14,6 @@
 
 -allowaccessmodification
 -repackageclasses
--optimizationpasses 5
 
 
 
@@ -22,11 +21,7 @@
 
 
 -keep class org.schabi.newpipe.extractor.** { *; }
--keep class com.grack.nanojson.** { *; }
--keep class org.jsoup.** { *; }
--dontwarn org.jsoup.**
 
--dontwarn androidx.media3.**
 
 # Release logs are not user-visible; dropping the calls also drops every format string.
 -assumenosideeffects class android.util.Log {

@@ -1,3 +1,6 @@
+import java.io.File
+import java.util.Base64
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.plugin.compose")
@@ -12,35 +15,58 @@ android {
         applicationId = "com.tensei.ytxtube"
         minSdk = 24
         targetSdk = 36
-        versionCode = 230
-        versionName = "2.3.0"
+        versionCode = 2393
+        versionName = "2.3.6.37"
     }
 
     signingConfigs {
         create("release") {
-            val keystoreFile = file("release.keystore")
-            if (keystoreFile.exists()) {
-                storeFile = keystoreFile
-                storePassword = System.getenv("KEYSTORE_PASSWORD") ?: "android"
-                keyAlias = System.getenv("KEY_ALIAS") ?: "androiddebugkey"
-                keyPassword = System.getenv("KEY_PASSWORD") ?: "android"
-                enableV1Signing = true
+            // Release signing ONLY from CI secrets. No committed keystore,
+            // no fallback passwords: build fails clearly if secrets missing.
+            val b64 = System.getenv("YTXTUBE_KEYSTORE_BASE64")?.replace(Regex("\\s"), "")
+            val ksPass = System.getenv("YTXTUBE_KEYSTORE_PASSWORD")?.trim()
+            val alias = System.getenv("YTXTUBE_KEY_ALIAS")?.trim()
+            val keyPass = System.getenv("YTXTUBE_KEY_PASSWORD")?.trim()
+            // Fail fast at configuration time, naming any missing secret
+            // (names only, never values), instead of failing at packaging.
+            val missing = listOf(
+                "YTXTUBE_KEYSTORE_BASE64" to b64,
+                "YTXTUBE_KEYSTORE_PASSWORD" to ksPass,
+                "YTXTUBE_KEY_ALIAS" to alias,
+                "YTXTUBE_KEY_PASSWORD" to keyPass,
+            ).filter { it.second.isNullOrBlank() }.map { it.first }
+            if (missing.isNotEmpty() && gradle.startParameter.taskNames.any { it.contains("Release") }) {
+                error("Missing signing secrets in CI environment: " + missing.joinToString(", "))
+            }
+            if (!b64.isNullOrBlank()) {
+                val ksFile = File(rootDir, "app/build/signing/release.jks")
+                ksFile.parentFile.mkdirs()
+                ksFile.writeBytes(Base64.getMimeDecoder().decode(b64))
+                storeFile = ksFile
+                storePassword = ksPass
+                keyAlias = alias
+                keyPassword = keyPass
+                enableV1Signing = false
                 enableV2Signing = true
                 enableV3Signing = true
             }
         }
         getByName("debug") {
-            enableV1Signing = true
+            enableV1Signing = false
             enableV2Signing = true
             enableV3Signing = true
         }
     }
 
     buildTypes {
+        debug {
+            // Side-by-side with the release install while testing fixes.
+            applicationIdSuffix = ".debug"
+        }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            signingConfig = signingConfigs.findByName("release")?.takeIf { file("release.keystore").exists() } ?: signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName("release")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -62,8 +88,8 @@ android {
 
 
     dependenciesInfo {
-        includeInApk = false
-        includeInBundle = false
+        includeInApk = true
+        includeInBundle = true
     }
 
     packaging {
@@ -88,7 +114,6 @@ android {
                 "google/**",
                 "kotlin/**",
 
-                "okhttp3/internal/publicsuffix/publicsuffixes.gz",
 
                 "org/mozilla/javascript/resources/Messages_*.properties",
 
@@ -144,4 +169,26 @@ dependencies {
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
+}
+
+// Surface failing unit tests as CI annotations so the exact test and
+// assertion are visible without downloading job logs.
+tasks.withType<Test>().configureEach {
+    addTestListener(object : org.gradle.api.tasks.testing.TestListener {
+        override fun beforeSuite(suite: org.gradle.api.tasks.testing.TestDescriptor) {}
+        override fun afterSuite(
+            suite: org.gradle.api.tasks.testing.TestDescriptor,
+            result: org.gradle.api.tasks.testing.TestResult,
+        ) {}
+        override fun beforeTest(testDescriptor: org.gradle.api.tasks.testing.TestDescriptor) {}
+        override fun afterTest(
+            testDescriptor: org.gradle.api.tasks.testing.TestDescriptor,
+            result: org.gradle.api.tasks.testing.TestResult,
+        ) {
+            if (result.resultType == org.gradle.api.tasks.testing.TestResult.ResultType.FAILURE) {
+                val msg = result.exception?.toString()?.replace("\n", " | ") ?: "unknown"
+                println("::error::FAILED ${testDescriptor.className}.${testDescriptor.name} :: $msg")
+            }
+        }
+    })
 }

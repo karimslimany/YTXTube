@@ -6,122 +6,75 @@
 
 <br/>
 
-**A lightweight (3MB) YouTube and YouTube Music client with a modern Liquid Glass UI, ad-free playback, endless personalised Shorts, synced Apple Music-style lyrics, and high-quality downloads.**
+**A lightweight (~4.25 MB) YouTube client for Android with a clean, YouTube-style interface, ad-free playback, Shorts, SponsorBlock, downloads, and background play.**
 
-[![Version](https://img.shields.io/badge/Version-2.2.0-E50914?style=flat-square&logo=android&logoColor=white)](https://github.com/Koustubh12345/YTXTube/releases/latest)
-[![Android](https://img.shields.io/badge/Android-7.0%2B-3DDC84?style=flat-square&logo=android&logoColor=white)](https://github.com/Koustubh12345/YTXTube/releases/latest)
+[![Version](https://img.shields.io/badge/Version-2.3.6.37-E50914?style=flat-square&logo=android&logoColor=white)](https://github.com/karimslimany/YTXTube/releases/latest)
+[![Android](https://img.shields.io/badge/Android-7.0%2B-3DDC84?style=flat-square&logo=android&logoColor=white)](https://github.com/karimslimany/YTXTube/releases/latest)
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPLv3-blue.svg?style=flat-square)](LICENSE)
 
 <br/>
 
-[**Download Latest APK**](https://github.com/Koustubh12345/YTXTube/releases/latest) &nbsp;•&nbsp; [**🌐 Try YTXTube Web App**](https://koustubh12345.github.io/YTXTube/)
+[**Download Latest APK**](https://github.com/karimslimany/YTXTube/releases/latest)
 
 </div>
 
 ---
 
+This is Karim's personal fork of [YTXTube](https://github.com/Koustubh12345/YTXTube), reshaped around the original YouTube look and feel: a flat bottom bar, an uncluttered player, and Shorts that match YouTube's own layout and icons.
+
 ## Features
 
-- **Liquid Glass UI** - Frosted glass aesthetic across the player, Shorts, fullscreen controls, settings, and music mini player
-- **Multilingual Support** - Multiple languages support across the entire app
-- **2 Mini Player Styles** - Modern YouTube-style floating draggable miniplayer and classic Liquid Glass dock
-- **Ad-Free Playback** - Ad-free YouTube and YouTube Music playback
-- **Personalised Shorts** - Endless Shorts feed with a one-tap fresh batch and loading animation
-- **Synced Lyrics** - Synced lyrics with an Apple Music-style animated lyric view
-- **High-Quality Downloads** - High-speed video and audio downloads up to 4K / HDR
-- **4K HDR Playback** - 4K HDR playback and customizable fixed resolution quality lock
-- **Search & Explore** - Search, channels, playlists, and community posts
+- **YouTube-style UI** - Flat, simple design matching the original app, including the Shorts player and icon column
+- **Original audio** - Videos play in their original language, never an automatic English dub
+- **Account sign-in & history** - Watch history saved to your YouTube account, not only on the device
+- **Speed & quality pills** - Dynamic rounded controls in the player; speeds 1×, 1.5×, 2×, 2.5×, 2.7×, 3×, plus long-press for 2×
+- **Smart quality** - Best quality on Wi-Fi, optional 480p cap on mobile data, adaptive bitrate for videos and Shorts
+- **Shorts** - Full-screen vertical feed with likes, comments sheet, save, share, and background audio
+- **SponsorBlock** - Automatic skipping of sponsored segments
+- **Downloads** - Video and audio downloads with a Play Next queue
 - **Background & PiP** - Background playback and Picture-in-Picture
-- **Android TV Support** - Dedicated TV mode with full D-pad remote navigation
-
----
-
-## YTXTube Website
-
-Web app to watch YouTube videos without ads or sponsors, playing videos at highest quality with no ads and HDR support.
-
-[**🌐 Open YTXTube Web App**](https://koustubh12345.github.io/YTXTube/)
-
-### Web App Screenshots
-
-**Home**
-
-![YTXTube Web - Home](docs/screenshots/web/web-home.jpg)
-
-**YT Music**
-
-![YTXTube Web - YT Music](docs/screenshots/web/web-music.jpg)
-
-**Playing a Video**
-
-![YTXTube Web - Playing a Video](docs/screenshots/web/web-watch.jpg)
-
-**Download**
-
-![YTXTube Web - Download](docs/screenshots/web/web-download.jpg)
-
-**Shorts**
-
-![YTXTube Web - Shorts](docs/screenshots/web/web-shorts.jpg)
+- **Battery & heat saver** - Always-on efficiency measures for long sessions
+- **In-app updater** - Updates straight from this fork's [releases](https://github.com/karimslimany/YTXTube/releases/latest), with release notes and SHA-256 verification
+- **Search & explore** - Search, channels, playlists, community posts, and suggested videos
 
 ---
 
 ## Download
 
-[**Download Latest APK**](https://github.com/Koustubh12345/YTXTube/releases/latest)
+[**Download Latest APK**](https://github.com/karimslimany/YTXTube/releases/latest)
 
-> **Version 2.2.0** · Android 7.0+ · One universal APK for phones, tablets, and Android TV.
+> **Version 2.3.6.37** · Android 7.0+ · ~4.25 MB · One universal APK for phones and tablets.
 
----
-
-## Screenshots
-
-<p align="center">
-  <img src="docs/screenshots/01-home.webp" width="235" alt="Home" title="Home" />
-  <img src="docs/screenshots/02-shorts.webp" width="235" alt="Shorts" title="Shorts" />
-  <img src="docs/screenshots/03-player.webp" width="235" alt="Video player" title="Video player" />
-  <img src="docs/screenshots/04-music-player.webp" width="235" alt="Music player" title="Music player" />
-</p>
-<p align="center">
-  <img src="docs/screenshots/05-lyrics.webp" width="235" alt="Lyrics" title="Lyrics" />
-  <img src="docs/screenshots/06-download-video.webp" width="235" alt="Download Quality" title="Download Quality" />
-  <img src="docs/screenshots/07-downloading.webp" width="235" alt="Downloading" title="Downloading" />
-  <img src="docs/screenshots/08-settings.webp" width="235" alt="Settings" title="Settings" />
-</p>
-
----
-
-## Join Our Community
-
-Facing issues or have suggestions for YTXTube? Join our Telegram community to report bugs, share feedback, and request new features.
-
-<p align="center">
-  <a href="https://t.me/YTXTubeDiscussion">
-    <img src="https://img.shields.io/badge/Join%20Telegram%20Community-26A5E4?style=for-the-badge&logo=telegram&logoColor=white" alt="Join Telegram Community" />
-  </a>
-</p>
-
----
-
-## Disclaimer
-
-YTXTube is an independent, open-source project and is **not affiliated with or endorsed by Google LLC or YouTube**. All content is streamed directly from YouTube's servers for personal, educational use. Provided "as is" under the GPL-3.0 license without warranty; users are responsible for complying with YouTube's Terms of Service and applicable copyright laws.
-
----
-
-## Credits
-
-Some ideas and techniques were adapted from [FlashTube](https://github.com/JustaThinker/FlashTube).
+Release builds are signed with a private key held only in GitHub Secrets; no keystore or passwords are committed to this repository. Each release publishes the APK's SHA-256 checksum in its notes.
 
 ---
 
 ## Build
 
 ```bash
+./gradlew :app:testDebugUnitTest
 ./gradlew :app:assembleRelease
 ```
 
-The release APK is written to `app/build/outputs/apk/release/app-release.apk`.
+The release APK is written to `app/build/outputs/apk/release/`. Release signing reads four environment variables (`YTXTUBE_KEYSTORE_BASE64`, `YTXTUBE_KEYSTORE_PASSWORD`, `YTXTUBE_KEY_ALIAS`, `YTXTUBE_KEY_PASSWORD`); without them the release build fails by design. Debug builds need no secrets:
+
+```bash
+./gradlew :app:assembleDebug
+```
+
+---
+
+## Credits
+
+- Upstream project: [YTXTube](https://github.com/Koustubh12345/YTXTube)
+- Extraction: [NewPipeExtractor](https://github.com/TeamNewPipe/NewPipeExtractor)
+- Some ideas and techniques were adapted from [FlashTube](https://github.com/JustaThinker/FlashTube)
+
+---
+
+## Disclaimer
+
+YTXTube is an independent, open-source project and is **not affiliated with or endorsed by Google LLC or YouTube**. All content is streamed directly from YouTube's servers for personal, educational use. Provided "as is" under the GPL-3.0 license without warranty; users are responsible for complying with YouTube's Terms of Service and applicable copyright laws.
 
 ---
 

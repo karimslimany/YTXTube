@@ -58,7 +58,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
@@ -69,7 +68,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.Request
-import org.json.JSONObject
 import java.io.File
 
 @Immutable
@@ -79,6 +77,7 @@ data class UpdateInfo(
     val notes: String,
     val apkUrl: String,
     val sizeBytes: Long,
+    val sha256: String = "",
 )
 
 /**
@@ -117,6 +116,7 @@ class UpdateState(private val scope: CoroutineScope) {
     var downloaded by mutableStateOf<File?>(null)
         private set
     var message by mutableStateOf<String?>(null)
+    var messageIsError by mutableStateOf(false)
 
     private var downloadJob: Job? = null
 
@@ -127,7 +127,10 @@ class UpdateState(private val scope: CoroutineScope) {
             val latest = withContext(Dispatchers.IO) { runCatching { fetchLatest() }.getOrNull() }
             checking = false
             if (latest == null) {
-                if (manual) message = "Couldn't check for updates. Try again in a moment."
+                if (manual) {
+                    messageIsError = true
+                    message = "Couldn't check for updates. Check your connection and try again."
+                }
                 return@launch
             }
             if (isNewer(latest.version, BuildConfig.VERSION_NAME)) {
@@ -135,6 +138,7 @@ class UpdateState(private val scope: CoroutineScope) {
                 error = null
                 visible = true
             } else if (manual) {
+                messageIsError = false
                 message = "You're on the latest version (${BuildConfig.VERSION_NAME})."
             }
         }
@@ -200,41 +204,179 @@ class UpdateState(private val scope: CoroutineScope) {
     }
 
     private fun fetchLatest(): UpdateInfo? {
+        // The releases list is ordered by creation date, and every release
+        // here shares an old created_at (the workflow reuses release
+        // objects), so the newest version can sit far down the list: the
+        // first page alone showed 2.3.6.7 while 2.3.6.14 was published,
+        // making the check falsely report "up to date". Fetch the full
+        // list and pick the highest version below. Cache-busting avoids
+        // GitHub's edge cache serving a pre-publish list.
+        val bust = System.currentTimeMillis()
         val request = Request.Builder()
-            .url("https://api.github.com/repos/Koustubh12345/YTXTube/releases/latest")
+            .url("https://api.github.com/repos/karimslimany/YTXTube/releases?per_page=100&_=$bust")
             .header("Accept", "application/vnd.github+json")
+            .header("Cache-Control", "no-cache")
             .header("User-Agent", "YTXTube/${BuildConfig.VERSION_NAME}")
             .build()
+        val fromApi = runCatching {
         Net.client.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) return null
-            val json = JSONObject(response.body?.string().orEmpty())
-            val tag = json.optString("tag_name").ifBlank { return null }
-            val version = tag.removePrefix("v").removePrefix("V").trim()
-            if (version.isBlank()) return null
-            val assets = json.optJSONArray("assets") ?: return null
-            var apkUrl: String? = null
-            var size = 0L
-            for (i in 0 until assets.length()) {
-                val asset = assets.optJSONObject(i) ?: continue
-                val name = asset.optString("name")
-                if (!name.endsWith(".apk", ignoreCase = true)) continue
-                val candidate = asset.optString("browser_download_url")
-                if (candidate.isBlank()) continue
-                if (apkUrl == null || name.equals("YTXTube.apk", ignoreCase = true)) {
-                    apkUrl = candidate
-                    size = asset.optLong("size")
+            if (!response.isSuccessful) return@use null
+            val releases = org.json.JSONArray(response.body?.string().orEmpty())
+            // Pick the highest version that actually has an installable APK,
+            // not blindly the first entry: list order/cache can lag, and a
+            // release whose asset upload is still pending must not hide an
+            // older-but-newer-than-installed update.
+            var best: UpdateInfo? = null
+            for (r in 0 until releases.length()) {
+                val json = releases.optJSONObject(r) ?: continue
+                if (json.optBoolean("draft")) continue
+                val tag = json.optString("tag_name").ifBlank { continue }
+                val version = tag.removePrefix("v").removePrefix("V").trim()
+                if (version.isBlank()) continue
+                val currentBest = best
+                if (currentBest != null && !isNewer(version, currentBest.version)) continue
+                val assets = json.optJSONArray("assets") ?: continue
+                var apkUrl: String? = null
+                var size = 0L
+                var digest = ""
+                for (i in 0 until assets.length()) {
+                    val asset = assets.optJSONObject(i) ?: continue
+                    val name = asset.optString("name")
+                    if (!name.endsWith(".apk", ignoreCase = true)) continue
+                    val candidate = asset.optString("browser_download_url")
+                    // Only ever install APKs from the project's own GitHub releases.
+                    if (!candidate.startsWith("https://github.com/karimslimany/YTXTube/releases/download/")) continue
+                    if (apkUrl == null || name.equals("Premium.apk", ignoreCase = true)) {
+                        apkUrl = candidate
+                        size = asset.optLong("size")
+                        // GitHub publishes the asset digest as "sha256:<hex>".
+                        digest = asset.optString("digest")
+                            .removePrefix("sha256:").trim().lowercase()
+                            .takeIf { it.matches(Regex("[0-9a-f]{64}")) }.orEmpty()
+                    }
+                    if (name.equals("Premium.apk", ignoreCase = true)) break
                 }
-                if (name.equals("YTXTube.apk", ignoreCase = true)) break
+                val url = apkUrl ?: continue
+                // The release body is the changelog (generated from the
+                // commits in that release by the workflow). Older releases
+                // carry a fixed generic body; treat that as no notes so
+                // the commit-subject fallback below fills real changes.
+                val bodyNotes = json.optString("body").trim()
+                    .takeUnless { it.contains("Fixed Shorts — plays instantly") }
+                    .orEmpty()
+                best = UpdateInfo(
+                    version = version,
+                    tag = tag,
+                    notes = bodyNotes,
+                    apkUrl = url,
+                    sizeBytes = size,
+                    sha256 = digest,
+                )
             }
-            val url = apkUrl ?: return null
-            return UpdateInfo(
-                version = version,
-                tag = tag,
-                notes = json.optString("body").orEmpty(),
-                apkUrl = url,
-                sizeBytes = size,
-            )
+            val found = best ?: return@use null
+            if (isNewer(found.version, BuildConfig.VERSION_NAME) && found.notes.isBlank()) {
+                found.copy(notes = latestChanges())
+            } else {
+                found
+            }
         }
+        }.getOrNull()
+        // Unauthenticated GitHub API is rate-limited per IP (60/hour), and
+        // mobile carrier NAT can exhaust that: fall back to the public
+        // releases Atom feed, which has no such limit.
+        return fromApi ?: fetchLatestFromAtom()
+    }
+
+    private fun fetchLatestFromAtom(): UpdateInfo? {
+        val request = Request.Builder()
+            .url("https://github.com/karimslimany/YTXTube/releases.atom")
+            .header("Cache-Control", "no-cache")
+            .header("User-Agent", "YTXTube/${BuildConfig.VERSION_NAME}")
+            .build()
+        return runCatching {
+            Net.client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return@use null
+                val xml = response.body?.string().orEmpty()
+                var best: UpdateInfo? = null
+                val tagPattern = Regex("/(v\\d+(?:\\.\\d+)+)")
+                // Each Atom entry carries the release body in <content>;
+                // keep it as the changelog so this fallback path shows
+                // What's New too, not just the version.
+                for (entry in xml.split("<entry>").drop(1)) {
+                    val tag = tagPattern.find(entry)?.groupValues?.get(1) ?: continue
+                    val version = tag.removePrefix("v").trim()
+                    val currentBest = best
+                    if (currentBest != null && !isNewer(version, currentBest.version)) continue
+                    val rawContent = Regex("(?s)<content[^>]*>(.*?)</content>")
+                        .find(entry)?.groupValues?.get(1).orEmpty()
+                    val notes = rawContent
+                        .replace("&lt;", "<").replace("&gt;", ">")
+                        .replace("&quot;", "\"").replace("&#39;", "'")
+                        .replace("&amp;", "&")
+                        .replace(Regex("(?i)<br\\s*/?>|</p>|</li>"), "\n")
+                        .replace(Regex("<[^>]+>"), "")
+                        .lineSequence().map { it.trim() }.filter { it.isNotBlank() }
+                        .joinToString("\n")
+                        .takeUnless { it.contains("Fixed Shorts — plays instantly") }
+                        .orEmpty()
+                    best = UpdateInfo(
+                        version = version,
+                        tag = tag,
+                        notes = notes,
+                        apkUrl = "https://github.com/karimslimany/YTXTube/releases/download/$tag/YTXTube.apk",
+                        sizeBytes = 0L,
+                    )
+                }
+                val found = best
+                if (found != null && isNewer(found.version, BuildConfig.VERSION_NAME) && found.notes.isBlank()) {
+                    found.copy(notes = latestChanges())
+                } else {
+                    found
+                }
+            }
+        }.getOrNull()
+    }
+
+    private fun latestChanges(): String {
+        val bust = System.currentTimeMillis()
+        val request = Request.Builder()
+            .url("https://api.github.com/repos/karimslimany/YTXTube/commits?sha=fix/original-audio-online-history-modern-player&per_page=8&_=$bust")
+            .header("Accept", "application/vnd.github+json")
+            .header("Cache-Control", "no-cache")
+            .header("User-Agent", "YTXTube/${BuildConfig.VERSION_NAME}")
+            .build()
+        val fromApi = runCatching {
+            Net.client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return@use ""
+                val arr = org.json.JSONArray(response.body?.string().orEmpty())
+                (0 until arr.length()).mapNotNull { i ->
+                    arr.optJSONObject(i)?.optJSONObject("commit")?.optString("message")
+                        ?.lineSequence()?.firstOrNull()?.trim()?.takeIf { it.isNotBlank() }
+                }.joinToString("\n") { "• $it" }
+            }
+        }.getOrDefault("")
+        if (fromApi.isNotBlank()) return fromApi
+        // The unauthenticated API is rate-limited per IP and carrier NAT
+        // can exhaust it, which is how the dialog ended up with no
+        // changelog at all: fall back to the branch commits Atom feed,
+        // which has no such limit.
+        val atomRequest = Request.Builder()
+            .url("https://github.com/karimslimany/YTXTube/commits/fix/original-audio-online-history-modern-player.atom")
+            .header("Cache-Control", "no-cache")
+            .header("User-Agent", "YTXTube/${BuildConfig.VERSION_NAME}")
+            .build()
+        return runCatching {
+            Net.client.newCall(atomRequest).execute().use { response ->
+                if (!response.isSuccessful) return@use ""
+                val xml = response.body?.string().orEmpty()
+                Regex("(?s)<entry>.*?<title>(.*?)</title>")
+                    .findAll(xml)
+                    .map { it.groupValues[1].trim() }
+                    .filter { it.isNotBlank() }
+                    .take(8)
+                    .joinToString("\n") { "• $it" }
+            }
+        }.getOrDefault("")
     }
 
     private suspend fun downloadApk(
@@ -243,7 +385,7 @@ class UpdateState(private val scope: CoroutineScope) {
         onProgress: (Float) -> Unit,
     ): File {
         val dir = File(context.cacheDir, "updates").apply { mkdirs() }
-        val target = File(dir, "YTXTube.apk")
+        val target = File(dir, "Premium.apk")
         if (target.exists()) target.delete()
         val request = Request.Builder()
             .url(update.apkUrl)
@@ -275,6 +417,28 @@ class UpdateState(private val scope: CoroutineScope) {
             }
         }
         if (target.length() <= 0L) error("Empty download")
+        if (update.sizeBytes > 0L && target.length() != update.sizeBytes) {
+            target.delete()
+            error("Download size mismatch")
+        }
+        // Verify SHA-256 against the digest GitHub published for the
+        // release asset before the APK ever reaches the installer. The
+        // Atom fallback carries no digest; there the size check above and
+        // the fixed github.com URL prefix are the available guards.
+        if (update.sha256.isNotBlank()) {
+            val actual = java.security.MessageDigest.getInstance("SHA-256").let { md ->
+                target.inputStream().use { input ->
+                    val buf = ByteArray(64 * 1024)
+                    var n: Int
+                    while (input.read(buf).also { n = it } > 0) md.update(buf, 0, n)
+                }
+                md.digest().joinToString("") { "%02x".format(it) }
+            }
+            if (!actual.equals(update.sha256, ignoreCase = true)) {
+                target.delete()
+                error("Download checksum mismatch")
+            }
+        }
         return target
     }
 }
@@ -339,16 +503,7 @@ fun UpdateOverlay(state: UpdateState, backdrop: Backdrop) {
                         .padding(22.dp)
                         .widthIn(max = 410.dp)
                         .clip(RoundedCornerShape(30.dp))
-                        .liquidGlass(
-                            backdrop,
-                            glassSpec(
-                                shape = RoundedCornerShape(30.dp),
-                                tint = glassFill(0.9f),
-                                blur = 26.dp,
-                                refractionHeight = 16.dp,
-                                refractionAmount = 24.dp,
-                            ),
-                        )
+                        .background(c.surfaceContainerHigh)
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
@@ -402,26 +557,18 @@ fun UpdateOverlay(state: UpdateState, backdrop: Backdrop) {
                         }
                     }
 
-                    Spacer(Modifier.height(16.dp))
-                    Text(
-                        "What's new",
-                        color = c.onSurface,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        update?.notes?.trim()?.ifBlank { RELEASE_NOTES } ?: RELEASE_NOTES,
-                        color = c.onSurface.copy(alpha = 0.92f),
-                        fontSize = 13.5.sp,
-                        lineHeight = 20.sp,
-                        maxLines = 9,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 172.dp)
-                            .verticalScroll(rememberScrollState()),
-                    )
+                    if (!update?.notes.isNullOrBlank()) {
+                        Spacer(Modifier.height(16.dp))
+                        Text("What's new", color = c.onSurface, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            update!!.notes,
+                            color = c.onSurface.copy(alpha = 0.92f),
+                            fontSize = 13.5.sp,
+                            lineHeight = 20.sp,
+                            modifier = Modifier.fillMaxWidth().heightIn(max = 220.dp).verticalScroll(rememberScrollState()),
+                        )
+                    }
 
                     state.error?.let { message ->
                         Spacer(Modifier.height(12.dp))
@@ -446,7 +593,7 @@ fun UpdateOverlay(state: UpdateState, backdrop: Backdrop) {
                         )
                         Spacer(Modifier.height(7.dp))
                         Text(
-                            "${(state.progress * 100).toInt()}% · downloading YTXTube.apk",
+                            "${(state.progress * 100).toInt()}% · downloading Premium.apk",
                             color = c.onSurfaceVariant,
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.Medium,

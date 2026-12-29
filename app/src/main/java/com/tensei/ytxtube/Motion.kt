@@ -31,7 +31,7 @@ import androidx.compose.ui.unit.dp
 
 object Motion {
     val Emphasized = CubicBezierEasing(0.2f, 0.9f, 0.2f, 1f)
-    val Morph = CubicBezierEasing(0.35f, 0f, 0.15f, 1.12f)
+    val Morph = CubicBezierEasing(0.2f, 0f, 0f, 1f)
     const val PageEnterMs = 220
     const val PageRiseMs = 280
     const val PageExitMs = 90
@@ -51,11 +51,13 @@ object Motion {
 @Composable
 fun rememberReducedMotion(): Boolean {
     val context = LocalContext.current
-    return remember(context) {
+    val systemReduced = remember(context) {
         runCatching {
             Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
         }.getOrDefault(1f) == 0f
     }
+    // Battery/heat saver also calms animations down.
+    return systemReduced || PowerSaver.active
 }
 
 /** YouTube-ish blue, visible on light, dark and video surfaces. */

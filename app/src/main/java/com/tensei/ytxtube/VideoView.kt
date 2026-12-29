@@ -18,12 +18,9 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.draggable
-import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
@@ -50,11 +47,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.VolumeMute
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AspectRatio
@@ -63,7 +59,6 @@ import androidx.compose.material.icons.rounded.BrightnessMedium
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CropFree
-import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.FastRewind
@@ -73,18 +68,15 @@ import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Pause
-import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.Repeat
-import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.Replay10
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.ZoomIn
@@ -115,6 +107,8 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
@@ -140,13 +134,10 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
-import androidx.media3.ui.compose.PlayerSurface
-import androidx.media3.ui.compose.SURFACE_TYPE_TEXTURE_VIEW
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -323,14 +314,14 @@ fun VideoContent(
     }
     Box(modifier.background(Color.Black).then(tvKeys).onGloballyPositioned { pip?.videoBounds = it.boundsInWindow() }.pointerInput(state, portraitEdgeScrub) {
         val doubleTapMs = viewConfiguration.doubleTapTimeoutMillis
-        val holdSpeedMs = Motion.HoldSpeedMs
+        val holdSpeedMs = 450L // YouTube-like hold; 580 felt broken
         coroutineScope {
 
             var seekWindow: Job? = null
             var pendingSide = 0
             var pendingAt = 0L
             awaitEachGesture {
-                val down = awaitFirstDown()
+                val down = awaitFirstDown(requireUnconsumed = false)
                 if (portraitEdgeScrub && down.position.y >= size.height - EdgeScrubTouchPadAbove.roundToPx()) {
                     return@awaitEachGesture
                 }
@@ -434,7 +425,16 @@ fun VideoContent(
                             currentView.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
                             controlsVisible = false
                             burstActive = false
-                            waitForUpOrCancellation()?.consume()
+                            // Swipe down while holding locks 2x, like YouTube.
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val change = event.changes.firstOrNull() ?: break
+                                if (!change.pressed) { change.consume(); break }
+                                if (!state.holdSpeedLocked && change.position.y - downY > 90f) {
+                                    state.lockHoldSpeed()
+                                    currentView.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+                                }
+                            }
                             state.endHoldSpeed()
                         } else {
                             waitForUpOrCancellation()?.consume()
@@ -443,6 +443,8 @@ fun VideoContent(
                     return@awaitEachGesture
                 }
                 val up = upEarly
+                // A child control (play/settings/pills) already handled this tap.
+                if (up.isConsumed) return@awaitEachGesture
                 up.consume()
                 val x = up.position.x / size.width
                 val side = if (x < 0.4f) -1 else if (x > 0.6f) 1 else 0
@@ -544,8 +546,47 @@ fun VideoContent(
         if (!scrubbing) {
             SeekBurstPill(burstSide, burstSeconds, burstTaps, burstActive, fullscreen)
         }
-        if (state.holdSpeedActive) {
-            HoldSpeedPill(Modifier.align(Alignment.TopCenter).padding(top = 12.dp).graphicsLayer { alpha = controlsAlpha() })
+        // 2x pill auto-hides: stays while the finger holds, shows briefly
+        // on lock and on cancel, then fades out even while 2x stays locked.
+        var holdPillVisible by remember { mutableStateOf(false) }
+        var holdPillCancelled by remember { mutableStateOf(false) }
+        var wasHoldLocked by remember { mutableStateOf(false) }
+        LaunchedEffect(state.holdSpeedActive, state.holdSpeedLocked) {
+            when {
+                state.holdSpeedLocked -> {
+                    wasHoldLocked = true
+                    holdPillCancelled = false
+                    holdPillVisible = true
+                    delay(1200)
+                    holdPillVisible = false
+                }
+                state.holdSpeedActive -> {
+                    holdPillCancelled = false
+                    holdPillVisible = true
+                }
+                wasHoldLocked -> {
+                    wasHoldLocked = false
+                    holdPillCancelled = true
+                    holdPillVisible = true
+                    delay(1200)
+                    holdPillVisible = false
+                    holdPillCancelled = false
+                }
+                else -> holdPillVisible = false
+            }
+        }
+        val holdPillAlpha by animateFloatAsState(
+            if (holdPillVisible) 1f else 0f, tween(250), label = "holdPillAlpha",
+        )
+        if (holdPillAlpha > 0.01f) {
+            HoldSpeedPill(
+                locked = state.holdSpeedLocked,
+                cancelled = holdPillCancelled,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 12.dp)
+                    .graphicsLayer { alpha = holdPillAlpha },
+            )
         }
         gestureHud?.let { (icon, info) ->
             GestureHUD(icon = icon, label = info.first, percent = info.second, modifier = Modifier.align(Alignment.TopCenter).padding(top = 18.dp))
@@ -592,91 +633,15 @@ fun VideoContent(
             }
             Box(Modifier.fillMaxSize().then(edge)) {
 
-                Row(
+                Box(
                     Modifier
-                        .align(Alignment.TopStart)
-                        .fillMaxWidth()
+                        .align(Alignment.TopEnd)
                         .then(if (fullscreen) Modifier.statusBarsPadding() else Modifier)
                         .padding(horizontal = 10.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    if (fullscreen) {
-                        GlassButton(Icons.AutoMirrored.Rounded.ArrowBack, "Exit fullscreen", enabled, size = 32.dp, iconSize = 20.dp, backdrop = videoBackdrop) {
-                            touched()
-                            onToggleFullscreen()
-                        }
-                        Spacer(Modifier.width(14.dp))
-                        Text(
-                            state.current?.title.orEmpty(),
-                            color = Color.White,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 15.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        // A real Minimize in fullscreen (#50): collapses to
-                        // the mini player instead of just exiting fullscreen
-                        // (which, on fixed-landscape devices, instantly
-                        // re-engaged and looked like a dead button).
-                        GlassButton(Icons.Rounded.KeyboardArrowDown, "Minimize", enabled, size = 32.dp, iconSize = 22.dp, backdrop = videoBackdrop) {
-                            touched()
-                            onCollapse()
-                        }
-                    } else {
-                        GlassButton(Icons.Rounded.KeyboardArrowDown, "Minimize", enabled, size = 32.dp, iconSize = 22.dp, backdrop = videoBackdrop) {
-                            touched()
-                            onCollapse()
-                        }
-                        Spacer(Modifier.weight(1f))
-                    }
-
-
-                    GlassButton(
-                        if (state.aspectMode == VideoAspectMode.FIT) Icons.Rounded.CropFree else Icons.Rounded.AspectRatio,
-                        when (state.aspectMode) {
-                            VideoAspectMode.FIT -> "Fill screen"
-                            VideoAspectMode.FILL -> "Stretch to fill"
-                            VideoAspectMode.STRETCH -> "Fit to screen"
-                        },
-                        enabled,
-                        size = 32.dp,
-                        iconSize = 18.dp,
-                        tinted = state.aspectMode != VideoAspectMode.FIT,
-                        backdrop = videoBackdrop,
-                    ) {
-                        touched()
-                        state.toggleZoomToFill()
-                    }
-                    Spacer(Modifier.width(10.dp))
-
-
-                    if (pip?.supported == true) {
-                        GlassButton(Icons.Rounded.PictureInPictureAlt, "Picture-in-picture", enabled, size = 32.dp, iconSize = 18.dp, backdrop = videoBackdrop) {
-                            controlsVisible = false
-                            if (!pip.enter(state.videoAspect)) state.actionMessage = "Picture-in-picture is turned off for YTXTube in Settings."
-                        }
-                        Spacer(Modifier.width(10.dp))
-                    }
-
-
                     GlassButton(Icons.Rounded.Settings, "Playback settings", enabled, size = 32.dp, iconSize = 20.dp, backdrop = videoBackdrop) {
                         touched()
                         state.sheet = PlayerSheet.Settings
-                    }
-                }
-                // Screen lock lives under the back/minimise button at the top
-                // left, out of the crowded top-right cluster.
-                Box(
-                    Modifier
-                        .align(Alignment.TopStart)
-                        .then(if (fullscreen) Modifier.statusBarsPadding() else Modifier)
-                        .padding(start = 10.dp, top = 52.dp),
-                ) {
-                    GlassButton(Icons.Rounded.Lock, "Lock screen", enabled, size = 32.dp, iconSize = 18.dp, backdrop = videoBackdrop) {
-                        touched()
-                        controlsVisible = false
-                        state.setScreenLock(true)
                     }
                 }
                 Row(
@@ -685,8 +650,8 @@ fun VideoContent(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     val skip = if (fullscreen) 50.dp else 43.dp
-                    GlassButton(Icons.Rounded.Replay10, "Back 10 seconds", enabled, size = skip, iconSize = skip * 0.6f, backdrop = videoBackdrop) {
-                        touched(); state.seekBy(-10_000)
+                    GlassButton(Icons.Rounded.SkipPrevious, "Previous video", enabled, size = skip, iconSize = skip * 0.6f, backdrop = videoBackdrop) {
+                        touched(); state.skipPrevious()
                     }
                     val playGlass = Modifier.liquidGlass(
                         videoBackdrop,
@@ -709,8 +674,8 @@ fun VideoContent(
                         backdrop = playGlass,
                         glass = true,
                     ) { touched(); state.togglePlay() }
-                    GlassButton(Icons.Rounded.Forward10, "Forward 10 seconds", enabled, size = skip, iconSize = skip * 0.6f, backdrop = videoBackdrop) {
-                        touched(); state.seekBy(10_000)
+                    GlassButton(Icons.Rounded.SkipNext, "Next video", enabled, size = skip, iconSize = skip * 0.6f, backdrop = videoBackdrop) {
+                        touched(); state.skipNext()
                     }
                 }
                 Column(
@@ -734,35 +699,29 @@ fun VideoContent(
                             color = Color.White.copy(alpha = 0.72f), fontSize = 12.sp, fontWeight = FontWeight.Bold,
                             modifier = Modifier.weight(1f),
                         )
-                        state.askSegment?.let { segment ->
-                            SkipSegmentPill(segment, enabled = true) { touched(); state.skipSegment(segment) }
-                            Spacer(Modifier.width(6.dp))
-                        }
                         if (PlayerControlSettings.showQuickControls) {
-                            GlassButton(
-                                Icons.Rounded.Speed,
-                                "Playback speed",
-                                enabled,
-                                size = 34.dp,
-                                iconSize = 20.dp,
-                                tinted = false,
+                            // Dynamic pills, YouTube-style: the button itself
+                            // shows the current speed / quality instead of a
+                            // fixed generic icon.
+                            GlassPillButton(
+                                label = state.speedLabel,
+                                badge = null,
+                                description = "Playback speed, ${state.speedLabel}",
+                                enabled = enabled,
+                                active = !PlaybackSpeed.isNormal(state.speed),
                                 backdrop = videoBackdrop,
                             ) { touched(); state.sheet = PlayerSheet.Speed }
-                            Spacer(Modifier.width(4.dp))
-                            GlassButton(
-                                Icons.Rounded.HighQuality,
-                                "Quality",
-                                enabled,
-                                size = 34.dp,
-                                iconSize = 20.dp,
-                                tinted = false,
+                            Spacer(Modifier.width(6.dp))
+                            GlassPillButton(
+                                label = state.qualityLabel,
+                                badge = null,
+                                description = "Quality, ${state.qualityLabel}",
+                                enabled = enabled,
+                                active = QualityPreference.height != null,
                                 backdrop = videoBackdrop,
                             ) { touched(); state.sheet = PlayerSheet.Quality }
-                            Spacer(Modifier.width(4.dp))
+                            Spacer(Modifier.width(6.dp))
                         }
-                        // Clear air before the fullscreen toggle so it
-                        // doesn't crowd the buttons beside it in landscape.
-                        Spacer(Modifier.width(12.dp))
                         GlassButton(
                             if (fullscreen) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
                             if (fullscreen) "Exit fullscreen" else "Fullscreen",
@@ -822,6 +781,7 @@ fun VideoContent(
             Scrubber(
                 segments = segments,
                 positionMs = state.positionMs,
+                chapterStarts = state.chapters.map { it.startMs },
                 bufferedMs = state.bufferedMs,
                 durationMs = state.durationMs,
                 enabled = interactive,
@@ -848,6 +808,33 @@ fun VideoContent(
             )
         }
         if (scrubbing && scrubPreviewMs != null) {
+            val chapter = Chapters.at(state.chapters, scrubPreviewMs)
+            val hapticView = androidx.compose.ui.platform.LocalView.current
+            var lastChapter by remember { mutableStateOf<String?>(null) }
+            LaunchedEffect(chapter?.title) {
+                if (chapter != null && lastChapter != null && lastChapter != chapter.title) {
+                    hapticView.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
+                }
+                lastChapter = chapter?.title
+            }
+            if (chapter != null) {
+                Box(
+                    Modifier
+                        .align(Alignment.Center)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.72f))
+                        .padding(horizontal = 20.dp, vertical = 12.dp)
+                        .zIndex(12f),
+                ) {
+                    Text(
+                        chapter.title + "  " + formatDuration(scrubPreviewMs),
+                        color = Color.White,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                    )
+                }
+            }
             Box(
                 Modifier
                     .align(Alignment.BottomCenter)
@@ -1051,18 +1038,28 @@ fun FullscreenPlayer(state: PlayerState, onExit: () -> Unit, onMinimize: () -> U
 }
 
 @Composable
-private fun HoldSpeedPill(modifier: Modifier = Modifier) {
-    Text(
-        "2×",
-        color = Color.White,
-        fontSize = 13.sp,
-        fontWeight = FontWeight.Black,
-        lineHeight = 13.sp,
+private fun HoldSpeedPill(locked: Boolean, cancelled: Boolean = false, modifier: Modifier = Modifier) {
+    // Visual indicator only: lock/unlock is by gesture (swipe down while
+    // holding to lock, long-press again to cancel), never by tapping this.
+    Row(
         modifier = modifier
             .clip(CircleShape)
             .background(Color.Black.copy(alpha = 0.55f))
-            .padding(horizontal = 12.dp, vertical = 4.dp),
-    )
+            .padding(horizontal = 12.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            when {
+                cancelled -> "2× off"
+                locked -> "2×"
+                else -> "2× · Swipe down to lock"
+            },
+            color = Color.White,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Black,
+            lineHeight = 13.sp,
+        )
+    }
 }
 
 
@@ -1190,9 +1187,9 @@ private fun QualityRow(title: String, subtitle: String?, selected: Boolean, onCl
             .fillMaxWidth()
             .pressable(pressedScale = 0.98f, onClick = onClick)
             .padding(vertical = 2.dp)
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(20.dp))
             .background(if (selected) c.primaryContainer else Color.Transparent)
-            .padding(horizontal = 12.dp, vertical = 7.dp),
+            .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
@@ -1426,13 +1423,18 @@ private fun PlayerSettingItem(
             .fillMaxWidth()
             .then(if (onClick != null) Modifier.pressable(pressedScale = 0.98f, onClick = onClick) else Modifier)
             .padding(vertical = 3.dp)
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(22.dp))
             .background(c.surfaceContainerHigh.copy(alpha = 0.5f))
-            .padding(horizontal = 14.dp, vertical = 11.dp),
+            .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Icon(icon, null, tint = c.primary, modifier = Modifier.size(20.dp))
-        Spacer(Modifier.width(14.dp))
+        Box(
+            Modifier.size(38.dp).clip(CircleShape).background(c.surfaceContainerHighest),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(icon, null, tint = c.onSurface, modifier = Modifier.size(20.dp))
+        }
+        Spacer(Modifier.width(12.dp))
         Text(title, fontWeight = FontWeight.SemiBold, fontSize = 14.5.sp, color = c.onSurface, modifier = Modifier.weight(1f))
         Text(value, fontWeight = FontWeight.Medium, fontSize = 13.sp, color = c.onSurfaceVariant)
     }
@@ -1490,6 +1492,75 @@ private fun GlassButton(
             ),
         contentAlignment = Alignment.Center,
     ) { Icon(icon, description, tint = Color.White, modifier = Modifier.size(iconSize)) }
+}
+
+/**
+ * Modern rounded pill button for the player: shows a live value (speed,
+ * quality) the way YouTube's player does, with an optional tiny HD/4K badge.
+ * Fully rounded (CircleShape), liquid glass like the round buttons.
+ */
+@Composable
+private fun GlassPillButton(
+    label: String,
+    badge: String?,
+    description: String,
+    enabled: Boolean,
+    active: Boolean,
+    backdrop: Backdrop?,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .height(34.dp)
+            .widthIn(min = 48.dp)
+            .semantics { contentDescription = description }
+            .pressable(enabled = enabled, onClick = onClick)
+            .clip(CircleShape)
+            .then(
+                if (backdrop != null) {
+                    Modifier.liquidGlass(
+                        backdrop,
+                        glassSpec(
+                            shape = CircleShape,
+                            tint = glassOverlayFill(if (active) 0.55f else 0.42f),
+                            blur = 16.dp,
+                            refractionHeight = 9.dp,
+                            refractionAmount = 15.dp,
+                        ),
+                    )
+                } else {
+                    Modifier.background(Color.Black.copy(alpha = if (active) 0.55f else 0.38f))
+                },
+            )
+            .padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
+    ) {
+        Text(
+            label,
+            color = Color.White,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.ExtraBold,
+            maxLines = 1,
+        )
+        if (badge != null) {
+            Spacer(Modifier.width(4.dp))
+            Box(
+                Modifier
+                    .clip(CircleShape)
+                    .background(Color.White)
+                    .padding(horizontal = 4.dp, vertical = 1.dp),
+            ) {
+                Text(
+                    badge,
+                    color = Color.Black,
+                    fontSize = 8.sp,
+                    fontWeight = FontWeight.Black,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
 }
 
 private const val SeekStepMs = 10_000L
@@ -1694,6 +1765,7 @@ private val FullscreenScrubKnobDragging = 6.dp
 @Composable
 private fun Scrubber(
     segments: List<SponsorBlock.Segment>,
+    chapterStarts: List<Long> = emptyList(),
     positionMs: Long,
     bufferedMs: Long,
     durationMs: Long,
@@ -1740,7 +1812,7 @@ private fun Scrubber(
                 val slop = viewConfiguration.touchSlop * 0.35f
                 val endInset = if (edgeToEdge) 0f else (trackHeight / 2).toPx()
                 awaitEachGesture {
-                    val down = awaitFirstDown()
+                    val down = awaitFirstDown(requireUnconsumed = false)
                     down.consume()
                     val width = (size.width - endInset * 2f).coerceAtLeast(1f)
                     var fraction = (currentPositionMs.toFloat() / duration).coerceIn(0f, 1f)
@@ -1795,6 +1867,10 @@ private fun Scrubber(
         drawRoundRect(track, Offset(left, y), Size(trackW, trackH), r)
         drawRoundRect(buffered, Offset(left, y), Size(trackW * bufferedFraction, trackH), r)
         drawRoundRect(playedColor, Offset(left, y), Size(trackW * playedFraction.coerceAtLeast(0f), trackH), r)
+        chapterStarts.forEach { start ->
+            val x = left + trackW * (start.toFloat() / duration).coerceIn(0f, 1f)
+            drawRect(Color.Black, Offset(x - 1.5f, y), Size(3f, trackH))
+        }
         segments.forEach { seg ->
             val x0 = left + trackW * (seg.startMs.toFloat() / duration).coerceIn(0f, 1f)
             val x1 = left + trackW * (seg.endMs.toFloat() / duration).coerceIn(0f, 1f)

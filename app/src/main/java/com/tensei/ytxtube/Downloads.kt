@@ -214,7 +214,19 @@ object Downloads {
         prefs.edit().remove(KEY_CUSTOM_DIR).apply()
     }
 
-    fun fileFor(name: String): File = File(dir, name)
+    // A video id is only ever [A-Za-z0-9_-]; anything else (restored or
+    // tampered state) must never reach a file path unsanitized.
+    // internal (not private) so filename sanitization is unit-tested.
+    internal fun safeId(id: String): String =
+        id.replace(Regex("[^A-Za-z0-9_-]"), "_").take(64).ifBlank { "video" }
+
+    /** Canonical-path guard: the resolved file must stay inside [dir]. */
+    fun fileFor(name: String): File {
+        val base = dir.canonicalFile
+        val candidate = File(base, name).canonicalFile
+        require(candidate.path.startsWith(base.path + File.separator)) { "Invalid download path" }
+        return candidate
+    }
 
 
     suspend fun options(id: String): List<DownloadOption> = withContext(Dispatchers.IO) {
@@ -884,7 +896,6 @@ object Downloads {
     }
 
     private const val CHUNK_BYTES = 2L * 1024 * 1024
-    private const val PARALLEL_CHUNKS = 8
 
     private fun withRange(url: String, start: Long, end: Long): String {
         val parsed = url.toHttpUrlOrNull() ?: return url
@@ -1187,21 +1198,21 @@ object Downloads {
 
 
 
-    private fun fileNameFor(video: VideoItem, height: Int, container: String = "mp4", hdr: Boolean = false): String {
+    internal fun fileNameFor(video: VideoItem, height: Int, container: String = "mp4", hdr: Boolean = false): String {
         val safe = video.title
             .replace(Regex("[\\\\/:*?\"<>|\\n\\r\\t]"), " ")
             .replace(Regex("\\s+"), " ")
             .trim()
             .take(64)
-            .ifBlank { video.id }
-        if (height == 0) return "$safe [Audio] ${video.id}.m4a"
+            .ifBlank { safeId(video.id) }
+        if (height == 0) return "$safe [Audio] ${safeId(video.id)}.m4a"
         val hdrTag = if (hdr) " HDR" else ""
         val extension = if (container == "webm") "webm" else "mp4"
-        return "$safe [${height}p$hdrTag] ${video.id}.$extension"
+        return "$safe [${height}p$hdrTag] ${safeId(video.id)}.$extension"
     }
 
     private fun workFile(task: DownloadTask, kind: String): File =
-        File(dir, "${task.videoId}_${task.height}_$kind.part")
+        fileFor("${safeId(task.videoId)}_${task.height}_$kind.part")
 
     private fun deleteWork(task: DownloadTask) {
         workFile(task, "video").delete()
@@ -1245,7 +1256,10 @@ object Downloads {
                 val height = json.optInt("height")
                 val name = json.optString("file")
 
-                if (height < 0 || name.isBlank()) continue
+                // Restored names/ids become file paths: reject anything that
+                // could escape the download directory.
+                if (height < 0 || name.isBlank() || '/' in name || '\\' in name) continue
+                if (!json.optString("id").matches(Regex("[A-Za-z0-9_-]{1,32}"))) continue
                 val status = runCatching {
                     DownloadStatus.valueOf(json.optString("status"))
                 }.getOrDefault(DownloadStatus.Paused)
@@ -1266,7 +1280,10 @@ object Downloads {
                     status = if (status == DownloadStatus.Complete) status else DownloadStatus.Paused,
                 )
                 task.thumbFile = json.optString("thumbFile")
-                    .takeIf { it.isNotBlank() && it != "null" && File(it).exists() }
+                    .takeIf {
+                        it.isNotBlank() && it != "null" && File(it).exists() &&
+                            File(it).canonicalPath.startsWith(dir.canonicalPath + File.separator)
+                    }
                 if (status == DownloadStatus.Complete && !task.file.exists()) continue
                 if (tasks.any { it.fileName == name }) continue
                 tasks.add(task)
@@ -1339,7 +1356,7 @@ object Downloads {
         runCatching {
             withContext(Dispatchers.IO) {
                 val thumbsDir = File(dir, "thumbs").apply { mkdirs() }
-                val out = File(thumbsDir, "${task.videoId}.jpg")
+                val out = File(thumbsDir, "${safeId(task.videoId)}.jpg")
                 if (!out.exists() || out.length() == 0L) {
                     val request = Request.Builder().url(url).header("User-Agent", Net.USER_AGENT).build()
                     downloadClient.newCall(request).execute().use { response ->
@@ -1364,17 +1381,3 @@ object Downloads {
 
     private class HttpStatusException(val code: Int) : IOException("HTTP $code")
 }
-
-
-fun DownloadTask.toVideoItem(): VideoItem = VideoItem(
-    id = videoId,
-    title = title,
-    channel = channel,
-    channelUrl = null,
-    thumbnail = thumbnail,
-    avatar = null,
-    durationSec = durationSec,
-    views = 0L,
-    uploaded = null,
-    localUri = localUri,
-)

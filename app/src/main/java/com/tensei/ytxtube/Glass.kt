@@ -49,14 +49,28 @@ object GlassQuality {
     var effectsSupported by mutableStateOf(deviceSupports)
         private set
 
+    private var glassEnabled = true
+    private var saverActive = false
+
     fun init(context: Context) {
         val am = context.getSystemService(ActivityManager::class.java)
         deviceSupports = isRuntimeShaderSupported() && am?.isLowRamDevice != true
-        effectsSupported = deviceSupports && GlassSettings.enabled
+        recompute()
     }
 
     fun setEnabled(enabled: Boolean) {
-        effectsSupported = deviceSupports && enabled
+        glassEnabled = enabled
+        recompute()
+    }
+
+    /** Battery/heat saver: drop the refractive shaders while it is active. */
+    fun setSaverActive(active: Boolean) {
+        saverActive = active
+        recompute()
+    }
+
+    private fun recompute() {
+        effectsSupported = deviceSupports && glassEnabled && !saverActive
     }
 }
 

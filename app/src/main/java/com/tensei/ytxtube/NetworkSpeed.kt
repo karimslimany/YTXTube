@@ -2,6 +2,8 @@ package com.tensei.ytxtube
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 
 /**
  * Small, dependency-free bandwidth estimate for the "Auto" quality mode.
@@ -23,6 +25,15 @@ object NetworkSpeed {
     fun init(context: Context) {
         manager = context.getSystemService(ConnectivityManager::class.java)
         refresh(force = true)
+        // Re-read the link estimate as soon as the default network changes
+        // (Wi-Fi <-> mobile data), so a switch is not masked by the cache.
+        runCatching {
+            manager?.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) = refresh(force = true).let { }
+                override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) =
+                    refresh(force = true).let { }
+            })
+        }
     }
 
     fun refresh(force: Boolean = false): Int {
@@ -49,8 +60,12 @@ object NetworkSpeed {
     fun sustainableKbps(): Int {
         val link = refresh()
         val measured = PlaybackBandwidth.measuredKbps()
+        // Measured throughput wins outright. The link-layer figure is NOT a ceiling:
+        // on cellular it routinely reports 1-3 Mbps on connections that actually
+        // sustain far more, and capping by it pinned playback at 360p/480p while
+        // the original app used the real throughput. Link speed is only a fallback
+        // before anything has been measured.
         val raw = when {
-            measured > 0 && link > 0 -> minOf(measured, link)
             measured > 0 -> measured
             link > 0 -> minOf(link, LINK_ONLY_CAP_KBPS)
             else -> UNKNOWN_KBPS
@@ -75,21 +90,79 @@ object NetworkSpeed {
         return TIER_KBPS[nearest] ?: 3_000
     }
 
-    /** The link-layer ceiling, used to bound adaptive ladders without capping them by a guess. */
-    fun linkHeight(): Int {
-        val kbps = refresh()
-        return when {
-            kbps <= 0 -> 1080
-            kbps < 1_500 -> 360
-            kbps < 3_000 -> 480
-            kbps < 6_000 -> 720
-            kbps < 12_000 -> 1080
-            kbps < 24_000 -> 1440
-            else -> 2160
+    fun recommendedHeight(): Int = sustainableHeight()
+
+    /**
+     * True only when traffic actually rides mobile data right now.
+     *
+     * This must NOT use [ConnectivityManager.isActiveNetworkMetered]: that flag
+     * reflects a user/system "metered" marking, not the transport. Karim's
+     * Wi-Fi is marked metered while his mobile data is not, so the 480p cap
+     * applied on Wi-Fi and lifted on data — exactly inverted. What matters is
+     * the transport of the active/default network (the one carrying traffic),
+     * so Wi-Fi + data both switched on still counts as Wi-Fi.
+     */
+    fun isOnMobileData(): Boolean = runCatching {
+        val cm = manager ?: return@runCatching false
+        val network = cm.activeNetwork ?: return@runCatching false
+        val caps = cm.getNetworkCapabilities(network) ?: return@runCatching false
+        isCellular(cm, caps)
+    }.getOrDefault(false)
+
+    private fun isCellular(cm: ConnectivityManager, caps: NetworkCapabilities): Boolean {
+        // Judge a VPN by the network underneath it, not by the tunnel.
+        // getUnderlyingNetworks() is a system API, so instead look at the
+        // other internet networks: Wi-Fi/Ethernet underneath means the
+        // tunnel rides Wi-Fi even if mobile data is also switched on.
+        val underneath = if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+            cm.allNetworks.mapNotNull { cm.getNetworkCapabilities(it) }
+                .filter {
+                    it.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                        !it.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+                }
+        } else {
+            emptyList()
         }
+        return isCellularTransport(
+            hasWifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI),
+            hasEthernet = caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET),
+            hasCellular = caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR),
+            hasVpn = caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN),
+            underneathWifiOrEthernet = underneath.any {
+                it.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                    it.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+            },
+            underneathCellular = underneath.any {
+                it.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+            },
+            meteredFallback = cm.isActiveNetworkMetered,
+        )
     }
 
-    fun recommendedHeight(): Int = sustainableHeight()
+    /** Pure transport decision behind [isOnMobileData]; unit-tested. */
+    internal fun isCellularTransport(
+        hasWifi: Boolean,
+        hasEthernet: Boolean,
+        hasCellular: Boolean,
+        hasVpn: Boolean,
+        underneathWifiOrEthernet: Boolean,
+        underneathCellular: Boolean,
+        meteredFallback: Boolean,
+    ): Boolean = when {
+        // Wi-Fi/Ethernet carrying traffic wins even if data is also on.
+        hasWifi || hasEthernet -> false
+        hasCellular -> true
+        hasVpn -> when {
+            underneathWifiOrEthernet -> false
+            underneathCellular -> true
+            else -> meteredFallback
+        }
+        else -> false
+    }
+
+    /** 480p ceiling applied only on mobile data when the user enabled it. */
+    internal fun cappedHeight(maxHeight: Int, mobileCapEnabled: Boolean, onMobileData: Boolean): Int =
+        if (mobileCapEnabled && onMobileData) minOf(maxHeight, 480) else maxHeight
 
     fun labelFor(height: Int): String = when {
         height >= 2160 -> "4K"
@@ -100,8 +173,8 @@ object NetworkSpeed {
         else -> "${height}p"
     }
 
-    private const val HEADROOM = 0.65f
-    private const val UNKNOWN_KBPS = 3_000
+    private const val HEADROOM = 0.9f
+    private const val UNKNOWN_KBPS = 8_000
     private const val LINK_ONLY_CAP_KBPS = 20_000
     private const val MIN_BUDGET_KBPS = 300
 

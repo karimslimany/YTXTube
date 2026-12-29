@@ -1,15 +1,10 @@
 package com.tensei.ytxtube
 
-import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.ui.unit.IntOffset
-import kotlin.math.roundToInt
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.ui.draw.blur
 import com.kyant.backdrop.Backdrop
 import com.kyant.backdrop.drawBackdrop
@@ -83,7 +78,6 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
-import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.MoreVert
@@ -91,7 +85,6 @@ import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.Share
@@ -123,6 +116,8 @@ import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
@@ -145,8 +140,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
-import androidx.media3.ui.compose.PlayerSurface
-import androidx.media3.ui.compose.SURFACE_TYPE_TEXTURE_VIEW
 
 
 
@@ -207,6 +200,7 @@ fun PlayerScreen(
     val top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     var descriptionOpen by remember(item.id) { mutableStateOf(false) }
+    var relatedChip by remember(item.id) { mutableStateOf("All") }
 
     val context = LocalContext.current
     var dominantColor by remember(item.id) { mutableStateOf(c.primaryContainer) }
@@ -412,9 +406,16 @@ fun PlayerScreen(
                 contentPadding = PaddingValues(bottom = bottom + 32.dp),
             ) {
                 item(key = "info") { VideoDetailsBlock(state, item, details, c, descriptionOpen, { descriptionOpen = !descriptionOpen }, isLiveStream) }
-                val related = details?.related.orEmpty()
-                if (related.isNotEmpty()) {
-                    item(key = "moreTitle") { SectionTitle("More videos") }
+                val allRelated = details?.related.orEmpty()
+                val related = when {
+                    relatedChip.startsWith("From ") -> allRelated.filter { it.channel.equals(item.channel, ignoreCase = true) }
+                    relatedChip == "Related" -> allRelated.filter { !it.channel.equals(item.channel, ignoreCase = true) }
+                    else -> allRelated
+                }
+                if (allRelated.isNotEmpty()) {
+                    item(key = "relatedChips") {
+                        RelatedChips(item.channel, relatedChip) { relatedChip = it }
+                    }
                     items(related, key = { "rel-" + it.id }) { video ->
                         Box(Modifier.padding(horizontal = 20.dp)) { VideoRow(video, onClick = { onOpen(video) }) }
                     }
@@ -579,7 +580,7 @@ private fun SubscribeButton(subscribed: Boolean, onClick: () -> Unit) {
     val reduced = rememberReducedMotion()
 
 
-    val radius by animateDpAsState(if (subscribed) 14.dp else 18.dp, if (reduced) tween(0) else spring(dampingRatio = 0.6f, stiffness = 500f), label = "subShape")
+    val radius by animateDpAsState(17.dp, if (reduced) tween(0) else spring(dampingRatio = 0.6f, stiffness = 500f), label = "subShape")
     Row(
         modifier = Modifier
             .squishOn(subscribed)
@@ -588,17 +589,17 @@ private fun SubscribeButton(subscribed: Boolean, onClick: () -> Unit) {
             .clip(RoundedCornerShape(radius))
             .background(if (subscribed) c.secondaryContainer else c.onSurface)
             .animateContentSize(spring(dampingRatio = 0.7f, stiffness = 500f))
-            .padding(horizontal = if (subscribed) 10.dp else 14.dp),
+            .padding(horizontal = if (subscribed) 9.dp else 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (subscribed) {
-            FlourishIcon(Icons.Rounded.NotificationsActive, null, active = subscribed, kind = Flourish.Ring, tint = c.onSecondaryContainer, size = 15.dp)
+            FlourishIcon(Icons.Rounded.NotificationsActive, null, active = subscribed, kind = Flourish.Ring, tint = c.onSecondaryContainer, size = 14.dp)
             Spacer(Modifier.width(5.dp))
         }
         Text(
             if (subscribed) I18n.t("subscribed", "Subscribed") else I18n.t("subscribe", "Subscribe"),
             color = if (subscribed) c.onSecondaryContainer else c.surface,
-            fontWeight = FontWeight.Bold, fontSize = 12.5.sp,
+            fontWeight = FontWeight.Bold, fontSize = 12.sp,
         )
     }
 }
@@ -621,13 +622,27 @@ private fun PlayerActions(state: PlayerState) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         AccountActions(state)
+        if (PlayerControlSettings.showQuickControls) {
+            ValuePill(
+                label = state.speedLabel,
+                badge = null,
+                active = !PlaybackSpeed.isNormal(state.speed),
+                description = "Playback speed, ${state.speedLabel}",
+            ) { state.sheet = PlayerSheet.Speed }
+            ValuePill(
+                label = state.qualityLabel,
+                badge = null,
+                active = QualityPreference.height != null,
+                description = "Quality, ${state.qualityLabel}",
+            ) { state.sheet = PlayerSheet.Quality }
+        }
         if (item != null) {
             ActionPill(
                 icon = Icons.Rounded.Download,
                 label = if (item.localUri != null) I18n.t("downloaded", "Downloaded") else I18n.t("download", "Download"),
                 active = item.localUri != null,
                 flourish = Flourish.Pop,
-                shape = RoundedCornerShape(18.dp),
+                shape = CircleShape,
                 description = "Download video",
             ) {
                 if (item.localUri != null) {
@@ -650,7 +665,7 @@ private fun PlayerActions(state: PlayerState) {
                 label = I18n.t("share", "Share"),
                 active = false,
                 flourish = Flourish.Pop,
-                shape = RoundedCornerShape(18.dp),
+                shape = CircleShape,
                 description = "Share video",
             ) {
                 val url = "https://youtu.be/${item.id}"
@@ -689,7 +704,7 @@ private fun AccountActions(state: PlayerState) {
             active = like == LikeStatus.Like,
             flourish = Flourish.Pop,
             labelRollsUp = rising,
-            shape = RoundedCornerShape(topStart = 18.dp, bottomStart = 18.dp, topEnd = 6.dp, bottomEnd = 6.dp),
+            shape = RoundedCornerShape(topStart = 19.dp, bottomStart = 19.dp, topEnd = 4.dp, bottomEnd = 4.dp),
             description = "Like",
         ) {
             state.toggleLike()
@@ -699,7 +714,7 @@ private fun AccountActions(state: PlayerState) {
             label = state.displayDislikes.takeIf { it >= 0 }?.let { formatCount(it) },
             active = like == LikeStatus.Dislike,
             flourish = Flourish.Droop,
-            shape = RoundedCornerShape(topStart = 6.dp, bottomStart = 6.dp, topEnd = 18.dp, bottomEnd = 18.dp),
+            shape = RoundedCornerShape(topStart = 4.dp, bottomStart = 4.dp, topEnd = 19.dp, bottomEnd = 19.dp),
             description = "Dislike",
         ) {
             state.toggleDislike()
@@ -710,7 +725,7 @@ private fun AccountActions(state: PlayerState) {
         label = if (state.inWatchLater) I18n.t("saved", "Saved") else I18n.t("save", "Save"),
         active = state.inWatchLater,
         flourish = Flourish.Drop,
-        shape = RoundedCornerShape(18.dp),
+        shape = CircleShape,
         description = "Save to Watch later",
     ) {
         if (signedIn) state.toggleWatchLater()
@@ -735,22 +750,64 @@ private fun ActionPill(
     Row(
         modifier = Modifier
             .squishOn(active)
-            .height(36.dp)
+            .height(38.dp)
             .pressable(onClick = onClick)
-
+            .clip(shape)
             .background(bg, shape)
             .animateContentSize(spring(dampingRatio = 0.7f, stiffness = 500f))
-            .padding(horizontal = 11.dp),
+            .padding(horizontal = 13.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        FlourishIcon(icon, description, active = active, kind = flourish, tint = tint, size = 18.dp, sparkColor = c.primary)
+        FlourishIcon(icon, description, active = active, kind = flourish, tint = tint, size = 20.dp, sparkColor = c.primary)
         if (label != null) {
             Spacer(Modifier.width(5.dp))
-            RollingText(label, tint, up = labelRollsUp, fontSize = 12.5.sp)
+            RollingText(label, tint, up = labelRollsUp, fontSize = 13.sp)
         }
     }
 }
 
+
+/**
+ * Dynamic value pill below the video (speed / quality), YouTube-style:
+ * fully rounded, shows the current value with an optional HD/4K badge.
+ */
+@Composable
+private fun ValuePill(
+    label: String,
+    badge: String?,
+    active: Boolean,
+    description: String,
+    onClick: () -> Unit,
+) {
+    val c = MaterialTheme.colorScheme
+    val bg by animateColorAsState(if (active) c.onSurface else c.surfaceContainerHigh, tween(220), label = "valuePillBg")
+    val tint by animateColorAsState(if (active) c.surface else c.onSurface, tween(220), label = "valuePillInk")
+    Row(
+        modifier = Modifier
+            .squishOn(active)
+            .height(38.dp)
+            .semantics { contentDescription = description }
+            .pressable(onClick = onClick)
+            .clip(CircleShape)
+            .background(bg, CircleShape)
+            .animateContentSize(spring(dampingRatio = 0.7f, stiffness = 500f))
+            .padding(horizontal = 13.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, color = tint, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
+        if (badge != null) {
+            Spacer(Modifier.width(5.dp))
+            Box(
+                Modifier
+                    .clip(CircleShape)
+                    .background(tint)
+                    .padding(horizontal = 4.dp, vertical = 1.dp),
+            ) {
+                Text(badge, color = bg, fontSize = 8.sp, fontWeight = FontWeight.Black, maxLines = 1)
+            }
+        }
+    }
+}
 
 @Composable
 private fun ActionMessage(state: PlayerState, modifier: Modifier) {
@@ -1534,6 +1591,7 @@ fun BitChordMusicPlayer(
         MusicTrackOptionsSheet(
             track = item,
             onPlayNext = { state.playNextMusic(item) },
+            onPlayLast = { state.playLastMusic(item) },
             onDownloadAudio = {
                 val queued = Downloads.enqueueMusic(item)
                 Toast.makeText(
@@ -1962,6 +2020,38 @@ private fun VideoDetailsBlock(
                 )
             }
         }
+        // Chapters parsed from description timestamps.
+        val chapters = remember(details?.description) {
+            val regex = Regex("""(?m)^\s*(?:\d+:\d{2}(?::\d{2})?)\s*[-–—]?\s*(.+)$""")
+            details?.description?.lineSequence()?.mapNotNull { line ->
+                val m = regex.find(line) ?: return@mapNotNull null
+                val stamp = line.trim().takeWhile { it.isDigit() || it == ':' }
+                val parts = stamp.split(':').mapNotNull { it.toLongOrNull() }
+                if (parts.size !in 2..3) return@mapNotNull null
+                val ms = parts.fold(0L) { acc, v -> acc * 60 + v } * 1000
+                val title = m.groupValues[1].trim().takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                Triple(stamp, title, ms)
+            }?.toList().orEmpty()
+        }
+        if (chapters.size >= 3) {
+            Spacer(Modifier.height(12.dp))
+            androidx.compose.foundation.lazy.LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                items(chapters.size) { i ->
+                    val (stamp, title, ms) = chapters[i]
+                    Box(
+                        Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(c.surfaceVariant.copy(alpha = 0.55f))
+                            .pressable { state.seekTo(ms) }
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                    ) {
+                        Text(title, fontWeight = FontWeight.SemiBold, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+        }
         if (descriptionOpen && details != null) {
             LinkifiedText(
                 text = details.description,
@@ -2010,5 +2100,30 @@ private fun VideoDetailsBlock(
             onOpen = { state.sheet = PlayerSheet.Comments },
             live = isLiveStream,
         )
+    }
+}
+
+@Composable
+fun RelatedChips(channel: String, selected: String, onSelect: (String) -> Unit) {
+    val c = MaterialTheme.colorScheme
+    androidx.compose.foundation.lazy.LazyRow(
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        items(listOf("All", "From $channel", "Related", "For you")) { label ->
+            val isSelected = selected == label
+            Text(
+                label,
+                fontWeight = FontWeight.Bold,
+                fontSize = 14.sp,
+                maxLines = 1,
+                color = if (isSelected) c.surface else c.onSurface,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(if (isSelected) c.onSurface else c.surfaceVariant.copy(alpha = 0.55f))
+                    .pressable { onSelect(label) }
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+            )
+        }
     }
 }

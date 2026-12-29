@@ -17,7 +17,6 @@ import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
-import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DefaultDataSource
@@ -37,19 +36,16 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
-import androidx.media3.exoplayer.source.SingleSampleMediaSource
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.LibraryResult
 import androidx.media3.session.MediaLibraryService.MediaLibrarySession
-import androidx.media3.session.MediaSessionService
 import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.MoreExecutors
 import org.schabi.newpipe.extractor.services.youtube.dashmanifestcreators.YoutubeProgressiveDashManifestCreator
 import org.schabi.newpipe.extractor.stream.Stream
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.io.ByteArrayInputStream
 import java.util.concurrent.Executors
 
@@ -61,6 +57,8 @@ import java.util.concurrent.Executors
 class PlaybackService : MediaLibraryService() {
 
     private var session: MediaLibrarySession? = null
+    private var sponsorSkipper: SponsorSkipper? = null
+    private var streamRecoverer: StreamRecoverer? = null
     private val resolver = MoreExecutors.listeningDecorator(Executors.newFixedThreadPool(2))
 
     override fun onCreate() {
@@ -80,11 +78,14 @@ class PlaybackService : MediaLibraryService() {
             .setTrackSelector(
                 DefaultTrackSelector(
                     this,
+                    // Upshift after 1 s of headroom; only downshift when the buffer
+                    // cannot cover the next 30 s, so a momentary dip on a healthy
+                    // buffer never drops quality. 0.85 of the estimate is spendable.
                     AdaptiveTrackSelection.Factory(
- 2_000,
- 25_000,
- 25_000,
- 0.9f,
+                        1_000,
+                        30_000,
+                        25_000,
+                        0.85f,
                     ),
                 ).apply {
 
@@ -104,11 +105,13 @@ class PlaybackService : MediaLibraryService() {
 
             .setLoadControl(
                 DefaultLoadControl.Builder()
-                    // Start after a quarter second, keep a 30 s runway and a 10 s rewind
-                    // buffer. The old 15 s/50 s/1 s policy is what made every open sit on
-                    // a spinner before the first frame.
+                    // Start after 1 s, keep a 20-60 s runway and a 10 s rewind buffer.
+                    // The old 2.5 s minimum buffer left the ABR no runway: any dip
+                    // forced a downshift or a stall. Playback still starts fast
+                    // because bufferForPlaybackMs stays small.
                     .setAllocator(androidx.media3.exoplayer.upstream.DefaultAllocator(true, 64 * 1024))
-                    .setBufferDurationsMs(2_500, 30_000, 250, 750)
+                    .setBufferDurationsMs(20_000, 60_000, 1_000, 2_500)
+                    .setTargetBufferBytes(if (isLowRamDevice()) 24 * 1024 * 1024 else 64 * 1024 * 1024)
                     .setBackBuffer(10_000, false)
                     .setPrioritizeTimeOverSizeThresholds(true)
                     .build(),
@@ -133,7 +136,7 @@ class PlaybackService : MediaLibraryService() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         player.setVideoFrameMetadataListener { _, releaseTimeNs, _, _ -> AvSync.onFrameReleased(releaseTimeNs) }
-        player.addListener(SponsorSkipper(player))
+        sponsorSkipper = SponsorSkipper(player).also(player::addListener)
         player.addListener(SpeedKeeper(player))
 
 
@@ -143,7 +146,7 @@ class PlaybackService : MediaLibraryService() {
                 .build()
         }
 
-        player.addListener(StreamRecoverer(player, sources, resolver))
+        streamRecoverer = StreamRecoverer(player, sources, resolver).also(player::addListener)
         resumeSaver = ResumeSaver(player).also(player::addListener)
         watchTime = WatchTimeReporter(player).also(player::addListener)
         session = MediaLibrarySession.Builder(this, player, SessionCallback())
@@ -152,6 +155,11 @@ class PlaybackService : MediaLibraryService() {
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? = session
+
+    private fun isLowRamDevice(): Boolean = runCatching {
+        val am = getSystemService(android.app.ActivityManager::class.java)
+        am?.isLowRamDevice == true || (am?.memoryClass ?: 512) <= 192
+    }.getOrDefault(false)
 
     override fun onTaskRemoved(rootIntent: Intent?) {
 
@@ -165,12 +173,16 @@ class PlaybackService : MediaLibraryService() {
     override fun onDestroy() {
         resumeSaver?.saveNow()
         watchTime?.finish()
+        sponsorSkipper?.release()
+        sponsorSkipper = null
+        streamRecoverer?.release()
+        streamRecoverer = null
         session?.run {
             player.release()
             release()
         }
         session = null
-        resolver.shutdown()
+        resolver.shutdownNow()
         super.onDestroy()
     }
 
@@ -323,10 +335,19 @@ private class StreamRecoverer(
     private val resolver: java.util.concurrent.Executor,
 ) : Player.Listener {
     private val main = Handler(Looper.getMainLooper())
+    @Volatile private var released = false
+
+    fun release() {
+        released = true
+        main.removeCallbacksAndMessages(null)
+    }
+
     private var lastId: String? = null
     private var lastPositionMs = 0L
+    private var attempts = 0
 
     override fun onPlayerError(error: PlaybackException) {
+        if (released) return
         // Recoverable: refused/expired streams, transient network failures, and
         // decoder/renderer failures (#34 — with decoder fallback enabled the
         // rebuilt player retries on a working decoder instead of freezing
@@ -344,10 +365,12 @@ private class StreamRecoverer(
         if (item.localConfiguration?.uri?.scheme == "file") return
         val id = item.mediaId
         val position = player.currentPosition
-        if (id == lastId && position < lastPositionMs + PROGRESS_MS) {
+        if (id != lastId || position >= lastPositionMs + PROGRESS_MS) attempts = 0
+        if (attempts >= MAX_ATTEMPTS) {
             Log.w("YTXTube", "stream refused again for $id at ${position / 1000}s; giving up")
             return
         }
+        attempts++
         lastId = id
         lastPositionMs = position
         Log.i("YTXTube", "playback error ${error.errorCodeName} for $id; re-extracting and resuming at ${position / 1000}s")
@@ -359,6 +382,7 @@ private class StreamRecoverer(
         resolver.execute {
             val result = runCatching { StreamCache.getOrLoad(id) }
             main.post {
+                if (released) return@post
                 StreamRecovery.recovering = null
 
                 if (player.currentMediaItem?.mediaId != id || player.playerError == null) return@post
@@ -386,123 +410,12 @@ private class StreamRecoverer(
 
     private companion object {
         const val PROGRESS_MS = 30_000L
+        const val MAX_ATTEMPTS = 3
     }
 }
 
 
 
-
-
-
-
-
-
-@OptIn(UnstableApi::class)
-private class WatchTimeReporter(private val player: ExoPlayer) : Player.Listener {
-    private val main = Handler(Looper.getMainLooper())
-    private val io = Executors.newSingleThreadExecutor()
-    private var videoId: String? = null
-    private var session: InnerTube.WatchSession? = null
-    private var startedAt = 0L
-
-    private val starts = ArrayList<Double>()
-    private val ends = ArrayList<Double>()
-
-    private var stretchFrom: Long? = null
-    private var pings = 0
-    private val tick = Runnable { onTick() }
-
-    override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-        val id = mediaItem?.mediaId?.ifBlank { null }
-
-        if (id == videoId) return
-        finish()
-        videoId = id
-        if (id == null || !Account.signedIn) return
-        startedAt = android.os.SystemClock.elapsedRealtime()
-        if (player.isPlaying) startStretch()
-        io.execute {
-            val started = runCatching { InnerTube.startWatch(id) }
-                .onFailure { Log.w("YTXTube", "watch start for $id", it) }.getOrNull()
-            main.post { if (videoId == id) session = started }
-        }
-    }
-
-    override fun onIsPlayingChanged(isPlaying: Boolean) {
-        if (videoId == null || !Account.signedIn) return
-        if (isPlaying) {
-            startStretch()
-        } else {
-            endStretch(player.currentPosition)
-            send(playing = false, final = false)
-        }
-    }
-
-    override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
-        if (stretchFrom == null) return
-        endStretch(oldPosition.positionMs)
-
-        if (oldPosition.mediaItemIndex == newPosition.mediaItemIndex && player.isPlaying) stretchFrom = newPosition.positionMs
-    }
-
-
-    fun finish() {
-        main.removeCallbacks(tick)
-        if (stretchFrom != null && player.currentMediaItem?.mediaId == videoId) endStretch(player.currentPosition)
-        stretchFrom = null
-        send(playing = false, final = true)
-        videoId = null
-        session = null
-        starts.clear(); ends.clear()
-        pings = 0
-    }
-
-    private fun startStretch() {
-        stretchFrom = player.currentPosition
-        schedule()
-    }
-
-    private fun endStretch(atMs: Long) {
-        val from = stretchFrom ?: return
-        stretchFrom = null
-        main.removeCallbacks(tick)
-        if (atMs > from + 250) { starts += from / 1000.0; ends += atMs / 1000.0 }
-    }
-
-    private fun schedule() {
-        main.removeCallbacks(tick)
-        main.postDelayed(tick, PING_DELAYS_MS.getOrElse(pings) { PING_DELAYS_MS.last() })
-    }
-
-    private fun onTick() {
-        if (!player.isPlaying) return
-        val now = player.currentPosition
-        endStretch(now)
-        stretchFrom = now
-        send(playing = true, final = false)
-        schedule()
-    }
-
-
-    private fun send(playing: Boolean, final: Boolean) {
-        val s = session ?: return
-        if (starts.isEmpty() && !final) return
-        pings++
-        val position = player.currentPosition / 1000.0
-        val elapsed = (android.os.SystemClock.elapsedRealtime() - startedAt) / 1000.0
-        val st = starts.toList()
-        val et = ends.toList()
-        starts.clear(); ends.clear()
-        io.execute {
-            runCatching { InnerTube.pingWatchtime(s, position, st, et, playing, elapsed, final) }
-                .onFailure { Log.w("YTXTube", "watch time for ${s.videoId}", it) }
-        }
-    }
-
-    private companion object {
-        val PING_DELAYS_MS = longArrayOf(10_000, 10_000, 10_000, 40_000).toList()
-    }
-}
 
 
 
@@ -516,7 +429,7 @@ private class SpeedKeeper(private val player: ExoPlayer) : Player.Listener {
         val id = mediaItem?.mediaId?.ifBlank { null } ?: return
         if (id == videoId) return
         videoId = id
-        player.setPlaybackSpeed(PlaybackSpeed.forNewVideo)
+        player.setPlaybackSpeed(PlaybackSpeed.forChannel(mediaItem.mediaMetadata.artist?.toString()) ?: PlaybackSpeed.forNewVideo)
     }
 }
 
@@ -532,12 +445,21 @@ private class SpeedKeeper(private val player: ExoPlayer) : Player.Listener {
 private class SponsorSkipper(private val player: ExoPlayer) : Player.Listener {
     private val main = Handler(Looper.getMainLooper())
     private val io = Executors.newSingleThreadExecutor()
+    @Volatile private var released = false
+
+    fun release() {
+        released = true
+        main.removeCallbacksAndMessages(null)
+        io.shutdownNow()
+    }
 
     override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+        if (released) return
         val id = mediaItem?.mediaId?.takeIf { it.isNotBlank() } ?: return
         io.execute {
             val segments = SponsorBlock.fetch(id)
             main.post {
+                if (released) return@post
                 SponsorBlock.forUi[id] = segments
 
                 if (player.currentMediaItem?.mediaId != id) return@post
@@ -553,12 +475,12 @@ private class SponsorSkipper(private val player: ExoPlayer) : Player.Listener {
     }
 
     private fun skip(videoId: String, segment: SponsorBlock.Segment) {
-
-        if (!SponsorBlock.enabled || segment.action != SponsorBlock.Action.Auto) return
+        if (released || !SponsorBlock.enabled || segment.action != SponsorBlock.Action.Auto) return
         if (player.currentMediaItem?.mediaId != videoId) return
         if (player.currentPosition > segment.endMs - 500) return
         Log.i("YTXTube", "SponsorBlock: skipping ${segment.category.key} ${segment.startMs}-${segment.endMs} in $videoId")
         ramp(from = 1f, to = 0f, durationMs = 300) {
+            if (released) return@ramp
             player.seekTo(segment.endMs)
             SponsorBlock.lastSkip = SponsorBlock.Skip(videoId, segment)
             ramp(from = 0f, to = 1f, durationMs = 450) {}
@@ -569,6 +491,7 @@ private class SponsorSkipper(private val player: ExoPlayer) : Player.Listener {
         val start = android.os.SystemClock.uptimeMillis()
         val step = object : Runnable {
             override fun run() {
+                if (released) return
                 val t = ((android.os.SystemClock.uptimeMillis() - start).toFloat() / durationMs).coerceIn(0f, 1f)
                 player.volume = from + (to - from) * t
                 if (t < 1f) main.postDelayed(this, 16) else then()
@@ -648,7 +571,7 @@ private class YouTubeMediaSourceFactory(context: Context) : MediaSource.Factory 
         if (useAdaptive && picked.audio != null) {
             val adaptive = adaptiveVideo(info, mediaItem)
             if (adaptive != null) {
-                Log.i("YTXTube", "media source ${mediaItem.mediaId}: adaptive video ($qualityMode) up to ${if (qualityMode == PlaybackQualityMode.HIGH) 2160 else NetworkSpeed.linkHeight()}p + audio itag ${picked.audio.itag}")
+                Log.i("YTXTube", "media source ${mediaItem.mediaId}: adaptive video ($qualityMode) + audio itag ${picked.audio.itag}")
                 return MergingMediaSource(true, true, adaptive, source(picked.audio, info.duration, mediaItem))
             }
         }
@@ -681,11 +604,15 @@ private class YouTubeMediaSourceFactory(context: Context) : MediaSource.Factory 
 
     private fun adaptiveVideo(info: org.schabi.newpipe.extractor.stream.StreamInfo, mediaItem: MediaItem): MediaSource? {
         val durationSec = info.duration.takeIf { it > 0 } ?: return null
-        // Build the ladder up to what the link itself could carry and let ExoPlayer's
-        // bandwidth meter choose the starting rung. It starts conservatively and climbs
-        // as real throughput is measured, so fast connections still reach high quality.
-        // HIGH mode (#48) ignores the link estimate and ladders to the best tier.
-        val maxTier = if (QualityPreference.videoQualityMode == PlaybackQualityMode.HIGH) 2160 else NetworkSpeed.linkHeight()
+        // Build the full ladder and let ExoPlayer's bandwidth meter choose the rung
+        // from measured throughput. The ladder used to be capped by the link-layer
+        // speed, which on cellular reports far below the real throughput and pinned
+        // Auto at 360p/480p. Only the user's own caps bound it now: the 480p
+        // mobile-data toggle, otherwise the best tier.
+        val maxTier = if (
+            QualityPreference.mobileCapEnabled && NetworkSpeed.isOnMobileData() &&
+            QualityPreference.videoQualityMode != PlaybackQualityMode.HIGH
+        ) 480 else 2160
         val ladder = StreamSelection.autoLadder(info, maxTier)
         val manifests = ladder.mapNotNull { stream ->
             runCatching {

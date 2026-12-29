@@ -1,13 +1,11 @@
 package com.tensei.ytxtube
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
-import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.ThumbUp
 import androidx.compose.material.icons.rounded.WatchLater
 import androidx.compose.material3.contentColorFor
@@ -188,6 +186,7 @@ fun HomeScreen(
 ) {
     val signedIn = Account.signedIn
     var activeFilter by remember { mutableStateOf(HomeFilter.All) }
+    var logoScroll by remember { mutableStateOf(0) }
     LaunchedEffect(signedIn) {
         if (lib.home.videos.isEmpty()) lib.home.ensureLoaded()
         if (signedIn && lib.channels.isEmpty()) lib.loadChannels()
@@ -220,11 +219,13 @@ fun HomeScreen(
         }
     }
     CollapsingHeaderLayout(
-        resetKey = scrollToTop to (lib.home.generation to activeFilter),
+        resetKey = (scrollToTop + logoScroll) to (lib.home.generation to activeFilter),
         header = {
             Column(Modifier.fillMaxWidth()) {
-                ScreenHeader(title = "YTXTube", brandMark = true) { HeaderActions(onSearch, onAccount) }
-                HomeFilterChips(selected = activeFilter, onSelect = { activeFilter = it })
+                ScreenHeader(title = "Premium", brandMark = true, onBrandClick = {
+                    logoScroll++
+                    lib.home.refresh()
+                }) { HeaderActions(onSearch, onAccount) }
             }
         },
     ) { top ->
@@ -246,7 +247,7 @@ fun HomeScreen(
                 feed = lib.home,
                 contentPadding = contentPadding.withTop(top),
                 onOpen = onOpen,
-                scrollToTop = scrollToTop,
+                scrollToTop = scrollToTop + logoScroll,
                 indicatorTop = top,
                 videos = filteredVideos,
                 filterScrollKey = activeFilter,
@@ -254,7 +255,7 @@ fun HomeScreen(
                 onOpenShort = onOpenShorts,
                 header = {
                     if (!signedIn) {
-                        item(key = "anon_banner") {
+                        item(key = "anon_banner", span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
                             AnonHomeBanner(onSignIn = onSignIn, onSearch = onSearch)
                         }
                     }
@@ -646,7 +647,7 @@ fun LibraryScreen(
         WatchHistory.load()
         LocalPlaylists.load()
         if (signedIn) {
-            lib.history.ensureLoaded()
+            lib.history.refreshIfStale(60_000)
             if (lib.playlists.isEmpty()) lib.loadPlaylists()
             if (lib.channels.isEmpty()) lib.loadChannels()
         }
@@ -662,6 +663,32 @@ fun LibraryScreen(
             topPadding = top,
         ) {
         LazyColumn(state = rememberScrollToTop(scrollToTop), contentPadding = contentPadding.withTop(top)) {
+            if (signedIn && Account.profile != null) {
+                item(key = "profileHeader") {
+                    val profile = Account.profile!!
+                    Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            ChannelAvatar(profile.avatar, profile.name, size = 84)
+                            Spacer(Modifier.width(16.dp))
+                            Column {
+                                Text(profile.name, fontSize = 24.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+                                Text(profile.handle ?: ("@" + profile.name.replace(" ", "").lowercase()), fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                        Spacer(Modifier.height(16.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Box(
+                                Modifier.weight(1f).clip(RoundedCornerShape(50)).background(MaterialTheme.colorScheme.onSurface).pressable { onAccount() }.padding(vertical = 12.dp),
+                                contentAlignment = Alignment.Center,
+                            ) { Text("View channel", color = MaterialTheme.colorScheme.surface, fontWeight = FontWeight.SemiBold) }
+                            Box(
+                                Modifier.weight(1f).clip(RoundedCornerShape(50)).background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)).pressable { onAccount() }.padding(vertical = 12.dp),
+                                contentAlignment = Alignment.Center,
+                            ) { Text("Settings", color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold) }
+                        }
+                    }
+                }
+            }
             if (!signedIn) {
                 // Local on-device history (#54): videos played while signed out
                 // are recorded by WatchHistory and shown here.
@@ -921,16 +948,6 @@ fun PlaylistScreen(
     }
 }
 
-@Composable
-private fun TextLink(text: String, onClick: () -> Unit) {
-    Text(
-        text,
-        color = MaterialTheme.colorScheme.primary,
-        fontWeight = FontWeight.ExtraBold,
-        fontSize = 14.sp,
-        modifier = Modifier.pressable(onClick = onClick).padding(8.dp),
-    )
-}
 
 
 

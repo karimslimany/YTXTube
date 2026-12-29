@@ -43,6 +43,8 @@ class SecureStore(context: Context, name: String) {
         }
     }
 
+    fun remove(key: String) = prefs.edit().remove(key).apply()
+
     fun clear() = prefs.edit().clear().apply()
 
     private fun secretKey(): SecretKey {
