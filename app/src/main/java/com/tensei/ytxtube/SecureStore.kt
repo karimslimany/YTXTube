@@ -32,13 +32,22 @@ class SecureStore(context: Context, name: String) {
 
     fun get(key: String): String? {
         val stored = prefs.getString(key, null) ?: return null
-        return runCatching {
+        return try {
             val sealed = Base64.decode(stored, Base64.NO_WRAP)
+            if (sealed.size <= IV_BYTES) {
+                prefs.edit().remove(key).apply()
+                return null
+            }
             val cipher = Cipher.getInstance(TRANSFORMATION)
             cipher.init(Cipher.DECRYPT_MODE, secretKey(), GCMParameterSpec(128, sealed, 0, IV_BYTES))
             String(cipher.doFinal(sealed, IV_BYTES, sealed.size - IV_BYTES), Charsets.UTF_8)
-        }.getOrElse {
+        } catch (_: javax.crypto.AEADBadTagException) {
             prefs.edit().remove(key).apply()
+            null
+        } catch (_: IllegalArgumentException) {
+            prefs.edit().remove(key).apply()
+            null
+        } catch (_: Throwable) {
             null
         }
     }
@@ -47,6 +56,7 @@ class SecureStore(context: Context, name: String) {
 
     fun clear() = prefs.edit().clear().apply()
 
+    @Synchronized
     private fun secretKey(): SecretKey {
         val keyStore = KeyStore.getInstance(KEYSTORE).apply { load(null) }
         (keyStore.getEntry(ALIAS, null) as? KeyStore.SecretKeyEntry)?.let { return it.secretKey }

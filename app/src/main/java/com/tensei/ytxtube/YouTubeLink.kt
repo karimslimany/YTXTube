@@ -20,7 +20,7 @@ internal fun parseYouTubeLink(text: String): YouTubeLinkTarget? {
     val match = urlRegex.find(text)
     if (match != null) {
         val videoId = match.groupValues[1]
-        val isShort = text.contains("/shorts/", ignoreCase = true)
+        val isShort = match.value.contains("/shorts/", ignoreCase = true)
         return YouTubeLinkTarget(videoId, isShort)
     }
     if (text.matches(MainActivity.VIDEO_ID_REGEX)) {

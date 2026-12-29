@@ -7,9 +7,19 @@ import java.util.regex.Pattern
 data class ParsedCue(val startMs: Long, val endMs: Long, val text: String)
 
 object SubtitleParser {
-    private const val TAG = "SubtitleParser"
+    private const val TAG = "TuboSubtitles"
+    private const val MAX_BODY_BYTES = 2 * 1024 * 1024L
+
+    private val HTML_TAG_REGEX = Regex("<[^>]+>")
+    private val BLANK_LINES_REGEX = Regex("\n{2,}")
+    private val VTT_SPLIT_REGEX = Regex("\r?\n\r?\n+")
+    private val TTML_MS_PATTERN = Pattern.compile("<p\\s+[^>]*t=\"(\\d+)\"[^>]*d=\"(\\d+)\"[^>]*>(.*?)</p>", Pattern.DOTALL)
+    private val TTML_TIME_PATTERN = Pattern.compile("<p\\s+[^>]*begin=\"([^\"]+)\"[^>]*end=\"([^\"]+)\"[^>]*>(.*?)</p>", Pattern.DOTALL)
+    private val XML_TEXT_PATTERN = Pattern.compile("<text\\s+[^>]*start=\"([\\d.]+)\"[^>]*dur=\"([\\d.]+)\"[^>]*>(.*?)</text>", Pattern.DOTALL)
+    private val VTT_TIME_PATTERN = Pattern.compile("((?:\\d{1,2}:)?\\d{2}:\\d{2}[.,]\\d{3})\\s*-->\\s*((?:\\d{1,2}:)?\\d{2}:\\d{2}[.,]\\d{3})")
 
     fun fetchAndParse(url: String): List<ParsedCue> {
+        if (!url.startsWith("https://")) return emptyList()
         return try {
             val req = Request.Builder()
                 .url(url)
@@ -17,15 +27,22 @@ object SubtitleParser {
                 .header("Origin", "https://www.youtube.com")
                 .header("Referer", "https://www.youtube.com/")
                 .build()
-            val response = Net.client.newCall(req).execute()
-            if (!response.isSuccessful) {
-                Log.w(TAG, "Subtitle fetch failed: HTTP ${response.code}")
-                return emptyList()
+            val body = Net.client.newCall(req).execute().use { response ->
+                if (!response.isSuccessful) {
+                    if (BuildConfig.DEBUG) Log.w(TAG, "Subtitle fetch failed: HTTP ${response.code}")
+                    return emptyList()
+                }
+                val source = response.body?.source() ?: return emptyList()
+                source.request(MAX_BODY_BYTES + 1)
+                if (source.buffer.size > MAX_BODY_BYTES) {
+                    if (BuildConfig.DEBUG) Log.w(TAG, "Subtitle response too large")
+                    return emptyList()
+                }
+                source.buffer.readString(Charsets.UTF_8)
             }
-            val body = response.body?.string().orEmpty()
             parse(body)
         } catch (e: Exception) {
-            Log.w(TAG, "Failed to fetch subtitle cues", e)
+            if (BuildConfig.DEBUG) Log.w(TAG, "Failed to fetch subtitle cues", e)
             emptyList()
         }
     }
@@ -43,7 +60,7 @@ object SubtitleParser {
 
     private fun cleanText(text: String): String {
         return text
-            .replace(Regex("<[^>]+>"), "")
+            .replace(HTML_TAG_REGEX, "")
             .replace("&amp;", "&")
             .replace("&#39;", "'")
             .replace("&apos;", "'")
@@ -51,15 +68,13 @@ object SubtitleParser {
             .replace("&lt;", "<")
             .replace("&gt;", ">")
             .replace("&#10;", "\n")
-            .replace("\n\n+", "\n")
+            .replace(BLANK_LINES_REGEX, "\n")
             .trim()
     }
 
     private fun parseTtml(xml: String): List<ParsedCue> {
         val cues = mutableListOf<ParsedCue>()
-        // Pattern 1: t="18640" d="3240" (milliseconds)
-        val pMs = Pattern.compile("<p\\s+[^>]*t=\"(\\d+)\"[^>]*d=\"(\\d+)\"[^>]*>(.*?)</p>", Pattern.DOTALL)
-        var m = pMs.matcher(xml)
+        var m = TTML_MS_PATTERN.matcher(xml)
         while (m.find()) {
             val start = m.group(1)?.toLongOrNull() ?: continue
             val dur = m.group(2)?.toLongOrNull() ?: continue
@@ -68,9 +83,7 @@ object SubtitleParser {
         }
         if (cues.isNotEmpty()) return cues
 
-        // Pattern 2: begin="00:00:18.640" end="00:00:21.880"
-        val pTime = Pattern.compile("<p\\s+[^>]*begin=\"([^\"]+)\"[^>]*end=\"([^\"]+)\"[^>]*>(.*?)</p>", Pattern.DOTALL)
-        m = pTime.matcher(xml)
+        m = TTML_TIME_PATTERN.matcher(xml)
         while (m.find()) {
             val start = parseTimestamp(m.group(1).orEmpty()) ?: continue
             val end = parseTimestamp(m.group(2).orEmpty()) ?: continue
@@ -82,8 +95,7 @@ object SubtitleParser {
 
     private fun parseXml(xml: String): List<ParsedCue> {
         val cues = mutableListOf<ParsedCue>()
-        val p = Pattern.compile("<text\\s+[^>]*start=\"([\\d.]+)\"[^>]*dur=\"([\\d.]+)\"[^>]*>(.*?)</text>", Pattern.DOTALL)
-        val m = p.matcher(xml)
+        val m = XML_TEXT_PATTERN.matcher(xml)
         while (m.find()) {
             val startSec = m.group(1)?.toFloatOrNull() ?: continue
             val durSec = m.group(2)?.toFloatOrNull() ?: continue
@@ -97,21 +109,25 @@ object SubtitleParser {
 
     private fun parseVtt(vtt: String): List<ParsedCue> {
         val cues = mutableListOf<ParsedCue>()
-        val timePattern = Pattern.compile("((?:\\d{1,2}:)?\\d{2}:\\d{2}[.,]\\d{3})\\s*-->\\s*((?:\\d{1,2}:)?\\d{2}:\\d{2}[.,]\\d{3})")
-        val blocks = vtt.split(Regex("\r?\n\r?\n+"))
+        val blocks = vtt.split(VTT_SPLIT_REGEX)
         for (block in blocks) {
             val lines = block.lines().map { it.trim() }.filter { it.isNotEmpty() }
-            val timeIndex = lines.indexOfFirst { timePattern.matcher(it).find() }
-            if (timeIndex < 0) continue
-            val timeLine = lines[timeIndex]
-            val tm = timePattern.matcher(timeLine)
-            if (!tm.find()) continue
-            val start = parseTimestamp(tm.group(1).orEmpty()) ?: continue
-            val end = parseTimestamp(tm.group(2).orEmpty()) ?: continue
-            val textLines = lines.drop(timeIndex + 1)
-            val text = cleanText(textLines.joinToString("\n"))
+            var timeIndex = -1
+            var startMs: Long? = null
+            var endMs: Long? = null
+            for (i in lines.indices) {
+                val tm = VTT_TIME_PATTERN.matcher(lines[i])
+                if (tm.find()) {
+                    timeIndex = i
+                    startMs = parseTimestamp(tm.group(1).orEmpty())
+                    endMs = parseTimestamp(tm.group(2).orEmpty())
+                    break
+                }
+            }
+            if (timeIndex < 0 || startMs == null || endMs == null) continue
+            val text = cleanText(lines.drop(timeIndex + 1).joinToString("\n"))
             if (text.isNotBlank()) {
-                cues.add(ParsedCue(start, end, text))
+                cues.add(ParsedCue(startMs, endMs, text))
             }
         }
         return cues

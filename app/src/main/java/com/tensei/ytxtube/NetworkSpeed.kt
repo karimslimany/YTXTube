@@ -14,7 +14,11 @@ import android.net.NetworkCapabilities
  * while fast links still get the highest available quality.
  */
 object NetworkSpeed {
+    @Volatile
     private var manager: ConnectivityManager? = null
+
+    @Volatile
+    private var initialized: Boolean = false
 
     @Volatile
     private var cachedKbps: Int = 0
@@ -22,16 +26,18 @@ object NetworkSpeed {
     @Volatile
     private var cachedAt: Long = 0L
 
+    @Synchronized
     fun init(context: Context) {
-        manager = context.getSystemService(ConnectivityManager::class.java)
+        if (initialized) return
+        initialized = true
+        manager = context.applicationContext.getSystemService(ConnectivityManager::class.java)
         refresh(force = true)
-        // Re-read the link estimate as soon as the default network changes
-        // (Wi-Fi <-> mobile data), so a switch is not masked by the cache.
         runCatching {
             manager?.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) = refresh(force = true).let { }
                 override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) =
                     refresh(force = true).let { }
+                override fun onLost(network: Network) = refresh(force = true).let { }
             })
         }
     }
@@ -47,7 +53,7 @@ object NetworkSpeed {
             caps.linkDownstreamBandwidthKbps
         }.getOrDefault(0)
 
-        if (kbps > 0) cachedKbps = kbps
+        cachedKbps = kbps
         cachedAt = now
         return cachedKbps
     }

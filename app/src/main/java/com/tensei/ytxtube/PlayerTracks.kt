@@ -132,7 +132,7 @@ object MediaCache {
             SimpleCache(
                 File(context.cacheDir, "media"),
                 LeastRecentlyUsedCacheEvictor(MAX_BYTES),
-                StandaloneDatabaseProvider(context),
+                StandaloneDatabaseProvider(context.applicationContext),
             ).also { cache = it }
         }.getOrNull()
     }
@@ -141,7 +141,7 @@ object MediaCache {
     fun dataSourceFactory(context: Context): DataSource.Factory {
         factory?.let { return it }
         val upstream = DefaultDataSource.Factory(
-            context,
+            context.applicationContext,
             OkHttpDataSource.Factory(Net.client).setUserAgent(Net.USER_AGENT),
         )
         val made = runCatching {
@@ -156,6 +156,7 @@ object MediaCache {
         return made
     }
 
+    @Synchronized
     fun release() {
         runCatching { cache?.release() }
         cache = null

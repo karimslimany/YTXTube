@@ -332,7 +332,10 @@ class PlayerState(private val scope: CoroutineScope) {
 
 
 
-    private val known = HashMap<String, VideoItem>()
+    private val known = object : LinkedHashMap<String, VideoItem>(250, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, VideoItem>?): Boolean =
+            size > 250
+    }
 
     var queue by mutableStateOf<List<VideoItem>>(emptyList())
         private set
@@ -449,41 +452,51 @@ class PlayerState(private val scope: CoroutineScope) {
             scope.launch {
                 runCatching { InnerTube.videoState(item.id) }
                     .onSuccess { if (current?.id == item.id) { accountState = it; originalLike = it.like } }
-                    .onFailure { Log.w(TAG, "account state for ${item.id}", it) }
+                    .onFailure {
+                        if (it is kotlinx.coroutines.CancellationException) throw it
+                        if (BuildConfig.DEBUG) Log.w(TAG, "account state for ${item.id}", it)
+                    }
             }
         }
         loadJob?.cancel()
-        loadJob = scope.launch {
-            runCatching { YouTube.details(item.id) }
-                .onSuccess { d ->
-                    Log.i("YTXTubeTime", "details +${android.os.SystemClock.elapsedRealtime() - openedAt}ms")
-                    details = d
-                    refreshTracks()
+        val myJob = scope.launch {
+            try {
+                val d = YouTube.details(item.id)
+                if (BuildConfig.DEBUG) {
+                    Log.i("TuboTime", "details +${android.os.SystemClock.elapsedRealtime() - openedAt}ms")
+                }
+                details = d
+                refreshTracks()
 
-                    if (!aspectFromFrames) d.aspect?.let { videoAspect = it }
+                if (!aspectFromFrames) d.aspect?.let { videoAspect = it }
 
+                comments.load(item.id)
+                known[item.id] = d.item
+                d.related.forEach { known[it.id] = it }
+                if (!d.playable) error = "No playable stream was found for this video."
+                else if (startPlayback) startPlayback(d.item)
 
-                    comments.load(item.id)
-                    known[item.id] = d.item
-                    d.related.forEach { known[it.id] = it }
-                    if (!d.playable) error = "No playable stream was found for this video."
-                    else if (startPlayback) startPlayback(d.item)
-
-                    scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                        val dislikes = fetchDislikeCount(item.id)
-                        if (current?.id == item.id && dislikes >= 0) {
-                            details = details?.copy(dislikes = dislikes)
+                scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                    val dislikes = fetchDislikeCount(item.id)
+                    if (dislikes >= 0) {
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                            if (current?.id == item.id) {
+                                details = details?.copy(dislikes = dislikes)
+                            }
                         }
                     }
                 }
-                .onFailure {
-                    Log.w(TAG, "details failed for ${item.id}", it)
-                    error = YouTube.friendlyError(it)
-
-                    comments.load(item.id)
-                }
-            loading = false
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                if (BuildConfig.DEBUG) Log.w(TAG, "details failed for ${item.id}", t)
+                error = YouTube.friendlyError(t)
+                comments.load(item.id)
+            } finally {
+                if (loadJob === coroutineContext[kotlinx.coroutines.Job]) loading = false
+            }
         }
+        loadJob = myJob
     }
 
     private fun mediaItemFor(item: VideoItem): MediaItem {
