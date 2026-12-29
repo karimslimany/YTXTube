@@ -340,7 +340,7 @@ class UpdateState(private val scope: CoroutineScope) {
     private fun latestChanges(): String {
         val bust = System.currentTimeMillis()
         val request = Request.Builder()
-            .url("https://api.github.com/repos/karimslimany/YTXTube/commits?sha=fix/original-audio-online-history-modern-player&per_page=8&_=$bust")
+            .url("https://api.github.com/repos/karimslimany/YTXTube/commits?sha=main&per_page=8&_=$bust")
             .header("Accept", "application/vnd.github+json")
             .header("Cache-Control", "no-cache")
             .header("User-Agent", "YTXTube/${BuildConfig.VERSION_NAME}")
@@ -361,7 +361,7 @@ class UpdateState(private val scope: CoroutineScope) {
         // changelog at all: fall back to the branch commits Atom feed,
         // which has no such limit.
         val atomRequest = Request.Builder()
-            .url("https://github.com/karimslimany/YTXTube/commits/fix/original-audio-online-history-modern-player.atom")
+            .url("https://github.com/karimslimany/YTXTube/commits/main.atom")
             .header("Cache-Control", "no-cache")
             .header("User-Agent", "YTXTube/${BuildConfig.VERSION_NAME}")
             .build()
