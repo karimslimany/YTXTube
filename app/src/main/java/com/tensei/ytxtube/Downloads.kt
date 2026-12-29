@@ -1380,17 +1380,3 @@ object Downloads {
 
     private class HttpStatusException(val code: Int) : IOException("HTTP $code")
 }
-
-
-fun DownloadTask.toVideoItem(): VideoItem = VideoItem(
-    id = videoId,
-    title = title,
-    channel = channel,
-    channelUrl = null,
-    thumbnail = thumbnail,
-    avatar = null,
-    durationSec = durationSec,
-    views = 0L,
-    uploaded = null,
-    localUri = localUri,
-)

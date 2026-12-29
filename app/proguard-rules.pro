@@ -21,7 +21,6 @@
 
 
 -keep class org.schabi.newpipe.extractor.** { *; }
--dontwarn org.jsoup.**
 
 
 # Release logs are not user-visible; dropping the calls also drops every format string.
