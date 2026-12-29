@@ -15,26 +15,37 @@ android {
         applicationId = "com.tensei.ytxtube"
         minSdk = 24
         targetSdk = 36
-        versionCode = 2385
-        versionName = "2.3.6.29"
+        versionCode = 2386
+        versionName = "2.3.6.30"
     }
 
     signingConfigs {
         create("release") {
             // Release signing ONLY from CI secrets. No committed keystore,
             // no fallback passwords: build fails clearly if secrets missing.
-            val b64 = System.getenv("YTXTUBE_KEYSTORE_BASE64")
-            val ksPass = System.getenv("YTXTUBE_KEYSTORE_PASSWORD")
-            val alias = System.getenv("YTXTUBE_KEY_ALIAS")
-            val keyPass = System.getenv("YTXTUBE_KEY_PASSWORD")
+            val b64 = System.getenv("YTXTUBE_KEYSTORE_BASE64")?.replace(Regex("\\s"), "")
+            val ksPass = System.getenv("YTXTUBE_KEYSTORE_PASSWORD")?.trim()
+            val alias = System.getenv("YTXTUBE_KEY_ALIAS")?.trim()
+            val keyPass = System.getenv("YTXTUBE_KEY_PASSWORD")?.trim()
+            // Fail fast at configuration time, naming any missing secret
+            // (names only, never values), instead of failing at packaging.
+            val missing = listOf(
+                "YTXTUBE_KEYSTORE_BASE64" to b64,
+                "YTXTUBE_KEYSTORE_PASSWORD" to ksPass,
+                "YTXTUBE_KEY_ALIAS" to alias,
+                "YTXTUBE_KEY_PASSWORD" to keyPass,
+            ).filter { it.second.isNullOrBlank() }.map { it.first }
+            if (missing.isNotEmpty() && gradle.startParameter.taskNames.any { it.contains("Release") }) {
+                error("Missing signing secrets in CI environment: " + missing.joinToString(", "))
+            }
             if (!b64.isNullOrBlank()) {
                 val ksFile = File(rootDir, "app/build/signing/release.jks")
                 ksFile.parentFile.mkdirs()
-                ksFile.writeBytes(Base64.getDecoder().decode(b64.trim()))
+                ksFile.writeBytes(Base64.getMimeDecoder().decode(b64))
                 storeFile = ksFile
-                storePassword = ksPass ?: error("YTXTUBE_KEYSTORE_PASSWORD is missing")
-                keyAlias = alias ?: error("YTXTUBE_KEY_ALIAS is missing")
-                keyPassword = keyPass ?: error("YTXTUBE_KEY_PASSWORD is missing")
+                storePassword = ksPass
+                keyAlias = alias
+                keyPassword = keyPass
                 enableV1Signing = false
                 enableV2Signing = true
                 enableV3Signing = true
