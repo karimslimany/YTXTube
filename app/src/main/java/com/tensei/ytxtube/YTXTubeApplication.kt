@@ -49,6 +49,8 @@ class YTXTubeApplication : Application(), ImageLoaderFactory {
         PipSettings.init(this)
         MiniPlayerSettings.init(this)
         ShortsSuggestionSettings.init(this)
+        SmartQualitySettings.init(this)
+        DownloadSettings.init(this)
         PowerSaver.init(this)
         SessionStore.init(this)
         ResumeStore.init(this)

@@ -4,6 +4,10 @@ import android.provider.DocumentsContract
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.SignalCellularAlt
+import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.ui.graphics.Brush
@@ -213,6 +217,79 @@ fun SettingsScreen(
                         title = I18n.t("storage_usage", "Storage Usage"),
                         subtitle = I18n.t("storage_sub", "See phone storage & clear Tubo cache"),
                         onClick = { activeFloatingSection = SettingsFloatingSection.STORAGE_USAGE },
+                    )
+                }
+
+                val wifiOnlyDownloads = DownloadSettings.wifiOnly
+                val wifiMax = SmartQualitySettings.wifiMaxHeight
+                val mobileMax = SmartQualitySettings.mobileMaxHeight
+                val measuredKbps = PlaybackBandwidth.measuredKbps()
+                val linkKbps = NetworkSpeed.refresh()
+                val onMobile = NetworkSpeed.isOnMobileData()
+                val watchCount = WatchHistory.videos.size
+                val searchCount = SearchHistory.queries.size
+                val qualitySteps = listOf(480, 720, 1080, 1440, 2160)
+
+                SettingsSectionHeader("Smart Quality & Downloads")
+                SettingsCard {
+                    SettingsRow(
+                        icon = Icons.Rounded.HighQuality,
+                        title = "Wi-Fi max quality",
+                        subtitle = "${NetworkSpeed.labelFor(wifiMax)} (${wifiMax}p) — tap to cycle",
+                        onClick = {
+                            val next = qualitySteps[(qualitySteps.indexOf(wifiMax) + 1) % qualitySteps.size]
+                            SmartQualitySettings.setWifiMax(next)
+                        },
+                    )
+                    SettingsRow(
+                        icon = Icons.Rounded.SignalCellularAlt,
+                        title = "Mobile data max quality",
+                        subtitle = "${NetworkSpeed.labelFor(mobileMax)} (${mobileMax}p) — tap to cycle",
+                        onClick = {
+                            val next = qualitySteps[(qualitySteps.indexOf(mobileMax) + 1) % qualitySteps.size]
+                            SmartQualitySettings.setMobileMax(next)
+                        },
+                    )
+                    SettingsRow(
+                        icon = Icons.Rounded.Download,
+                        title = "Wi-Fi only downloads",
+                        subtitle = if (wifiOnlyDownloads) "Enabled — pauses downloads on mobile data" else "Disabled — allows downloads on any network",
+                        onClick = {
+                            DownloadSettings.setWifiOnly(!wifiOnlyDownloads)
+                            cacheMessage = if (!wifiOnlyDownloads) "Wi-Fi only downloads enabled" else "Downloads allowed on all networks"
+                        },
+                    )
+                }
+
+                SettingsSectionHeader("Privacy & Diagnostics")
+                SettingsCard {
+                    SettingsRow(
+                        icon = Icons.Rounded.Speed,
+                        title = "Network & bandwidth estimate",
+                        subtitle = "Measured: ${measuredKbps} kbps • Link: ${linkKbps} kbps • ${if (onMobile) "Mobile data" else "Wi-Fi/Ethernet"} — tap to reset",
+                        onClick = {
+                            PlaybackBandwidth.reset(context)
+                            NetworkSpeed.refresh(force = true)
+                            cacheMessage = "Bandwidth estimate reset"
+                        },
+                    )
+                    SettingsRow(
+                        icon = Icons.Rounded.History,
+                        title = "Clear local watch history",
+                        subtitle = "$watchCount saved video(s)",
+                        onClick = {
+                            WatchHistory.clear()
+                            cacheMessage = "Local watch history cleared"
+                        },
+                    )
+                    SettingsRow(
+                        icon = Icons.Rounded.Search,
+                        title = "Clear search history",
+                        subtitle = "$searchCount saved query(ies)",
+                        onClick = {
+                            SearchHistory.clear()
+                            cacheMessage = "Search history cleared"
+                        },
                     )
                 }
 

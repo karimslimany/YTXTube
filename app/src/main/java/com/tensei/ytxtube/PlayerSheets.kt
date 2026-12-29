@@ -424,3 +424,47 @@ private fun PlayerGlassSheet(
         }
     }
 }
+
+@Composable
+fun PlaybackDiagnosticsSheet(state: PlayerState, backdrop: Backdrop, onDismiss: () -> Unit) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val measured = PlaybackBandwidth.measuredKbps()
+    val link = NetworkSpeed.refresh()
+    val budget = NetworkSpeed.sustainableKbps()
+    val onMobile = NetworkSpeed.isOnMobileData()
+    val transport = if (onMobile) "Mobile data" else "Wi-Fi / Ethernet"
+    val recHeight = NetworkSpeed.sustainableHeight()
+    val report = buildString {
+        appendLine("Tubo Playback Diagnostics")
+        appendLine("Video ID: ${state.current?.id ?: "none"}")
+        appendLine("Transport: $transport")
+        appendLine("Measured throughput: $measured kbps")
+        appendLine("Link speed: $link kbps")
+        appendLine("Sustainable budget: $budget kbps (~${recHeight}p)")
+        appendLine("Wi-Fi cap: ${SmartQualitySettings.wifiMaxHeight}p")
+        appendLine("Mobile cap: ${SmartQualitySettings.mobileMaxHeight}p")
+        appendLine("Wi-Fi only downloads: ${DownloadSettings.wifiOnly}")
+    }
+
+    PlayerGlassSheet(
+        title = "Playback diagnostics",
+        backdrop = backdrop,
+        onDismiss = onDismiss,
+    ) {
+        TrackRow("Network", transport, selected = false, icon = null, onClick = {})
+        TrackRow("Measured throughput", "$measured kbps", selected = false, icon = null, onClick = {})
+        TrackRow("Link speed", "$link kbps", selected = false, icon = null, onClick = {})
+        TrackRow("Sustainable budget", "$budget kbps (~${recHeight}p)", selected = false, icon = null, onClick = {})
+        TrackRow(
+            "Copy report",
+            "Copies diagnostics text to clipboard",
+            selected = true,
+            icon = null,
+            onClick = {
+                val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                cm?.setPrimaryClip(android.content.ClipData.newPlainText("Tubo diagnostics", report))
+                onDismiss()
+            },
+        )
+    }
+}
