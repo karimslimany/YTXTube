@@ -51,6 +51,8 @@ object AvSync {
 
 
     private val samples = LongArray(WINDOW)
+    // Reused scratch buffer so sorting median samples allocates zero objects per frame.
+    private val scratch = LongArray(WINDOW)
     private var sampleCount = 0
     private var nextSample = 0
     private var lastSampledNs = 0L
@@ -100,11 +102,13 @@ object AvSync {
         nextSample = (nextSample + 1) % WINDOW
         if (sampleCount < WINDOW) sampleCount++
         if (sampleCount < MIN_SAMPLES) return
-        val median = samples.copyOf(sampleCount).apply { sort() }[sampleCount / 2]
+        System.arraycopy(samples, 0, scratch, 0, sampleCount)
+        scratch.sort(0, sampleCount)
+        val median = scratch[sampleCount / 2]
         val next = median.coerceIn(-MAX_OFFSET_US, MAX_OFFSET_US)
         if (abs(next - offsetUs) >= HYSTERESIS_US) {
             Log.i(
-                "YTXTube",
+                "Tubo",
                 "AV sync: frames show ${abs(median) / 1000} ms ${if (median < 0) "early" else "late"} " +
                     "(${1_000_000_000L / framePeriodNs} Hz); video clock shifted ${next / 1000} ms",
             )

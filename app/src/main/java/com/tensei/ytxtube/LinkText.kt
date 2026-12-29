@@ -4,6 +4,7 @@ import android.content.Intent
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -38,7 +39,9 @@ fun LinkifiedText(
 ) {
     val context = LocalContext.current
     val linkColor = MaterialTheme.colorScheme.primary
-    val annotated = remember(text, onSeek != null, onOpenVideo != null) {
+    val currentOnSeek by androidx.compose.runtime.rememberUpdatedState(onSeek)
+    val currentOnOpenVideo by androidx.compose.runtime.rememberUpdatedState(onOpenVideo)
+    val annotated = remember(text, linkColor, onSeek != null, onOpenVideo != null) {
         buildLinkified(
             text = text,
             linkColor = linkColor,
@@ -50,8 +53,8 @@ fun LinkifiedText(
                     )
                 }
             },
-            onSeek = onSeek,
-            onOpenVideo = onOpenVideo,
+            onSeek = if (onSeek != null) ({ ms -> currentOnSeek?.invoke(ms) }) else null,
+            onOpenVideo = if (onOpenVideo != null) ({ id -> currentOnOpenVideo?.invoke(id) }) else null,
         )
     }
     Text(
@@ -66,7 +69,7 @@ fun LinkifiedText(
 
 private val URL_REGEX = Regex("""https?://[^\s<>()\[\]{}"']+|www\.[^\s<>()\[\]{}"']+""")
 private val TIMESTAMP_REGEX = Regex("""(?<![\d:])(\d{1,2}):(\d{2})(?::(\d{2}))?(?![\d:])""")
-private val YT_ID_REGEX = Regex("""(?:youtube\.com/(?:watch\?[^ \n]*v=|shorts/|live/|embed/)|youtu\.be/)([A-Za-z0-9_-]{11})""")
+private val YT_ID_REGEX = Regex("""(?:youtube\.com/(?:watch\?(?:[^ \n]*&)?v=|shorts/|live/|embed/)|youtu\.be/)([A-Za-z0-9_-]{11})""")
 
 private fun buildLinkified(
     text: String,
@@ -97,6 +100,11 @@ private fun buildLinkified(
             val a = m.groupValues[1].toLongOrNull() ?: continue
             val b = m.groupValues[2].toLongOrNull() ?: continue
             val c = m.groupValues[3].toLongOrNull()
+            if (c != null) {
+                if (b >= 60 || c >= 60) continue
+            } else if (b >= 60) {
+                continue
+            }
             val seconds = if (c != null) a * 3600 + b * 60 + c else a * 60 + b
             spans += Span(m.range.first, m.range.last + 1) { onSeek(seconds * 1000) }
         }

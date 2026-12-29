@@ -29,9 +29,16 @@ import kotlin.math.min
 
 
 object ScrubStoryboards {
-    private const val TAG = "YTXTube"
-    private val framesets = ConcurrentHashMap<String, Frameset>()
-    private val sprites = ConcurrentHashMap<String, Bitmap>()
+    private const val TAG = "Tubo"
+    private const val MAX_FRAMESETS = 40
+    private const val MAX_SPRITE_BYTES = 4 * 1024 * 1024
+    private const val MAX_SPRITE_CACHE_KB = 16 * 1024 // 16 MB cap for storyboard bitmaps
+
+    private val framesets = android.util.LruCache<String, Frameset>(MAX_FRAMESETS)
+    private val sprites = object : android.util.LruCache<String, Bitmap>(MAX_SPRITE_CACHE_KB) {
+        override fun sizeOf(key: String, value: Bitmap): Int = value.allocationByteCount / 1024
+    }
+    private val inFlight = ConcurrentHashMap<String, Any>()
 
     suspend fun preload(videoId: String) {
         withContext(Dispatchers.IO) { resolveFrameset(videoId) }
@@ -45,7 +52,8 @@ object ScrubStoryboards {
         val set = resolveFrameset(videoId) ?: return@withContext null
         val b = set.getFrameBoundsAt(positionMs)
         val url = set.urls.getOrNull(b[0]) ?: return@withContext null
-        val sprite = sprites[url] ?: fetchBitmap(url)?.also { sprites[url] = it } ?: return@withContext null
+        val sprite = getOrFetchSprite(url) ?: return@withContext null
+        if (sprite.width <= 0 || sprite.height <= 0) return@withContext null
         val left = b[1].coerceIn(0, sprite.width - 1)
         val top = b[2].coerceIn(0, sprite.height - 1)
         val right = b[3].coerceIn(left + 1, sprite.width)
@@ -56,8 +64,20 @@ object ScrubStoryboards {
         Bitmap.createBitmap(sprite, left, top, w, h)
     }
 
+    private fun getOrFetchSprite(url: String): Bitmap? {
+        sprites.get(url)?.let { return it }
+        val lock = inFlight.computeIfAbsent(url) { Any() }
+        return synchronized(lock) {
+            try {
+                sprites.get(url) ?: fetchBitmap(url)?.also { sprites.put(url, it) }
+            } finally {
+                inFlight.remove(url, lock)
+            }
+        }
+    }
+
     private fun resolveFrameset(videoId: String): Frameset? {
-        framesets[videoId]?.let { return it }
+        framesets.get(videoId)?.let { return it }
         val info = runCatching {
             StreamCache.get(videoId) ?: StreamCache.getOrLoad(videoId)
         }.getOrNull()
@@ -67,9 +87,8 @@ object ScrubStoryboards {
             return null
         }
         val byArea = sets.sortedBy { it.frameWidth * it.frameHeight }
-
         val pick = byArea.getOrNull(1) ?: byArea.firstOrNull() ?: return null
-        framesets[videoId] = pick
+        framesets.put(videoId, pick)
         Log.i(
             TAG,
             "scrub preview: ${pick.frameWidth}×${pick.frameHeight}, " +
@@ -82,7 +101,13 @@ object ScrubStoryboards {
         val bytes = runCatching {
             Net.client.newCall(
                 Request.Builder().url(url).header("User-Agent", Net.USER_AGENT).build(),
-            ).execute().use { r -> if (r.isSuccessful) r.body?.bytes() else null }
+            ).execute().use { r ->
+                if (!r.isSuccessful) return@use null
+                val body = r.body ?: return@use null
+                if (body.contentLength() > MAX_SPRITE_BYTES) return@use null
+                val data = body.bytes()
+                if (data.size > MAX_SPRITE_BYTES) null else data
+            }
         }.getOrNull() ?: return null
         return BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
     }
@@ -95,14 +120,17 @@ fun ScrubVideoPreview(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current.applicationContext
+    // Bucket by 500ms so dragging doesn't relaunch decode/network for every millisecond.
+    val bucketMs = (positionMs / 500L) * 500L
     var bitmap by remember { mutableStateOf<Bitmap?>(null) }
-    LaunchedEffect(videoId, positionMs) {
-        bitmap = if (videoId == null) null else ScrubStoryboards.frameBitmap(context, videoId, positionMs)
+    LaunchedEffect(videoId, bucketMs) {
+        bitmap = if (videoId == null) null else ScrubStoryboards.frameBitmap(context, videoId, bucketMs)
     }
     val frame = bitmap
     if (frame != null) {
+        val imageBitmap = remember(frame) { frame.asImageBitmap() }
         Image(
-            frame.asImageBitmap(),
+            imageBitmap,
             contentDescription = null,
             modifier = modifier.fillMaxSize(),
             contentScale = ContentScale.Crop,
