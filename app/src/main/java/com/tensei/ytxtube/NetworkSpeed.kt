@@ -110,30 +110,59 @@ object NetworkSpeed {
     }.getOrDefault(false)
 
     private fun isCellular(cm: ConnectivityManager, caps: NetworkCapabilities): Boolean {
-        if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
-        ) return false
-        if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) return true
-        if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
-            // Judge a VPN by the network underneath it, not by the tunnel.
-            // getUnderlyingNetworks() is a system API, so instead look at the
-            // other internet networks: Wi-Fi/Ethernet underneath means the
-            // tunnel rides Wi-Fi even if mobile data is also switched on.
-            val underneath = cm.allNetworks.mapNotNull { cm.getNetworkCapabilities(it) }
+        // Judge a VPN by the network underneath it, not by the tunnel.
+        // getUnderlyingNetworks() is a system API, so instead look at the
+        // other internet networks: Wi-Fi/Ethernet underneath means the
+        // tunnel rides Wi-Fi even if mobile data is also switched on.
+        val underneath = if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+            cm.allNetworks.mapNotNull { cm.getNetworkCapabilities(it) }
                 .filter {
                     it.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
                         !it.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
                 }
-            if (underneath.any {
-                    it.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
-                        it.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
-                }
-            ) return false
-            if (underneath.any { it.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) }) return true
-            return cm.isActiveNetworkMetered
+        } else {
+            emptyList()
         }
-        return false
+        return isCellularTransport(
+            hasWifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI),
+            hasEthernet = caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET),
+            hasCellular = caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR),
+            hasVpn = caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN),
+            underneathWifiOrEthernet = underneath.any {
+                it.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                    it.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+            },
+            underneathCellular = underneath.any {
+                it.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+            },
+            meteredFallback = cm.isActiveNetworkMetered,
+        )
     }
+
+    /** Pure transport decision behind [isOnMobileData]; unit-tested. */
+    internal fun isCellularTransport(
+        hasWifi: Boolean,
+        hasEthernet: Boolean,
+        hasCellular: Boolean,
+        hasVpn: Boolean,
+        underneathWifiOrEthernet: Boolean,
+        underneathCellular: Boolean,
+        meteredFallback: Boolean,
+    ): Boolean = when {
+        // Wi-Fi/Ethernet carrying traffic wins even if data is also on.
+        hasWifi || hasEthernet -> false
+        hasCellular -> true
+        hasVpn -> when {
+            underneathWifiOrEthernet -> false
+            underneathCellular -> true
+            else -> meteredFallback
+        }
+        else -> false
+    }
+
+    /** 480p ceiling applied only on mobile data when the user enabled it. */
+    internal fun cappedHeight(maxHeight: Int, mobileCapEnabled: Boolean, onMobileData: Boolean): Int =
+        if (mobileCapEnabled && onMobileData) minOf(maxHeight, 480) else maxHeight
 
     fun labelFor(height: Int): String = when {
         height >= 2160 -> "4K"

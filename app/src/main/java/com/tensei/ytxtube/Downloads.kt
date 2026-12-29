@@ -216,7 +216,8 @@ object Downloads {
 
     // A video id is only ever [A-Za-z0-9_-]; anything else (restored or
     // tampered state) must never reach a file path unsanitized.
-    private fun safeId(id: String): String =
+    // internal (not private) so filename sanitization is unit-tested.
+    internal fun safeId(id: String): String =
         id.replace(Regex("[^A-Za-z0-9_-]"), "_").take(64).ifBlank { "video" }
 
     /** Canonical-path guard: the resolved file must stay inside [dir]. */
@@ -1197,7 +1198,7 @@ object Downloads {
 
 
 
-    private fun fileNameFor(video: VideoItem, height: Int, container: String = "mp4", hdr: Boolean = false): String {
+    internal fun fileNameFor(video: VideoItem, height: Int, container: String = "mp4", hdr: Boolean = false): String {
         val safe = video.title
             .replace(Regex("[\\\\/:*?\"<>|\\n\\r\\t]"), " ")
             .replace(Regex("\\s+"), " ")

@@ -1968,10 +1968,14 @@ private fun shortsSource(context: Context, info: StreamInfo, mediaId: String): M
         QualityPreference.height == null && audio != null && info.duration > 0 &&
         (mode == PlaybackQualityMode.AUTO || mode == PlaybackQualityMode.HIGH)
     ) {
-        val maxTier = when {
-            mode == PlaybackQualityMode.HIGH -> 2160
-            QualityPreference.mobileCapEnabled && NetworkSpeed.isOnMobileData() -> 480
-            else -> 1080
+        val maxTier = if (mode == PlaybackQualityMode.HIGH) {
+            2160
+        } else {
+            NetworkSpeed.cappedHeight(
+                1080,
+                QualityPreference.mobileCapEnabled,
+                NetworkSpeed.isOnMobileData(),
+            )
         }
         val ladder = StreamSelection.autoLadder(info, maxTier)
         val manifests = ladder.mapNotNull { stream ->
