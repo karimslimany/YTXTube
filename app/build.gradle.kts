@@ -15,8 +15,8 @@ android {
         applicationId = "com.tensei.ytxtube"
         minSdk = 24
         targetSdk = 36
-        versionCode = 2391
-        versionName = "2.3.6.35"
+        versionCode = 2392
+        versionName = "2.3.6.36"
     }
 
     signingConfigs {
@@ -169,4 +169,26 @@ dependencies {
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
+}
+
+// Surface failing unit tests as CI annotations so the exact test and
+// assertion are visible without downloading job logs.
+tasks.withType<Test>().configureEach {
+    addTestListener(object : org.gradle.api.tasks.testing.TestListener {
+        override fun beforeSuite(suite: org.gradle.api.tasks.testing.TestDescriptor) {}
+        override fun afterSuite(
+            suite: org.gradle.api.tasks.testing.TestDescriptor,
+            result: org.gradle.api.tasks.testing.TestResult,
+        ) {}
+        override fun beforeTest(testDescriptor: org.gradle.api.tasks.testing.TestDescriptor) {}
+        override fun afterTest(
+            testDescriptor: org.gradle.api.tasks.testing.TestDescriptor,
+            result: org.gradle.api.tasks.testing.TestResult,
+        ) {
+            if (result.resultType == org.gradle.api.tasks.testing.TestResult.ResultType.FAILURE) {
+                val msg = result.exception?.toString()?.replace("\n", " | ") ?: "unknown"
+                println("::error::FAILED ${testDescriptor.className}.${testDescriptor.name} :: $msg")
+            }
+        }
+    })
 }
