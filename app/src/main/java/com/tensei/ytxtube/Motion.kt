@@ -16,7 +16,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -67,23 +67,31 @@ internal val TvFocusColor = Color(0xFF3EA6FF)
  * Draws a focus ring around any surface and grows it slightly while focused, so a D-pad remote
  * can always tell where the selection is. Kept out of the touch path: it only reacts to focus.
  */
+private val PressScaleSpring = spring<Float>(dampingRatio = 0.6f, stiffness = 1400f)
+
 fun Modifier.tvFocusRing(
     radius: androidx.compose.ui.unit.Dp = 22.dp,
     color: Color = TvFocusColor,
 ): Modifier = composed {
     var focused by remember { mutableStateOf(false) }
     onFocusChanged { focused = it.isFocused }
-        .drawWithContent {
-            drawContent()
-            if (focused) {
-                val stroke = 2.dp.toPx()
-                drawRoundRect(
-                    color = color,
-                    topLeft = Offset(stroke / 2f, stroke / 2f),
-                    size = Size(size.width - stroke, size.height - stroke),
-                    cornerRadius = CornerRadius(radius.toPx(), radius.toPx()),
-                    style = Stroke(stroke),
-                )
+        .drawWithCache {
+            val stroke = 2.dp.toPx()
+            val strokeStyle = Stroke(stroke)
+            val corner = CornerRadius(radius.toPx(), radius.toPx())
+            val inset = Offset(stroke / 2f, stroke / 2f)
+            val rectSize = Size(size.width - stroke, size.height - stroke)
+            onDrawWithContent {
+                drawContent()
+                if (focused) {
+                    drawRoundRect(
+                        color = color,
+                        topLeft = inset,
+                        size = rectSize,
+                        cornerRadius = corner,
+                        style = strokeStyle,
+                    )
+                }
             }
         }
 }
@@ -100,12 +108,18 @@ fun Modifier.pressable(
     val pressed by interaction.collectIsPressedAsState()
     val reduced = rememberReducedMotion()
     val tv = TvMode.isTv
-    val scale by animateFloatAsState(
+    val scaleState = animateFloatAsState(
         targetValue = if (pressed && !reduced) pressedScale else 1f,
-        animationSpec = spring(dampingRatio = 0.6f, stiffness = 1400f),
+        animationSpec = PressScaleSpring,
         label = "pressScale",
     )
-    val layer = this.graphicsLayer { scaleX = scale; scaleY = scale }
+    // Read the animated value inside the layer block so each frame only
+    // invalidates the layer, not the whole composition.
+    val layer = this.graphicsLayer {
+        val s = scaleState.value
+        scaleX = s
+        scaleY = s
+    }
 
 
     if (!enabled) return@composed layer

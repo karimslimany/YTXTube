@@ -661,6 +661,7 @@ fun ShortsScreen(
                 modifier = Modifier.fillMaxWidth().fillMaxHeight(pagerFraction).align(Alignment.TopCenter),
                 beyondViewportPageCount = 1,
                 pageSpacing = 0.dp,
+                key = { index -> feed.videos.getOrNull(index)?.id ?: index },
             ) { index ->
                 val item = feed.videos.getOrNull(index) ?: return@VerticalPager
                 val pageFocus = remember { FocusRequester() }
@@ -750,21 +751,13 @@ fun ShortsScreen(
                                 .fillMaxWidth()
                                 .height(260.dp)
                                 .align(Alignment.BottomCenter)
-                                .background(
-                                    Brush.verticalGradient(
-                                        listOf(Color.Transparent, Color.Black.copy(alpha = 0.62f)),
-                                    ),
-                                ),
+                                .background(ShortsBottomScrim),
                         )
                         Box(
                             Modifier
                                 .fillMaxWidth()
                                 .height(110.dp)
-                                .background(
-                                    Brush.verticalGradient(
-                                        listOf(Color.Black.copy(alpha = 0.34f), Color.Transparent),
-                                    ),
-                                ),
+                                .background(ShortsTopScrim),
                         )
                     }
                     }
@@ -1580,6 +1573,14 @@ private fun ShortsRail(
     }
 }
 
+private val ShortsBottomScrim = Brush.verticalGradient(
+    listOf(Color.Transparent, Color.Black.copy(alpha = 0.62f)),
+)
+private val ShortsTopScrim = Brush.verticalGradient(
+    listOf(Color.Black.copy(alpha = 0.34f), Color.Transparent),
+)
+private val ShortsActionSpring = spring<Float>(dampingRatio = 0.42f, stiffness = 450f)
+
 @Composable
 private fun ShortsAction(
     glyph: ShortsGlyph,
@@ -1589,9 +1590,9 @@ private fun ShortsAction(
     active: Boolean = false,
     onClick: () -> Unit,
 ) {
-    val scale by animateFloatAsState(
+    val scaleState = animateFloatAsState(
         targetValue = if (active) 1.18f else 1f,
-        animationSpec = spring(dampingRatio = 0.42f, stiffness = 450f),
+        animationSpec = ShortsActionSpring,
         label = "actionScale",
     )
     Column(
@@ -1607,8 +1608,9 @@ private fun ShortsAction(
             modifier = Modifier
                 .size(32.dp)
                 .graphicsLayer {
-                    scaleX = scale
-                    scaleY = scale
+                    val s = scaleState.value
+                    scaleX = s
+                    scaleY = s
                 },
         )
         Spacer(Modifier.height(3.dp))

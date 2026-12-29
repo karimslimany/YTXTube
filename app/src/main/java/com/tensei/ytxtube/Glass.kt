@@ -4,7 +4,6 @@ import android.app.ActivityManager
 import android.content.Context
 import android.content.SharedPreferences
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
@@ -15,8 +14,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.isSpecified
@@ -144,16 +141,19 @@ data class GlassSpec(
     val chromaticAberration: Boolean,
 )
 
+private val DefaultGlassShape: Shape = androidx.compose.foundation.shape.RoundedCornerShape(26.dp)
+private val DefaultGlassInnerShadow: InnerShadow = InnerShadow.Default.copy(radius = 10.dp, alpha = 0.5f)
+
 @Composable
 fun glassSpec(
-    shape: Shape = androidx.compose.foundation.shape.RoundedCornerShape(26.dp),
+    shape: Shape = DefaultGlassShape,
     tint: Color = glassFill(),
     blur: Dp = 18.dp,
     refractionHeight: Dp = 14.dp,
     refractionAmount: Dp = 22.dp,
     shadow: Shadow? = Shadow.Default,
     highlight: Highlight? = Highlight.Default,
-    innerShadow: InnerShadow? = InnerShadow.Default.copy(radius = 10.dp, alpha = 0.5f),
+    innerShadow: InnerShadow? = DefaultGlassInnerShadow,
     chromaticAberration: Boolean = true,
 ): GlassSpec = GlassSpec(
     shape = shape,
@@ -200,27 +200,8 @@ fun Modifier.liquidGlass(backdrop: Backdrop, spec: GlassSpec): Modifier =
     }
 
 private fun Modifier.fallbackGlass(spec: GlassSpec): Modifier =
-    if (!GlassQuality.effectsSupported) {
-        // Liquid Glass is switched off: a plain, fully opaque Material surface.
-        this
-            .clip(spec.shape)
-            .background(spec.tint.copy(alpha = 1f))
-    } else {
-        // Android 12 and older (plus low-end TVs without runtime shaders) cannot
-        // render the refractive glass shader. Keep the same frosted surface look
-        // with a translucent fill, soft top sheen and hairline edge instead of
-        // removing the glass entirely.
-        this
-            .clip(spec.shape)
-            .background(spec.tint)
-            .drawBehind {
-                drawRect(
-                    Brush.verticalGradient(
-                        0f to Color.White.copy(alpha = 0.14f),
-                        0.55f to Color.Transparent,
-                        1f to Color.Black.copy(alpha = 0.05f),
-                    ),
-                )
-            }
-            .border(1.dp, Color.White.copy(alpha = 0.16f), spec.shape)
-    }
+    // Only reached when effects are unsupported: a plain, fully opaque
+    // Material surface (the translucent sheen branch was unreachable).
+    this
+        .clip(spec.shape)
+        .background(spec.tint.copy(alpha = 1f))

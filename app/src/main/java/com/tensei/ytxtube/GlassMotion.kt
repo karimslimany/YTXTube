@@ -179,10 +179,13 @@ half4 main(float2 coord) {
             null
         }
 
+    // Reuse ShaderBrush across frames instead of allocating per frame during drag/press.
+    private val shaderBrush = shader?.let { ShaderBrush(it.asComposeShader()) }
+
     val modifier: Modifier = Modifier.drawWithContent {
         val progress = pressProgressAnimation.value
         if (progress > 0f) {
-            if (shader != null) {
+            if (shader != null && shaderBrush != null && GlassQuality.effectsSupported) {
                 drawRect(Color.White.copy(0.08f * progress), blendMode = BlendMode.Plus)
                 shader.apply {
                     val p = position(size, positionAnimation.value)
@@ -191,7 +194,7 @@ half4 main(float2 coord) {
                     setFloatUniform("radius", size.minDimension * 1.5f)
                     setFloatUniform("position", p.x.fastCoerceIn(0f, size.width), p.y.fastCoerceIn(0f, size.height))
                 }
-                drawRect(ShaderBrush(shader.asComposeShader()), blendMode = BlendMode.Plus)
+                drawRect(shaderBrush, blendMode = BlendMode.Plus)
             } else {
                 drawRect(Color.White.copy(0.25f * progress), blendMode = BlendMode.Plus)
             }
