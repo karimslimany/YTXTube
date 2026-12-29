@@ -210,6 +210,7 @@ object Downloads {
 
     fun setCustomDownloadDir(newDir: File) {
         runCatching { newDir.mkdirs() }
+        require(newDir.isDirectory && newDir.canWrite()) { "Download directory is not writable" }
         dir = newDir
         prefs.edit().putString(KEY_CUSTOM_DIR, newDir.absolutePath).apply()
     }
@@ -620,6 +621,7 @@ object Downloads {
 
 
     private fun probe(url: String): Remote {
+        if (!url.startsWith("https://")) throw IOException("Only HTTPS downloads are allowed")
         fun makeProbeRequest(u: String, addRangeQuery: Boolean): Request {
             val finalUrl = if (addRangeQuery) withRange(u, 0L, 0L) else u
             return Request.Builder()

@@ -31,7 +31,14 @@ object HdrSupport {
     fun init(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return
         runCatching {
-            val display = context.getSystemService(WindowManager::class.java)?.defaultDisplay
+            val display = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                runCatching { context.display }.getOrNull()
+                    ?: context.getSystemService(android.hardware.display.DisplayManager::class.java)
+                        ?.getDisplay(android.view.Display.DEFAULT_DISPLAY)
+            } else {
+                @Suppress("DEPRECATION")
+                context.getSystemService(WindowManager::class.java)?.defaultDisplay
+            }
             displayHdr = display?.hdrCapabilities?.supportedHdrTypes?.isNotEmpty() == true
             if (displayHdr) detectHdrDecoders()
         }

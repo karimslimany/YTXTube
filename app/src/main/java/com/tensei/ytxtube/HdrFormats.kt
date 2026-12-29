@@ -1,6 +1,7 @@
 package com.tensei.ytxtube
 
 import android.util.Log
+import android.util.LruCache
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -14,6 +15,7 @@ import org.schabi.newpipe.extractor.stream.VideoStream
 import java.io.IOException
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.Executors
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
@@ -29,9 +31,11 @@ import java.util.concurrent.TimeUnit
  */
 object HdrFormats {
 
-    private const val TAG = "YTXTube"
+    private const val TAG = "Tubo"
     private const val MAX_AGE_MS = 45 * 60 * 1000L
     private const val EMPTY_AGE_MS = 10 * 60 * 1000L
+    private const val MAX_CACHE_ENTRIES = 60
+    private const val MAX_BODY_BYTES = 2 * 1024 * 1024L
     private const val WAIT_MS = 2_500L
     private const val CLIENT_VERSION = "20.10.4"
     private const val USER_AGENT =
@@ -39,14 +43,11 @@ object HdrFormats {
 
     private class Entry(val streams: List<VideoStream>, val loadedAt: Long)
 
-    private val cache = ConcurrentHashMap<String, Entry>()
+    private val cache = LruCache<String, Entry>(MAX_CACHE_ENTRIES)
     private val inflight = ConcurrentHashMap<String, FutureTask<List<VideoStream>>>()
     private val pool = Executors.newFixedThreadPool(2)
 
-    // If the iOS client is blocked or unreachable, stop paying its timeout on every
-    // video start. Three failures in a row disable HDR lookups for a few minutes.
-    @Volatile
-    private var failures = 0
+    private val failures = AtomicInteger(0)
 
     @Volatile
     private var disabledUntil = 0L
@@ -57,9 +58,9 @@ object HdrFormats {
     private fun available(): Boolean = System.currentTimeMillis() >= disabledUntil
 
     private fun noteFailure() {
-        if (++failures >= 3) {
+        if (failures.incrementAndGet() >= 3) {
             disabledUntil = System.currentTimeMillis() + 5 * 60 * 1000L
-            failures = 0
+            failures.set(0)
         }
     }
 
@@ -73,14 +74,14 @@ object HdrFormats {
     fun prefetch(id: String) {
         if (id.isBlank() || !available()) return
         val now = System.currentTimeMillis()
-        val cached = cache[id]
+        val cached = cache.get(id)
         if (cached != null && fresh(cached, now)) return
         if (inflight.containsKey(id)) return
         val task = FutureTask {
             try {
                 val streams = fetch(id)
-                if (streams.isNotEmpty()) failures = 0
-                cache[id] = Entry(streams, System.currentTimeMillis())
+                if (streams.isNotEmpty()) failures.set(0)
+                cache.put(id, Entry(streams, System.currentTimeMillis()))
                 streams
             } catch (t: Throwable) {
                 noteFailure()
@@ -110,7 +111,7 @@ object HdrFormats {
         if (tallest < 1440 && !HdrSupport.isSupported) return
 
         val now = System.currentTimeMillis()
-        var streams = cache[id]?.takeIf { fresh(it, now) }?.streams
+        var streams = cache.get(id)?.takeIf { fresh(it, now) }?.streams
         if (streams == null) {
             prefetch(id)
             val task = inflight[id]
@@ -121,7 +122,7 @@ object HdrFormats {
                 }
             } else {
                 // The request may have finished between the cache read and prefetch().
-                streams = cache[id]?.takeIf { fresh(it, System.currentTimeMillis()) }?.streams
+                streams = cache.get(id)?.takeIf { fresh(it, System.currentTimeMillis()) }?.streams
             }
         }
         if (streams.isNullOrEmpty()) return
@@ -131,7 +132,9 @@ object HdrFormats {
         streams.forEach { stream -> if (known.add(stream.itag)) merged.add(stream) }
         if (merged.size == existing.size) return
         info.setVideoOnlyStreams(merged)
-        Log.w(TAG, "HDR merged for $id: ${streams.joinToString { "${it.itag}/${it.height}p" }}")
+        if (BuildConfig.DEBUG) {
+            Log.w(TAG, "HDR merged for $id: ${streams.joinToString { "${it.itag}/${it.height}p" }}")
+        }
     }
 
     /** HDR rows are shown whenever the video has HDR formats, even on an SDR display. */
@@ -179,7 +182,11 @@ object HdrFormats {
 
         val text = Net.client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
-            response.body?.string().orEmpty()
+            val body = response.body ?: throw IOException("Empty player response")
+            val source = body.source()
+            source.request(MAX_BODY_BYTES + 1)
+            if (source.buffer.size > MAX_BODY_BYTES) throw IOException("Player response too large")
+            source.buffer.readString(Charsets.UTF_8)
         }
         if (text.isBlank()) throw IOException("Empty player response")
         val root = runCatching { JSONObject(text) }.getOrNull() ?: throw IOException("Malformed player response")
@@ -192,7 +199,7 @@ object HdrFormats {
             val format = formats.optJSONObject(i) ?: continue
             if (!format.optString("mimeType").startsWith("video/")) continue
             if (!isHdrFormat(format)) continue
-            val url = format.optString("url").takeIf { it.isNotBlank() } ?: continue
+            val url = format.optString("url").takeIf { it.startsWith("https://") } ?: continue
             runCatching { toStream(format, url, ctor) }
                 .onSuccess { streams.add(it) }
                 .onFailure { Log.w(TAG, "could not build HDR stream", it) }

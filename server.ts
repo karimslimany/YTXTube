@@ -3,6 +3,7 @@ import express from 'express';
 import helmet from 'helmet';
 import rateLimit from 'express-rate-limit';
 import { spawn } from 'node:child_process';
+import { lookup } from 'node:dns/promises';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -600,6 +601,50 @@ async function startServer() {
     res.json({ ok: true });
   });
 
+  const ALLOWED_DOWNLOAD_EXTS = new Set(['mp4', 'webm', 'm4a', 'mp3']);
+  const ALLOWED_PIPED_HOSTS = new Set([
+    'pipedproxy.kavin.rocks',
+    'pipedproxy-ams.kavin.rocks',
+    'pipedproxy-fra.kavin.rocks',
+    'pipedproxy-sin.kavin.rocks',
+    'proxy.piped.private.coffee',
+  ]);
+
+  function isPrivateIp(ip: string): boolean {
+    const clean = ip.replace(/^\[|\]$/g, '').toLowerCase();
+    if (clean === '::1' || clean.startsWith('fc') || clean.startsWith('fd') || clean.startsWith('fe80:')) {
+      return true;
+    }
+    const v4 = clean.startsWith('::ffff:') ? clean.slice(7) : clean;
+    const parts = v4.split('.').map(Number);
+    if (parts.length !== 4 || parts.some((n) => Number.isNaN(n) || n < 0 || n > 255)) return false;
+    const [a, b] = parts;
+    return (
+      a === 0 ||
+      a === 10 ||
+      a === 127 ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168)
+    );
+  }
+
+  async function isAllowedDownloadUrl(u: URL): Promise<boolean> {
+    if (u.protocol !== 'https:' || u.username || u.password) return false;
+    if (u.port !== '' && u.port !== '443') return false;
+    const host = u.hostname.toLowerCase();
+    const hostAllowed =
+      /^[a-z0-9.-]+\.savetube\.(vip|su|me)$/i.test(host) ||
+      ALLOWED_PIPED_HOSTS.has(host);
+    if (!hostAllowed) return false;
+    try {
+      const addrs = await lookup(host, { all: true });
+      return addrs.length > 0 && addrs.every((entry) => !isPrivateIp(entry.address));
+    } catch {
+      return false;
+    }
+  }
+
   app.get('/api/proxy-download', async (req, res) => {
     const rawUrl = String(req.query.url || '').trim();
     const rawFilename = String(req.query.filename || 'video.mp4').trim();
@@ -610,34 +655,22 @@ async function startServer() {
       res.status(400).json({ error: 'Invalid URL' });
       return;
     }
-    const host = parsedUrl.hostname.toLowerCase();
-    const isAllowedCdn =
-      parsedUrl.protocol === 'https:' &&
-      !parsedUrl.username &&
-      !parsedUrl.password &&
-      (/^[a-z0-9.-]+\.savetube\.(vip|su|me)$/i.test(host) ||
-        /^[a-z0-9.-]*proxy\.piped\.[a-z0-9.-]+$/i.test(host));
-    if (!isAllowedCdn) {
+    if (!(await isAllowedDownloadUrl(parsedUrl))) {
       res.status(403).json({ error: 'Disallowed download host' });
       return;
     }
 
     const extMatch = rawFilename.match(/\.([a-z0-9]{2,5})$/i);
-    const ext = extMatch ? extMatch[1].toLowerCase() : 'mp4';
+    const candidateExt = extMatch ? extMatch[1].toLowerCase() : 'mp4';
+    const ext = ALLOWED_DOWNLOAD_EXTS.has(candidateExt) ? candidateExt : 'mp4';
     const baseTitle = extMatch ? rawFilename.slice(0, -extMatch[0].length) : rawFilename;
     const cleanFilename = buildCleanDownloadFilename(baseTitle, ext).replace(/["\r\n]/g, '');
 
     try {
-      // Follow redirects manually, re-validating the allowlist at every hop
-      // so an allowed host cannot bounce the proxy to an internal address.
       let current = parsedUrl;
       let upstream: Response | null = null;
       for (let hop = 0; hop <= 3; hop++) {
-        const hopHost = current.hostname.toLowerCase();
-        const hopAllowed = current.protocol === 'https:' && !current.username && !current.password &&
-          (/^[a-z0-9.-]+\.savetube\.(vip|su|me)$/i.test(hopHost) ||
-            /^[a-z0-9.-]*proxy\.piped\.[a-z0-9.-]+$/i.test(hopHost));
-        if (!hopAllowed) {
+        if (!(await isAllowedDownloadUrl(current))) {
           res.status(403).json({ error: 'Disallowed download host' });
           return;
         }
@@ -683,9 +716,9 @@ async function startServer() {
         readable.destroy();
       });
       readable.pipe(res);
-    } catch (err) {
+    } catch {
       if (!res.headersSent) {
-        res.status(502).json({ error: err instanceof Error ? err.message : 'Proxy download failed' });
+        res.status(502).json({ error: 'Proxy download failed' });
       }
     }
   });
