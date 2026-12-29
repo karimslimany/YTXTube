@@ -37,15 +37,17 @@ function loadBotGuard(challengeData) {
     var i = 0;
     var refreshIntervalId = setInterval(function () {
       if (!!this.vmFunctions.asyncSnapshotFunction) {
+        clearInterval(refreshIntervalId);
         resolve(this);
-        clearInterval(refreshIntervalId);
+        return;
       }
-      if (i >= 10000) {
-        reject("asyncSnapshotFunction is null even after 10 seconds");
+      if (i >= 400) {
         clearInterval(refreshIntervalId);
+        reject("asyncSnapshotFunction is null even after 10 seconds");
+        return;
       }
       i += 1;
-    }, 1);
+    }, 25);
   });
 }
 
