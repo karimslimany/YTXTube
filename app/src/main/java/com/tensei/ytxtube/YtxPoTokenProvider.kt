@@ -8,20 +8,27 @@ import org.schabi.newpipe.extractor.services.youtube.PoTokenResult
 class YtxPoTokenProvider(private val generator: PoTokenGenerator) : PoTokenProvider {
     companion object {
         private const val TAG = "YtxPoTokenProvider"
+        // Stable guest session ID per app process so PoTokenGenerator cache actually works.
+        private val guestSessionId: String by lazy { "guest_${java.util.UUID.randomUUID()}" }
     }
 
     private fun resolvePoToken(videoId: String?): PoTokenResult? {
-        videoId ?: return null
+        if (videoId.isNullOrBlank()) return null
         return try {
-            val sessionId = Account.visitorData() ?: ("guest_" + System.currentTimeMillis())
+            val sessionId = Account.visitorData()?.takeIf { it.isNotBlank() } ?: guestSessionId
             val res = generator.getWebClientPoToken(videoId, sessionId) ?: return null
             PoTokenResult(
                 sessionId,
                 res.playerRequestPoToken,
-                res.streamingDataPoToken
+                res.streamingDataPoToken,
             )
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+            null
         } catch (e: Exception) {
-            Log.w(TAG, "Failed to generate PoToken for $videoId: ${e.message}")
+            if (BuildConfig.DEBUG) Log.w(TAG, "Failed to generate PoToken for $videoId: ${e.message}")
             null
         }
     }

@@ -18,6 +18,7 @@ object ResumeStore {
 
     private const val EDGE_MS = 10_000L
 
+    @Volatile
     private var prefs: SharedPreferences? = null
 
     val positions = mutableStateMapOf<String, Pair<Long, Long>>()
@@ -54,8 +55,9 @@ object ResumeStore {
     }
 
     private fun trim() {
-
-        val extra = positions.keys.take(positions.size - MAX_ENTRIES)
+        val excess = positions.size - MAX_ENTRIES
+        if (excess <= 0) return
+        val extra = positions.keys.toList().take(excess)
         val edit = prefs?.edit()
         extra.forEach { positions.remove(it); edit?.remove(it) }
         edit?.apply()
@@ -69,35 +71,62 @@ object ResumeStore {
 class ResumeSaver(private val player: Player) : Player.Listener {
     private val handler = Handler(Looper.getMainLooper())
     private var lastId: String? = null
+    private var lastDurationMs: Long = 0L
+    @Volatile private var released = false
+
     private val tick = object : Runnable {
         override fun run() {
+            if (released) return
             saveNow()
-            if (player.isPlaying) handler.postDelayed(this, 5_000)
+            if (player.isPlaying) handler.postDelayed(this, 20_000L)
         }
     }
 
+    fun release() {
+        released = true
+        handler.removeCallbacks(tick)
+    }
+
     fun saveNow() {
+        if (released) return
         val id = player.currentMediaItem?.mediaId ?: return
         lastId = id
-        ResumeStore.save(id, player.currentPosition, player.duration)
+        val dur = player.duration
+        if (dur > 0L) lastDurationMs = dur
+        ResumeStore.save(id, player.currentPosition, dur)
     }
 
     override fun onIsPlayingChanged(isPlaying: Boolean) {
         handler.removeCallbacks(tick)
-        if (isPlaying) handler.postDelayed(tick, 5_000) else saveNow()
+        if (released) return
+        if (isPlaying) handler.postDelayed(tick, 20_000L) else saveNow()
     }
 
-    override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
-
+    override fun onPositionDiscontinuity(
+        oldPosition: Player.PositionInfo,
+        newPosition: Player.PositionInfo,
+        reason: Int,
+    ) {
+        if (released) return
         val oldId = oldPosition.mediaItem?.mediaId
         if (oldId != null && oldId != newPosition.mediaItem?.mediaId) {
-            val duration = player.duration.takeIf { lastId == oldId } ?: 0L
-            if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION) ResumeStore.save(oldId, Long.MAX_VALUE, Long.MAX_VALUE)
-            else if (duration > 0) ResumeStore.save(oldId, oldPosition.positionMs, duration)
-        } else saveNow()
+            val duration = if (lastId == oldId) lastDurationMs else 0L
+            if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION) {
+                ResumeStore.save(oldId, Long.MAX_VALUE, Long.MAX_VALUE)
+            } else if (duration > 0L) {
+                ResumeStore.save(oldId, oldPosition.positionMs, duration)
+            }
+            lastId = newPosition.mediaItem?.mediaId
+            lastDurationMs = 0L
+        } else {
+            saveNow()
+        }
     }
 
     override fun onPlaybackStateChanged(state: Int) {
-        if (state == Player.STATE_ENDED) player.currentMediaItem?.mediaId?.let { ResumeStore.save(it, Long.MAX_VALUE, Long.MAX_VALUE) }
+        if (released) return
+        if (state == Player.STATE_ENDED) {
+            player.currentMediaItem?.mediaId?.let { ResumeStore.save(it, Long.MAX_VALUE, Long.MAX_VALUE) }
+        }
     }
 }

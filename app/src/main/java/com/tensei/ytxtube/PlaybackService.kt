@@ -172,6 +172,8 @@ class PlaybackService : MediaLibraryService() {
 
     override fun onDestroy() {
         resumeSaver?.saveNow()
+        resumeSaver?.release()
+        resumeSaver = null
         watchTime?.finish()
         sponsorSkipper?.release()
         sponsorSkipper = null

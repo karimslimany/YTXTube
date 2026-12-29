@@ -25,47 +25,67 @@ object LocalPlaylists {
     var playlists by mutableStateOf<List<LocalPlaylist>>(emptyList())
         private set
 
+    @Volatile
     private var loaded = false
 
+    @Synchronized
     fun load() {
         if (loaded) return
-        loaded = true
-        val raw = prefs.getString(KEY, null) ?: return
-        runCatching {
+        val raw = prefs.getString(KEY, null)
+        if (raw == null) {
+            loaded = true
+            return
+        }
+        val parsed = runCatching {
             val array = JSONArray(raw)
             val out = ArrayList<LocalPlaylist>(array.length())
             for (i in 0 until array.length()) {
                 val json = array.optJSONObject(i) ?: continue
                 val name = json.optString("name")
                 if (name.isBlank()) continue
-                val vids = ArrayList<VideoItem>()
-                val vArray = json.optJSONArray("videos") ?: JSONArray()
-                for (j in 0 until vArray.length()) {
-                    val v = vArray.optJSONObject(j) ?: continue
-                    val id = v.optString("id")
-                    if (id.isBlank()) continue
-                    vids += VideoItem(
-                        id = id,
-                        title = v.optString("title"),
-                        channel = v.optString("channel"),
-                        channelUrl = v.optString("channelUrl").takeIf { it.isNotBlank() && it != "null" },
-                        thumbnail = v.optString("thumb").takeIf { it.isNotBlank() && it != "null" },
-                        avatar = null,
-                        durationSec = v.optLong("duration"),
-                        views = v.optLong("views", -1),
-                        uploaded = v.optString("uploaded").takeIf { it.isNotBlank() && it != "null" },
-                    )
+                val vArray = json.optJSONArray("videos")
+                val vids = ArrayList<VideoItem>(vArray?.length() ?: 0)
+                if (vArray != null) {
+                    for (j in 0 until vArray.length()) {
+                        val v = vArray.optJSONObject(j) ?: continue
+                        val id = v.optString("id")
+                        if (id.isBlank()) continue
+                        vids += VideoItem(
+                            id = id,
+                            title = v.optString("title"),
+                            channel = v.optString("channel"),
+                            channelUrl = v.optString("channelUrl").takeIf { it.startsWith("https://") },
+                            thumbnail = v.optString("thumb").takeIf { it.startsWith("https://") },
+                            avatar = null,
+                            durationSec = v.optLong("duration"),
+                            views = v.optLong("views", -1),
+                            uploaded = v.optString("uploaded").takeIf { it.isNotBlank() && it != "null" },
+                        )
+                    }
                 }
                 out += LocalPlaylist(name, vids)
             }
-            playlists = out
+            out
+        }
+        if (parsed.isSuccess) {
+            playlists = parsed.getOrThrow()
+            loaded = true
+        } else {
+            // Keep loaded = false so a transient read error never triggers overwriting saved playlists.
+            loaded = false
         }
     }
 
+    @Synchronized
     fun create(name: String): LocalPlaylist {
         load()
-        val clean = name.trim().ifBlank { "Playlist ${playlists.size + 1}" }
-        val unique = if (playlists.any { it.name == clean }) "$clean (${playlists.count { it.name.startsWith(clean) } + 1})" else clean
+        val clean = name.trim().take(60).ifBlank { "Playlist ${playlists.size + 1}" }
+        var unique = clean
+        var n = 2
+        while (playlists.any { it.name == unique }) {
+            unique = "$clean ($n)"
+            n++
+        }
         val created = LocalPlaylist(unique, emptyList())
         playlists = playlists + created
         persist()
@@ -73,6 +93,7 @@ object LocalPlaylists {
     }
 
     /** Adds the video; returns true when it was newly added. */
+    @Synchronized
     fun add(playlistName: String, video: VideoItem): Boolean {
         load()
         val index = playlists.indexOfFirst { it.name == playlistName }

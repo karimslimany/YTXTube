@@ -76,6 +76,7 @@ object SponsorBlock {
 
 
 
+    @Volatile
     private var prefs: SharedPreferences? = null
     var enabled by mutableStateOf(true)
         private set
@@ -104,6 +105,12 @@ object SponsorBlock {
 
 
 
+    private const val MAX_CACHE = 200
+    private const val MAX_BODY_BYTES = 1_000_000L
+    private val encodedCategories: String by lazy {
+        java.net.URLEncoder.encode(JSONArray(Category.entries.map { it.key }).toString(), "UTF-8")
+    }
+
     private val cache = ConcurrentHashMap<String, List<Segment>>()
 
     val forUi = mutableStateMapOf<String, List<Segment>>()
@@ -114,35 +121,46 @@ object SponsorBlock {
 
     fun fetch(videoId: String): List<Segment> {
         cache[videoId]?.let { return it }
-        val segments = runCatching { request(videoId) }
-            .onFailure { Log.w("YTXTube", "SponsorBlock lookup failed for $videoId", it) }
-            .getOrNull() ?: return emptyList()
+        val segments = try {
+            request(videoId)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (BuildConfig.DEBUG) Log.w("Tubo", "SponsorBlock lookup failed for $videoId", e)
+            return emptyList()
+        }
+        if (cache.size >= MAX_CACHE) cache.clear()
         cache[videoId] = segments
         return segments
     }
 
     private fun request(videoId: String): List<Segment> {
-        val prefix = MessageDigest.getInstance("SHA-256").digest(videoId.toByteArray())
-            .joinToString("") { "%02x".format(it) }.take(4)
-        val categories = JSONArray(Category.entries.map { it.key }).toString()
-        val url = "https://sponsor.ajay.app/api/skipSegments/$prefix?categories=" +
-            java.net.URLEncoder.encode(categories, "UTF-8") + "&actionType=skip"
-        val request = Request.Builder().url(url).header("User-Agent", "YTXTube/${BuildConfig.VERSION_NAME}").build()
+        val digest = MessageDigest.getInstance("SHA-256").digest(videoId.toByteArray(Charsets.UTF_8))
+        val prefix = "%02x%02x".format(digest[0], digest[1])
+        val url = "https://sponsor.ajay.app/api/skipSegments/$prefix?categories=$encodedCategories&actionType=skip"
+        val request = Request.Builder().url(url).header("User-Agent", "Tubo/${BuildConfig.VERSION_NAME}").build()
         Net.client.newCall(request).execute().use { r ->
             if (r.code == 404) return emptyList()
             if (!r.isSuccessful) throw java.io.IOException("SponsorBlock ${r.code}")
-            val arr = JSONArray(r.body?.string().orEmpty())
+            val body = r.body ?: return emptyList()
+            if (body.contentLength() > MAX_BODY_BYTES) throw java.io.IOException("SponsorBlock response too large")
+            val text = body.string()
+            if (text.length > MAX_BODY_BYTES) throw java.io.IOException("SponsorBlock response too large")
+            val arr = JSONArray(text)
             for (i in 0 until arr.length()) {
                 val video = arr.optJSONObject(i) ?: continue
                 if (video.optString("videoID") != videoId) continue
                 val segs = video.optJSONArray("segments") ?: return emptyList()
                 return (0 until segs.length()).mapNotNull { j ->
-                    val s = segs.optJSONObject(j) ?: return@mapNotNull null
-                    val cat = Category.of(s.optString("category")) ?: return@mapNotNull null
-                    val range = s.optJSONArray("segment") ?: return@mapNotNull null
-                    val start = (range.optDouble(0) * 1000).toLong()
-                    val end = (range.optDouble(1) * 1000).toLong()
-                    if (end - start < 1000) null else Segment(s.optString("UUID"), cat, start, end)
+                    val seg = segs.optJSONObject(j) ?: return@mapNotNull null
+                    val cat = Category.of(seg.optString("category")) ?: return@mapNotNull null
+                    val range = seg.optJSONArray("segment") ?: return@mapNotNull null
+                    val startSec = range.optDouble(0)
+                    val endSec = range.optDouble(1)
+                    if (!startSec.isFinite() || !endSec.isFinite() || startSec < 0.0) return@mapNotNull null
+                    val start = (startSec * 1000).toLong()
+                    val end = (endSec * 1000).toLong()
+                    if (end - start < 1000) null else Segment(seg.optString("UUID"), cat, start, end)
                 }.sortedBy { it.startMs }
             }
             return emptyList()
