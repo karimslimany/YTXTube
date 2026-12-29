@@ -98,3 +98,38 @@ jobs:
             COUNT=$(git rev-list --count HEAD)
             if [ "$COUNT" -gt 20 ]; then
               RANGE="HEAD~20..HEAD"
+            elif [ "$COUNT" -gt 1 ]; then
+              RANGE="HEAD~$((COUNT - 1))..HEAD"
+            else
+              RANGE="HEAD"
+            fi
+          fi
+          {
+            echo "What's new in $VERSION:"
+            echo
+            git log $RANGE --no-merges --pretty=format:'%s' \
+              | sed -E 's/, [0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$//' \
+              | awk 'NF && !seen[$0]++ { print "• " $0 }' \
+              | head -n 20
+          } > release-notes.md
+          if [ "$(wc -l < release-notes.md)" -le 2 ]; then
+            echo "• $(git log -1 --pretty=format:'%s' | sed -E 's/, [0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$//')" >> release-notes.md
+          fi
+          {
+            echo
+            echo "SHA-256 (YTXTube.apk):"
+            sha256sum YTXTube.apk | awk '{print "`" $1 "`"}'
+          } >> release-notes.md
+          cat release-notes.md
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.version.outputs.version }}
+          name: YTXTube ${{ steps.version.outputs.version }}
+          files: YTXTube.apk
+          body_path: release-notes.md
+          draft: false
+          prerelease: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
