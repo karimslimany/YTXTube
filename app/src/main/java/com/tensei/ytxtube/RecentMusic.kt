@@ -22,8 +22,10 @@ object RecentMusic {
     var items by mutableStateOf<List<VideoItem>>(emptyList())
         private set
 
+    @Volatile
     private var loaded = false
 
+    @Synchronized
     fun load() {
         if (loaded) return
         loaded = true
@@ -40,7 +42,8 @@ object RecentMusic {
                     title = json.optString("title"),
                     channel = json.optString("channel"),
                     channelUrl = null,
-                    thumbnail = json.optString("thumb").takeIf { it.isNotBlank() && it != "null" },
+                    thumbnail = json.optString("thumb")
+                        .takeIf { it.startsWith("https://") },
                     avatar = null,
                     durationSec = json.optLong("duration"),
                     views = -1,
@@ -51,6 +54,7 @@ object RecentMusic {
         }
     }
 
+    @Synchronized
     fun record(video: VideoItem) {
         if (video.id.isBlank() || video.id.length != 11) return
         load()
@@ -64,7 +68,7 @@ object RecentMusic {
                         .put("id", item.id)
                         .put("title", item.title)
                         .put("channel", item.channel)
-                        .put("thumb", item.thumbnail ?: "")
+                        .put("thumb", item.thumbnail?.takeIf { it.startsWith("https://") } ?: "")
                         .put("duration", item.durationSec),
                 )
             }

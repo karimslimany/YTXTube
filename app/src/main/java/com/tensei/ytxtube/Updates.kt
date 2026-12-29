@@ -91,7 +91,7 @@ internal val RELEASE_NOTES = """
     • Added landscape video gestures switch: Easily turn on or off volume (right edge) and brightness (left edge) vertical swipes in Settings.
     • Adaptive stream quality: Auto resolution adapts to your measured connection speed to prevent buffering on videos and Shorts.
     • Reorganized Settings: Appearance & Theme followed by General with corrected switch text layouts.
-    • Replaced header mark with the official YTXTube app icon.
+    • Replaced header mark with the official Tubo app icon.
 """.trimIndent()
 
 /**
@@ -152,7 +152,14 @@ class UpdateState(private val scope: CoroutineScope) {
         progress = 0f
         downloadJob = scope.launch {
             val file = withContext(Dispatchers.IO) {
-                runCatching { downloadApk(context, update) { p -> progress = p } }.getOrNull()
+                try {
+                    downloadApk(context, update) { p -> progress = p }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    File(context.cacheDir, "updates/Tubo.apk").delete()
+                    null
+                }
             }
             downloading = false
             downloadJob = null
@@ -216,7 +223,7 @@ class UpdateState(private val scope: CoroutineScope) {
             .url("https://api.github.com/repos/karimslimany/YTXTube/releases?per_page=100&_=$bust")
             .header("Accept", "application/vnd.github+json")
             .header("Cache-Control", "no-cache")
-            .header("User-Agent", "YTXTube/${BuildConfig.VERSION_NAME}")
+            .header("User-Agent", "Tubo/${BuildConfig.VERSION_NAME}")
             .build()
         val fromApi = runCatching {
         Net.client.newCall(request).execute().use { response ->
@@ -294,7 +301,7 @@ class UpdateState(private val scope: CoroutineScope) {
         val request = Request.Builder()
             .url("https://github.com/karimslimany/YTXTube/releases.atom")
             .header("Cache-Control", "no-cache")
-            .header("User-Agent", "YTXTube/${BuildConfig.VERSION_NAME}")
+            .header("User-Agent", "Tubo/${BuildConfig.VERSION_NAME}")
             .build()
         return runCatching {
             Net.client.newCall(request).execute().use { response ->
@@ -322,14 +329,15 @@ class UpdateState(private val scope: CoroutineScope) {
                         .joinToString("\n")
                         .takeUnless { it.contains("Fixed Shorts — plays instantly") }
                         .orEmpty()
+                    val atomDigest = Regex("SHA-256\\s*\\(Tubo\\.apk\\):\\s*([0-9a-fA-F]{64})")
+                        .find(notes)?.groupValues?.get(1)?.lowercase().orEmpty()
                     best = UpdateInfo(
                         version = version,
                         tag = tag,
                         notes = notes,
-                        // Atom feed lists no assets; YTXTube.apk is the asset name until
-                        // the renamed workflow (Tubo.apk) is pasted. API path accepts both.
-                        apkUrl = "https://github.com/karimslimany/YTXTube/releases/download/$tag/YTXTube.apk",
+                        apkUrl = "https://github.com/karimslimany/YTXTube/releases/download/$tag/Tubo.apk",
                         sizeBytes = 0L,
+                        sha256 = atomDigest,
                     )
                 }
                 val found = best
@@ -348,7 +356,7 @@ class UpdateState(private val scope: CoroutineScope) {
             .url("https://api.github.com/repos/karimslimany/YTXTube/commits?sha=main&per_page=8&_=$bust")
             .header("Accept", "application/vnd.github+json")
             .header("Cache-Control", "no-cache")
-            .header("User-Agent", "YTXTube/${BuildConfig.VERSION_NAME}")
+            .header("User-Agent", "Tubo/${BuildConfig.VERSION_NAME}")
             .build()
         val fromApi = runCatching {
             Net.client.newCall(request).execute().use { response ->
@@ -368,7 +376,7 @@ class UpdateState(private val scope: CoroutineScope) {
         val atomRequest = Request.Builder()
             .url("https://github.com/karimslimany/YTXTube/commits/main.atom")
             .header("Cache-Control", "no-cache")
-            .header("User-Agent", "YTXTube/${BuildConfig.VERSION_NAME}")
+            .header("User-Agent", "Tubo/${BuildConfig.VERSION_NAME}")
             .build()
         return runCatching {
             Net.client.newCall(atomRequest).execute().use { response ->
@@ -389,76 +397,84 @@ class UpdateState(private val scope: CoroutineScope) {
         update: UpdateInfo,
         onProgress: (Float) -> Unit,
     ): File {
+        if (!update.apkUrl.startsWith("https://github.com/karimslimany/YTXTube/releases/download/")) {
+            error("Untrusted update URL")
+        }
         val dir = File(context.cacheDir, "updates").apply { mkdirs() }
-        val target = File(dir, "Premium.apk")
+        val target = File(dir, "Tubo.apk")
         if (target.exists()) target.delete()
         fun requestFor(url: String) = Request.Builder()
             .url(url)
-            .header("User-Agent", "YTXTube/${BuildConfig.VERSION_NAME}")
+            .header("User-Agent", "Tubo/${BuildConfig.VERSION_NAME}")
             .build()
-        var response = Net.client.newCall(requestFor(update.apkUrl)).execute()
-        if (!response.isSuccessful) {
-            // Asset renamed YTXTube.apk -> Tubo.apk: Atom fallback guesses
-            // the old name, so retry the other name on failure.
-            val alt = when {
-                update.apkUrl.endsWith("/YTXTube.apk") ->
-                    update.apkUrl.removeSuffix("YTXTube.apk") + "Tubo.apk"
-                update.apkUrl.endsWith("/Tubo.apk") ->
-                    update.apkUrl.removeSuffix("Tubo.apk") + "YTXTube.apk"
-                else -> null
+        try {
+            var response = Net.client.newCall(requestFor(update.apkUrl)).execute()
+            if (!response.isSuccessful) {
+                // Asset renamed YTXTube.apk -> Tubo.apk: Atom fallback guesses
+                // the old name, so retry the other name on failure.
+                val alt = when {
+                    update.apkUrl.endsWith("/YTXTube.apk") ->
+                        update.apkUrl.removeSuffix("YTXTube.apk") + "Tubo.apk"
+                    update.apkUrl.endsWith("/Tubo.apk") ->
+                        update.apkUrl.removeSuffix("Tubo.apk") + "YTXTube.apk"
+                    else -> null
+                }
+                if (alt != null) {
+                    response.close()
+                    response = Net.client.newCall(requestFor(alt)).execute()
+                }
             }
-            if (alt != null) {
-                response.close()
-                response = Net.client.newCall(requestFor(alt)).execute()
-            }
-        }
-        response.use { response ->
-            if (!response.isSuccessful) error("HTTP ${response.code}")
-            val body = response.body ?: error("Empty download")
-            val total = body.contentLength().takeIf { it > 0 } ?: update.sizeBytes
-            body.byteStream().use { input ->
-                target.outputStream().use { output ->
-                    val buffer = ByteArray(64 * 1024)
-                    var read: Int
-                    var done = 0L
-                    var lastTick = 0L
-                    while (input.read(buffer).also { read = it } > 0) {
-                        output.write(buffer, 0, read)
-                        done += read
-                        if (total > 0) {
-                            val p = (done.toFloat() / total).coerceIn(0f, 1f)
-                            val now = System.currentTimeMillis()
-                            if (now - lastTick > 80 || p >= 1f) {
-                                lastTick = now
-                                withContext(Dispatchers.Main) { onProgress(p) }
+            response.use { response ->
+                if (!response.isSuccessful) error("HTTP ${response.code}")
+                val body = response.body ?: error("Empty download")
+                val total = body.contentLength().takeIf { it > 0 } ?: update.sizeBytes
+                body.byteStream().use { input ->
+                    target.outputStream().use { output ->
+                        val buffer = ByteArray(64 * 1024)
+                        var read: Int
+                        var done = 0L
+                        var lastTick = 0L
+                        while (input.read(buffer).also { read = it } > 0) {
+                            output.write(buffer, 0, read)
+                            done += read
+                            if (total > 0) {
+                                val p = (done.toFloat() / total).coerceIn(0f, 1f)
+                                val now = System.currentTimeMillis()
+                                if (now - lastTick > 80 || p >= 1f) {
+                                    lastTick = now
+                                    withContext(Dispatchers.Main) { onProgress(p) }
+                                }
                             }
                         }
                     }
                 }
             }
-        }
-        if (target.length() <= 0L) error("Empty download")
-        if (update.sizeBytes > 0L && target.length() != update.sizeBytes) {
-            target.delete()
-            error("Download size mismatch")
-        }
-        // Verify SHA-256 against the digest GitHub published for the
-        // release asset before the APK ever reaches the installer. The
-        // Atom fallback carries no digest; there the size check above and
-        // the fixed github.com URL prefix are the available guards.
-        if (update.sha256.isNotBlank()) {
-            val actual = java.security.MessageDigest.getInstance("SHA-256").let { md ->
-                target.inputStream().use { input ->
-                    val buf = ByteArray(64 * 1024)
-                    var n: Int
-                    while (input.read(buf).also { n = it } > 0) md.update(buf, 0, n)
-                }
-                md.digest().joinToString("") { "%02x".format(it) }
-            }
-            if (!actual.equals(update.sha256, ignoreCase = true)) {
+            if (target.length() <= 0L) error("Empty download")
+            if (update.sizeBytes > 0L && target.length() != update.sizeBytes) {
                 target.delete()
-                error("Download checksum mismatch")
+                error("Download size mismatch")
             }
+            // Verify SHA-256 against the digest GitHub published for the
+            // release asset before the APK ever reaches the installer. When
+            // no digest is available, the size check above and the fixed
+            // github.com URL prefix are the available guards.
+            if (update.sha256.isNotBlank()) {
+                val actual = java.security.MessageDigest.getInstance("SHA-256").let { md ->
+                    target.inputStream().use { input ->
+                        val buf = ByteArray(64 * 1024)
+                        var n: Int
+                        while (input.read(buf).also { n = it } > 0) md.update(buf, 0, n)
+                    }
+                    md.digest().joinToString("") { "%02x".format(it) }
+                }
+                if (!actual.equals(update.sha256, ignoreCase = true)) {
+                    target.delete()
+                    error("Download checksum mismatch")
+                }
+            }
+        } catch (t: Throwable) {
+            target.delete()
+            throw t
         }
         return target
     }
@@ -614,7 +630,7 @@ fun UpdateOverlay(state: UpdateState, backdrop: Backdrop) {
                         )
                         Spacer(Modifier.height(7.dp))
                         Text(
-                            "${(state.progress * 100).toInt()}% · downloading Premium.apk",
+                            "${(state.progress * 100).toInt()}% · downloading Tubo.apk",
                             color = c.onSurfaceVariant,
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.Medium,

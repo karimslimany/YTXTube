@@ -1,12 +1,14 @@
 package com.tensei.ytxtube
 
 import androidx.compose.runtime.mutableStateMapOf
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
 import org.json.JSONObject
 import java.io.IOException
@@ -121,30 +123,41 @@ object ChannelNames {
     private val gate = Semaphore(4)
     private val TITLE = Regex("<title>([^<]*)</title>")
     private const val HEAD_BYTES = 4096L
-
+    private const val MAX_CACHE = 500
 
     fun resolve(scope: CoroutineScope, channelIds: Collection<String>) {
-        channelIds.filter { asked.add(it) }.forEach { id ->
+        if (asked.size > MAX_CACHE) asked.clear()
+        channelIds.filter { it !in known && asked.add(it) }.forEach { id ->
             scope.launch {
-                val name = gate.withPermit { withContext(Dispatchers.IO) { runCatching { fetch(id) } } }
-                name.onSuccess { if (it != null) known[id] = it }
-
-                    .onFailure { asked.remove(id) }
+                val result = gate.withPermit {
+                    withContext(Dispatchers.IO) { runCatching { fetch(id) } }
+                }
+                result.onSuccess {
+                    if (it != null) {
+                        if (known.size >= MAX_CACHE) known.remove(known.keys.first())
+                        known[id] = it
+                    }
+                }.onFailure { err ->
+                    asked.remove(id)
+                    if (err is CancellationException) throw err
+                }
             }
         }
     }
 
     private fun fetch(channelId: String): String? {
+        val url = "https://www.youtube.com/feeds/videos.xml".toHttpUrl()
+            .newBuilder()
+            .addQueryParameter("channel_id", channelId)
+            .build()
         val request = Request.Builder()
-            .url("https://www.youtube.com/feeds/videos.xml?channel_id=$channelId")
+            .url(url)
             .header("User-Agent", Net.USER_AGENT)
             .build()
         Net.client.newCall(request).execute().use { r ->
-
             if (r.code == 404) return null
             if (!r.isSuccessful) throw IOException("feed ${r.code}")
             val source = r.body?.source() ?: return null
-
             source.request(HEAD_BYTES)
             return parseTitle(source.buffer.readByteString(minOf(source.buffer.size, HEAD_BYTES)).utf8())
         }
@@ -160,25 +173,34 @@ object ChannelNames {
 fun Comment.displayName(): String = name ?: channelId?.let { ChannelNames.known[it] } ?: author
 
 
-
-
-
 object ChannelAvatars {
     val known = mutableStateMapOf<String, String>()
     private val asked = ConcurrentHashMap.newKeySet<String>()
     private val gate = Semaphore(4)
+    private const val MAX_CACHE = 500
 
     fun resolve(scope: CoroutineScope, videos: List<VideoItem>, seed: Map<String, String?> = emptyMap()) {
-        seed.forEach { (id, url) -> url?.let { known[id] = normalizeChannelAvatarUrl(it) } }
+        if (asked.size > MAX_CACHE) asked.clear()
+        seed.forEach { (id, url) ->
+            url?.let {
+                if (known.size >= MAX_CACHE) known.remove(known.keys.first())
+                known[id] = normalizeChannelAvatarUrl(it)
+            }
+        }
         val need = videos.filter { it.avatar == null }.mapNotNull { it.channelId() }.toSet()
         need.filter { it !in known && asked.add(it) }.forEach { id ->
             scope.launch {
-                gate.withPermit {
-                    withContext(Dispatchers.IO) {
-                        runCatching { InnerTube.channelAvatarUrl(id) }
-                            .onSuccess { url -> if (url != null) known[id] = url }
-                            .onFailure { asked.remove(id) }
+                val result = gate.withPermit {
+                    withContext(Dispatchers.IO) { runCatching { InnerTube.channelAvatarUrl(id) } }
+                }
+                result.onSuccess { url ->
+                    if (url != null) {
+                        if (known.size >= MAX_CACHE) known.remove(known.keys.first())
+                        known[id] = url
                     }
+                }.onFailure { err ->
+                    asked.remove(id)
+                    if (err is CancellationException) throw err
                 }
             }
         }
