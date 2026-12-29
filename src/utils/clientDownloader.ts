@@ -65,6 +65,19 @@ interface CachedInfo {
 
 const resolvedCache = new Map<string, { result: ClientDownloadResult; expiresAt: number }>();
 const infoKeyCache = new Map<string, CachedInfo>();
+
+const MAX_CACHE_ENTRIES = 50;
+
+function setBoundedMap<K, V>(map: Map<K, V>, key: K, value: V, max = MAX_CACHE_ENTRIES): void {
+  if (map.has(key)) map.delete(key);
+  map.set(key, value);
+  while (map.size > max) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+}
+
 const inflightStreams = new Map<string, Promise<ClientDownloadResult | null>>();
 
 let cachedCdnHost: { host: string; expiresAt: number } | null = null;
@@ -152,7 +165,7 @@ async function fetchSaveTubeMediaInfo(
           title: typeof parsed.title === 'string' ? parsed.title : undefined,
           expiresAt: Date.now() + 20 * 60 * 1000,
         };
-        infoKeyCache.set(videoId, entry);
+        setBoundedMap(infoKeyCache, videoId, entry);
         return entry;
       } catch {
 
@@ -293,6 +306,7 @@ export async function resolveInstantAdFreeStream(
     preferredHeight?: number;
     durationSec?: number;
     onHdUpgrade?: (hd: ClientDownloadResult) => void;
+    signal?: AbortSignal;
   } = {}
 ): Promise<ClientDownloadResult | null> {
   const cachedHd = resolvedCache.get(`${videoId}:720`);
@@ -303,8 +317,12 @@ export async function resolveInstantAdFreeStream(
   if (cachedAny) {
 
     if (cachedAny.qualityLabel === '360p' && options.onHdUpgrade) {
-      void resolveAdFreeDirectStream(videoId, { isAudio: false, height: 720 }).then((hd) => {
-        if (hd && hd.downloadUrl !== cachedAny.downloadUrl) {
+      void resolveAdFreeDirectStream(videoId, {
+        isAudio: false,
+        height: 720,
+        signal: options.signal,
+      }).then((hd) => {
+        if (!options.signal?.aborted && hd && hd.downloadUrl !== cachedAny.downloadUrl) {
           options.onHdUpgrade?.(hd);
         }
       });
@@ -320,7 +338,7 @@ export async function resolveInstantAdFreeStream(
 
   const pipedPromise = tryPipedProxyStream(videoId, false).then((res) => {
     if (res) {
-      resolvedCache.set(`${videoId}:360`, { result: res, expiresAt: Date.now() + 25 * 60 * 1000 });
+      setBoundedMap(resolvedCache, `${videoId}:360`, { result: res, expiresAt: Date.now() + 25 * 60 * 1000 });
     }
     return res;
   });
@@ -331,7 +349,7 @@ export async function resolveInstantAdFreeStream(
 
     const fastPromise = requestSaveTubeQuality(info, false, '360', 10000).then((res) => {
       if (res) {
-        resolvedCache.set(`${videoId}:360`, { result: res, expiresAt: Date.now() + 25 * 60 * 1000 });
+        setBoundedMap(resolvedCache, `${videoId}:360`, { result: res, expiresAt: Date.now() + 25 * 60 * 1000 });
       }
       return res;
     });
@@ -343,7 +361,7 @@ export async function resolveInstantAdFreeStream(
       isLongVideo ? 20000 : 14000
     ).then((res) => {
       if (res) {
-        resolvedCache.set(`${videoId}:${targetHd}`, {
+        setBoundedMap(resolvedCache, `${videoId}:${targetHd}`, {
           result: res,
           expiresAt: Date.now() + 25 * 60 * 1000,
         });
@@ -369,22 +387,36 @@ export async function resolveInstantAdFreeStream(
   if (firstWinner) {
     if (firstWinner.qualityLabel === '360p' && options.onHdUpgrade) {
       const onHdUpgrade = options.onHdUpgrade;
+      const signal = options.signal;
       void (async () => {
         const hd = await savetubePromise
           .then(() => hdHolder.promise)
           .catch(() => null);
+        if (signal?.aborted) return;
         if (hd && hd.downloadUrl !== firstWinner.downloadUrl) {
           onHdUpgrade(hd);
           return;
         }
         for (let attempt = 0; attempt < 5; attempt++) {
-          await new Promise((resolve) => {
-            window.setTimeout(resolve, 8000);
+          if (signal?.aborted) return;
+          await new Promise<void>((resolve) => {
+            const timer = window.setTimeout(resolve, 8000);
+            signal?.addEventListener(
+              'abort',
+              () => {
+                window.clearTimeout(timer);
+                resolve();
+              },
+              { once: true }
+            );
           });
+          if (signal?.aborted) return;
           const retry = await resolveAdFreeDirectStream(videoId, {
             isAudio: false,
             height: 720,
+            signal,
           }).catch(() => null);
+          if (signal?.aborted) return;
           if (
             retry &&
             retry.downloadUrl !== firstWinner.downloadUrl &&
@@ -405,7 +437,7 @@ export async function resolveInstantAdFreeStream(
       (await requestSaveTubeQuality(freshInfo, false, '360', 12000)) ||
       (await requestSaveTubeQuality(freshInfo, false, '480', 12000));
     if (retryRes) {
-      resolvedCache.set(`${videoId}:360`, {
+      setBoundedMap(resolvedCache, `${videoId}:360`, {
         result: retryRes,
         expiresAt: Date.now() + 25 * 60 * 1000,
       });
@@ -433,7 +465,7 @@ export function prefetchAdFreeStream(videoId: string, height = 360): void {
       if (!info) return null;
       const res = await requestSaveTubeQuality(info, false, String(height), 10000);
       if (res) {
-        resolvedCache.set(cacheKey, { result: res, expiresAt: Date.now() + 25 * 60 * 1000 });
+        setBoundedMap(resolvedCache, cacheKey, { result: res, expiresAt: Date.now() + 25 * 60 * 1000 });
       }
       return res;
     } catch {
@@ -482,7 +514,7 @@ export async function resolveClientDownloadUrl(
       onStatus?.(options.isAudio ? 'Preparing HQ MP3 audio...' : `Preparing ${q}p MP4...`, 65);
       const res = await requestSaveTubeQuality(info, options.isAudio, q, 16000);
       if (res) {
-        resolvedCache.set(cacheKey, { result: res, expiresAt: Date.now() + 25 * 60 * 1000 });
+        setBoundedMap(resolvedCache, cacheKey, { result: res, expiresAt: Date.now() + 25 * 60 * 1000 });
         return res;
       }
     }
@@ -491,7 +523,7 @@ export async function resolveClientDownloadUrl(
   onStatus?.('Checking alternate proxy mirror...', 80);
   const pipedResult = await tryPipedProxyStream(videoId, options.isAudio);
   if (pipedResult) {
-    resolvedCache.set(cacheKey, { result: pipedResult, expiresAt: Date.now() + 25 * 60 * 1000 });
+    setBoundedMap(resolvedCache, cacheKey, { result: pipedResult, expiresAt: Date.now() + 25 * 60 * 1000 });
     return pipedResult;
   }
 
@@ -515,7 +547,7 @@ export async function resolveClientDownloadUrl(
           source: 'Direct CDN Mirror',
           title: json.result?.title,
         };
-        resolvedCache.set(cacheKey, { result, expiresAt: Date.now() + 25 * 60 * 1000 });
+        setBoundedMap(resolvedCache, cacheKey, { result, expiresAt: Date.now() + 25 * 60 * 1000 });
         return result;
       }
     }
@@ -528,10 +560,12 @@ export async function resolveClientDownloadUrl(
 
 export async function resolveAdFreeDirectStream(
   videoId: string,
-  options: { isAudio: boolean; height?: number }
+  options: { isAudio: boolean; height?: number; signal?: AbortSignal }
 ): Promise<ClientDownloadResult | null> {
+  if (options.signal?.aborted) return null;
   try {
-    return await resolveClientDownloadUrl(videoId, options);
+    const result = await resolveClientDownloadUrl(videoId, options);
+    return options.signal?.aborted ? null : result;
   } catch {
     return null;
   }

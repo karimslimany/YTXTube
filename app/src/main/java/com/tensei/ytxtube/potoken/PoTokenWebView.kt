@@ -151,7 +151,7 @@ private constructor(
   fun onRunBotguardResult(botguardResponse: String) {
     makeBotguardServiceRequest(
       "https://www.youtube.com/api/jnn/v1/GenerateIT",
-      "[ \"$REQUEST_KEY\", \"$botguardResponse\" ]",
+      "[ \"$REQUEST_KEY\", ${org.json.JSONObject.quote(botguardResponse)} ]",
     ) { responseBody ->
       try {
         val (integrityToken, expirationTimeInSeconds) = parseIntegrityTokenData(responseBody)
@@ -202,11 +202,13 @@ private constructor(
   suspend fun generatePoToken(identifier: String): String {
     return withContext(Dispatchers.Main) {
       suspendCancellableCoroutine { cont ->
-        Log.d(TAG, "generatePoToken() called")
+        if (BuildConfig.DEBUG) Log.d(TAG, "generatePoToken() called")
         addPoTokenEmitter(identifier, cont)
+        cont.invokeOnCancellation { poTokenContinuations.remove(identifier, cont) }
+        val quotedId = org.json.JSONObject.quote(identifier)
         webView.evaluateJavascript(
           """try {
-                        identifier = "$identifier"
+                        identifier = $quotedId
                         u8Identifier = ${stringToU8(identifier)}
                         obtainPoToken(u8Identifier).then(function(poTokenU8) {
                             poTokenU8String = poTokenU8.join(",")
@@ -294,15 +296,31 @@ private constructor(
               .toHeaders()
           )
           .url(url)
-      val response =
-        withContext(Dispatchers.IO) { httpClient.newCall(requestBuilder.build()).execute() }
-      val httpCode = response.code
-      if (httpCode != 200) {
-        onInitializationErrorCloseAndCancel(PoTokenException("Invalid response code: $httpCode"))
-      } else {
-        val body = withContext(Dispatchers.IO) { response.body!!.string() }
-        handleResponseBody(body)
-      }
+      val outcome =
+        withContext(Dispatchers.IO) {
+          httpClient.newCall(requestBuilder.build()).execute().use { response ->
+            val httpCode = response.code
+            if (httpCode != 200) {
+              Result.failure(PoTokenException("Invalid response code: $httpCode"))
+            } else {
+              val source = response.body?.source()
+              if (source == null) {
+                Result.failure(PoTokenException("Empty BotGuard response"))
+              } else {
+                val maxBytes = 1024L * 1024L
+                source.request(maxBytes + 1)
+                if (source.buffer.size > maxBytes) {
+                  Result.failure(PoTokenException("BotGuard response too large"))
+                } else {
+                  Result.success(source.buffer.readString(Charsets.UTF_8))
+                }
+              }
+            }
+          }
+        }
+      outcome
+        .onSuccess { handleResponseBody(it) }
+        .onFailure { onInitializationErrorCloseAndCancel(it) }
     }
   }
 
@@ -314,6 +332,9 @@ private constructor(
   @MainThread
   fun close() {
     scope.cancel()
+    popAllPoTokenContinuations().values.forEach { cont ->
+      runCatching { cont.resumeWithException(PoTokenException("PoTokenWebView closed")) }
+    }
 
     webView.clearHistory()
     webView.clearCache(true)

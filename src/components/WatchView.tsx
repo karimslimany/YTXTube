@@ -145,6 +145,8 @@ export function WatchView({
   const [relatedPage, setRelatedPage] = useState(1);
   const [loadingMoreRelated, setLoadingMoreRelated] = useState(false);
   const loadingMoreRelatedRef = useRef(false);
+  const qualityRequestIdRef = useRef(0);
+  const activeVideoIdRef = useRef(video.id);
 
   useEffect(() => {
     pendingResumeTimeRef.current =
@@ -175,6 +177,7 @@ export function WatchView({
 
   useEffect(() => {
     let cancelled = false;
+    const controller = new AbortController();
 
     const loadDirectAdFree = async () => {
       if (initialStreamUrl && retryTick === 0) {
@@ -197,6 +200,7 @@ export function WatchView({
       const resolved = await resolveInstantAdFreeStream(video.id, {
         preferredHeight: 720,
         durationSec: video.durationSec,
+        signal: controller.signal,
         onHdUpgrade: (hd) => {
           if (cancelled || !hd.downloadUrl) return;
           const el = videoRef.current;
@@ -225,6 +229,7 @@ export function WatchView({
     void loadDirectAdFree();
     return () => {
       cancelled = true;
+      controller.abort();
     };
   }, [details?.playableStreamUrl, details?.progressiveFormats, initialStreamUrl, onStreamReady, retryTick, video.durationSec, video.id]);
 
@@ -491,17 +496,27 @@ export function WatchView({
   };
 
   const handleSelectAdFreeQuality = async (height: number) => {
+    const reqId = ++qualityRequestIdRef.current;
+    const targetVideoId = activeVideo.id;
     const resumeAt = currentTime;
+    const isStale = () =>
+      qualityRequestIdRef.current !== reqId || activeVideoIdRef.current !== targetVideoId;
+
     setShowQualityMenu(false);
     setShowSettingsSheet(false);
     setEngine('loading');
-    let resolved = await resolveAdFreeDirectStream(activeVideo.id, { isAudio: false, height });
+    let resolved = await resolveAdFreeDirectStream(targetVideoId, { isAudio: false, height });
+    if (isStale()) return;
+
     if (!resolved?.downloadUrl) {
       await new Promise((resolve) => {
         window.setTimeout(resolve, 1500);
       });
-      resolved = await resolveAdFreeDirectStream(activeVideo.id, { isAudio: false, height });
+      if (isStale()) return;
+      resolved = await resolveAdFreeDirectStream(targetVideoId, { isAudio: false, height });
+      if (isStale()) return;
     }
+
     if (resolved?.downloadUrl) {
       if (resumeAt > 1) pendingResumeTimeRef.current = resumeAt;
       setSelectedStreamUrl(resolved.downloadUrl);
@@ -548,6 +563,8 @@ export function WatchView({
     avatar: details?.video.avatar || video.avatar,
     description: details?.description || video.description,
   };
+
+  activeVideoIdRef.current = activeVideo.id;
 
   const baseRelated = details?.related || [];
   const relatedVideos = (() => {
