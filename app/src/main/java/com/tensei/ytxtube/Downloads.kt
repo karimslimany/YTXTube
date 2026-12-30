@@ -22,6 +22,8 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
@@ -119,6 +121,15 @@ data class DownloadOption(
 object Downloads {
     private const val MAX_ACTIVE = 2
     private const val PERSIST_KEY = "tasks"
+    private const val TIMEOUT_KEY = "timeout_paused"
+
+    /** True after Android 15's dataSync timeout paused the downloads. */
+    @Volatile
+    var timedOut: Boolean = false
+        private set
+
+    @Volatile
+    private var seenForeground: Boolean = false
     private const val PREFS = "downloads"
 
     val tasks: SnapshotStateList<DownloadTask> = mutableStateListOf()
@@ -206,6 +217,42 @@ object Downloads {
         initialized = true
         restore()
         persist()
+        if (seenForeground) onAppForeground()
+    }
+
+    /**
+     * Android 15 capped the dataSync foreground service: pause only the
+     * Downloading/Queued tasks, remember their keys, and mark them Paused
+     * before cancelling jobs so nothing restarts them in the background.
+     * They resume when the app next comes to the foreground.
+     */
+    @Synchronized
+    fun pauseForTimeout() {
+        if (!initialized) return
+        timedOut = true
+        val affected = tasks.filter {
+            it.status == DownloadStatus.Downloading || it.status == DownloadStatus.Queued
+        }
+        prefs.edit().putStringSet(TIMEOUT_KEY, affected.map { it.key }.toSet()).apply()
+        affected.forEach { it.status = DownloadStatus.Paused }
+        affected.forEach { jobs.remove(it.key)?.cancel() }
+        persist()
+        DownloadService.sync(appContext)
+    }
+
+    /** Resume only the tasks the timeout paused, once the app is foreground. */
+    @Synchronized
+    fun onAppForeground() {
+        seenForeground = true
+        if (!initialized) return
+        timedOut = false
+        val keys = prefs.getStringSet(TIMEOUT_KEY, emptySet()).orEmpty()
+        if (keys.isNotEmpty()) {
+            prefs.edit().remove(TIMEOUT_KEY).apply()
+            tasks.filter { it.key in keys && it.status == DownloadStatus.Paused }
+                .forEach { resume(it) }
+        }
+        DownloadService.sync(appContext)
     }
 
     fun setCustomDownloadDir(newDir: File) {
@@ -720,6 +767,7 @@ object Downloads {
                         }
 
                         while (true) {
+                            currentCoroutineContext().ensureActive()
                             val read = source.read(buffer)
                             if (read <= 0) break
                             raf.write(buffer, 0, read)
@@ -880,6 +928,7 @@ object Downloads {
                     RandomAccessFile(file, "rw").use { raf ->
                         raf.seek(start + fetched)
                         while (fetched < length) {
+                            currentCoroutineContext().ensureActive()
                             val want = min(buffer.size.toLong(), length - fetched).toInt()
                             val read = source.read(buffer, 0, want)
                             if (read <= 0) break

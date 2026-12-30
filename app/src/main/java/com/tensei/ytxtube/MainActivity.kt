@@ -190,6 +190,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         setHighestRefreshRate()
+        Downloads.onAppForeground()
         if (audioOnlyFromPip) {
             audioOnlyFromPip = false
             playerHolder?.setAudioOnly(false)

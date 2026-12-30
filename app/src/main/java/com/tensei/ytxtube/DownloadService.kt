@@ -86,7 +86,8 @@ class DownloadService : Service() {
     // otherwise it crashes the app with ForegroundServiceDidNotStopInTime.
     @androidx.annotation.RequiresApi(35)
     override fun onTimeout(startId: Int, fgsType: Int) {
-        stopSelf(startId)
+        Downloads.pauseForTimeout()
+        stopSelf()
     }
 
     companion object {
@@ -97,7 +98,7 @@ class DownloadService : Service() {
         fun sync(context: Context?) {
             val ctx = context ?: return
             runCatching {
-                if (Downloads.busy) {
+                if (Downloads.busy && !Downloads.timedOut) {
                     ContextCompat.startForegroundService(ctx, Intent(ctx, DownloadService::class.java))
                 } else {
                     ctx.stopService(Intent(ctx, DownloadService::class.java))
