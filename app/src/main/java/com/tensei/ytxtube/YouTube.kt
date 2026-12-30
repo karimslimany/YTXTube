@@ -85,24 +85,9 @@ data class CommunityPost(
     val author: String,
     val avatar: String?,
     val text: String,
-    val images: List<String>,
+    val image: String?,
     val published: String?,
     val likes: String?,
-    val comments: String? = null,
-    /** Width / height of the first image. */
-    val imageRatio: Float = 1f,
-    val video: VideoItem? = null,
-    val pollChoices: List<String> = emptyList(),
-    /** Write tokens; YouTube only sends them to signed-in users. */
-    val likeAction: String? = null,
-    val unlikeAction: String? = null,
-    val dislikeAction: String? = null,
-    val undislikeAction: String? = null,
-    /** 1 liked, -1 disliked, 0 neither. */
-    val vote: Int = 0,
-    /** Post page that holds the comments. */
-    val detailId: String? = null,
-    val detailParams: String? = null,
 )
 
 @Immutable

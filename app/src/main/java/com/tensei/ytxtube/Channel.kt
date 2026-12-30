@@ -92,7 +92,6 @@ class ChannelState(val url: String, private val scope: CoroutineScope) {
         private set
     var communityLoading by mutableStateOf(false)
         private set
-    private var communityNext: String? = null
 
     private var next: String? = null
     private var shortsNext: String? = null
@@ -185,23 +184,6 @@ class ChannelState(val url: String, private val scope: CoroutineScope) {
         }
     }
 
-    fun loadMoreCommunity() {
-        val d = details ?: return
-        val page = communityNext ?: return
-        if (communityLoading) return
-        communityLoading = true
-        scope.launch {
-            runCatching { YouTube.channelCommunity(d, page) }
-                .onSuccess { p ->
-                    val seen = communityPosts.mapTo(HashSet()) { it.id }
-                    communityPosts = communityPosts + p.posts.filter { seen.add(it.id) }
-                    communityNext = p.next
-                }
-                .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
-            communityLoading = false
-        }
-    }
-
     fun loadCommunity() {
         val d = details ?: return
         communityLoading = true
@@ -209,7 +191,6 @@ class ChannelState(val url: String, private val scope: CoroutineScope) {
             runCatching { YouTube.channelCommunity(d, null) }
                 .onSuccess { p ->
                     communityPosts = p.posts
-                    communityNext = p.next
                 }
                 .onFailure {
                     if (it is kotlinx.coroutines.CancellationException) throw it
@@ -320,12 +301,11 @@ fun ChannelScreen(
     val nearEnd by remember {
         derivedStateOf { (list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) >= list.layoutInfo.totalItemsCount - 4 }
     }
-    LaunchedEffect(nearEnd, state.activeTab, state.videos.size, state.shorts.size, state.communityPosts.size) {
+    LaunchedEffect(nearEnd, state.activeTab, state.videos.size, state.shorts.size) {
         if (!nearEnd) return@LaunchedEffect
         when (state.activeTab) {
             ChannelTab.Videos -> if (state.videos.isNotEmpty()) state.loadMore()
             ChannelTab.Shorts -> if (state.shorts.isNotEmpty()) state.loadMoreShorts()
-            ChannelTab.Community -> if (state.communityPosts.isNotEmpty()) state.loadMoreCommunity()
             else -> {}
         }
     }
@@ -452,7 +432,7 @@ fun ChannelScreen(
                         }
                     }
                     ChannelTab.Community -> {
-                        if (state.communityLoading && state.communityPosts.isEmpty()) {
+                        if (state.communityLoading) {
                             item {
                                 Box(Modifier.fillMaxWidth().padding(48.dp), Alignment.Center) {
                                     CircularProgressIndicator(color = c.primary, strokeWidth = 4.dp, modifier = Modifier.size(32.dp))
@@ -467,7 +447,7 @@ fun ChannelScreen(
                                 )
                             }
                         } else {
-                            items(state.communityPosts, key = { it.id }) { post -> CommunityCard(post, onOpenVideo = onOpen) }
+                            items(state.communityPosts, key = { it.id }) { post -> CommunityCard(post) }
                         }
                     }
                 }
