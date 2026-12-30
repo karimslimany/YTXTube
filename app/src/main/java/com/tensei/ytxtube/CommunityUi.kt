@@ -329,7 +329,7 @@ private fun PostCommentsSheet(post: CommunityPost, onDismiss: () -> Unit) {
                             )
                             Text(comment.text, fontSize = 14.sp, style = TextStyle(textDirection = TextDirection.Content))
                             if (comment.likes > 0) {
-                                Text("\u2661 ${formatCount(comment.likes)}", color = c.onSurfaceVariant, fontSize = 12.sp)
+                                Text("\u2661 ${formatCount(comment.likes.toLong())}", color = c.onSurfaceVariant, fontSize = 12.sp)
                             }
                         }
                     }
