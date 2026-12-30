@@ -169,6 +169,35 @@ data class Comment(
 data class CommentsPage(val comments: List<Comment>, val total: Int, val disabled: Boolean, val next: String?)
 
 
+
+/** YouTube search filters, encoded into the Innertube `sp` parameter. */
+data class SearchFilters(
+    val sort: Int = 0,      // 0 relevance, 1 rating, 2 upload date, 3 view count
+    val uploadDate: Int = 0, // 0 any, 1 hour, 2 today, 3 week, 4 month, 5 year
+    val duration: Int = 0,  // 0 any, 1 under 4 min, 2 over 20 min, 3 4-20 min
+    val liveOnly: Boolean = false,
+) {
+    val isDefault: Boolean get() = this == SearchFilters()
+}
+
+/** Builds the protobuf `sp` value YouTube expects for [filters]. */
+internal fun searchParams(filters: SearchFilters): String {
+    val inner = mutableListOf<Byte>()
+    fun field(num: Int, value: Int) {
+        if (value != 0) { inner.add((num shl 3).toByte()); inner.add(value.toByte()) }
+    }
+    field(1, filters.uploadDate)
+    field(2, 1) // type: video
+    field(3, filters.duration)
+    if (filters.liveOnly) field(8, 1)
+    val out = mutableListOf<Byte>()
+    if (filters.sort != 0) { out.add(0x08); out.add(filters.sort.toByte()) }
+    out.add(0x12); out.add(inner.size.toByte()); out.addAll(inner)
+    return android.util.Base64.encodeToString(
+        out.toByteArray(), android.util.Base64.NO_WRAP,
+    )
+}
+
 object YouTube {
     private val service get() = ServiceList.YouTube
 
@@ -204,12 +233,29 @@ object YouTube {
         FeedPage(videos, nextPage)
     }
 
-    suspend fun search(query: String): List<VideoItem> = withContext(Dispatchers.IO) {
-        val handler = service.searchQHFactory.fromQuery(query, listOf(YoutubeSearchQueryHandlerFactory.VIDEOS), "")
-        SearchInfo.getInfo(service, handler).relatedItems
-            .filterIsInstance<StreamInfoItem>()
-            .mapNotNull { it.toVideoItem() }
-    }
+    suspend fun search(query: String, filters: SearchFilters = SearchFilters()): List<VideoItem> =
+        withContext(Dispatchers.IO) {
+            if (!filters.isDefault) {
+                // Innertube `sp` filters (duration/date/sort/live) via the
+                // results URL; fall back to the plain handler if YouTube
+                // rejects the parameter shape.
+                val sp = java.net.URLEncoder.encode(searchParams(filters), "UTF-8")
+                val q = java.net.URLEncoder.encode(query, "UTF-8")
+                val filtered = runCatching {
+                    val handler = service.searchQHFactory.fromUrl(
+                        "https://www.youtube.com/results?search_query=$q&sp=$sp",
+                    )
+                    SearchInfo.getInfo(service, handler).relatedItems
+                        .filterIsInstance<StreamInfoItem>()
+                        .mapNotNull { it.toVideoItem() }
+                }.getOrNull()
+                if (!filtered.isNullOrEmpty()) return@withContext filtered
+            }
+            val handler = service.searchQHFactory.fromQuery(query, listOf(YoutubeSearchQueryHandlerFactory.VIDEOS), "")
+            SearchInfo.getInfo(service, handler).relatedItems
+                .filterIsInstance<StreamInfoItem>()
+                .mapNotNull { it.toVideoItem() }
+        }
 
     suspend fun searchPage(query: String, pageUrl: String? = null, liveOnly: Boolean = false): FeedPage = withContext(Dispatchers.IO) {
         val handler = service.searchQHFactory.fromQuery(query, listOf(YoutubeSearchQueryHandlerFactory.VIDEOS), "")

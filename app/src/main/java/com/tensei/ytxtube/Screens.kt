@@ -984,6 +984,29 @@ class SearchState(private val scope: CoroutineScope) {
         private set
     var generation by mutableStateOf(0)
         private set
+    var filters by mutableStateOf(SearchFilters())
+        private set
+
+    fun cycleSort() {
+        val next = listOf(0, 2, 3, 1)
+        filters = filters.copy(sort = next[(next.indexOf(filters.sort) + 1) % next.size])
+        if (submitted.isNotEmpty()) submit()
+    }
+
+    fun cycleUploadDate() {
+        filters = filters.copy(uploadDate = (filters.uploadDate + 1) % 6)
+        if (submitted.isNotEmpty()) submit()
+    }
+
+    fun cycleDuration() {
+        filters = filters.copy(duration = (filters.duration + 1) % 4)
+        if (submitted.isNotEmpty()) submit()
+    }
+
+    fun toggleLiveOnly() {
+        filters = filters.copy(liveOnly = !filters.liveOnly)
+        if (submitted.isNotEmpty()) submit()
+    }
     private var job: Job? = null
     private var suggestJob: Job? = null
 
@@ -1036,7 +1059,7 @@ class SearchState(private val scope: CoroutineScope) {
         error = null
         job?.cancel()
         job = scope.launch {
-            runCatching { YouTube.search(q) }
+            runCatching { YouTube.search(q, filters) }
                 .onSuccess { results = it; generation++ }
                 .onFailure { error = YouTube.friendlyError(it) }
             loading = false
@@ -1364,6 +1387,54 @@ fun SearchScreen(
                 val list = rememberScrollToTop(scrollToTop)
                 LaunchedEffect(state.generation) { list.scrollToItem(0) }
                 LazyColumn(state = list, contentPadding = contentPadding.withTop(top)) {
+                item(key = "searchFilters") {
+                    LazyRow(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        item {
+                            PillButton(
+                                when (state.filters.sort) {
+                                    2 -> "Sort: Date"
+                                    3 -> "Sort: Views"
+                                    1 -> "Sort: Rating"
+                                    else -> "Sort: Relevance"
+                                },
+                                { state.cycleSort() },
+                            )
+                        }
+                        item {
+                            PillButton(
+                                when (state.filters.uploadDate) {
+                                    1 -> "Last hour"
+                                    2 -> "Today"
+                                    3 -> "This week"
+                                    4 -> "This month"
+                                    5 -> "This year"
+                                    else -> "Any date"
+                                },
+                                { state.cycleUploadDate() },
+                            )
+                        }
+                        item {
+                            PillButton(
+                                when (state.filters.duration) {
+                                    1 -> "Under 4 min"
+                                    2 -> "Over 20 min"
+                                    3 -> "4-20 min"
+                                    else -> "Any duration"
+                                },
+                                { state.cycleDuration() },
+                            )
+                        }
+                        item {
+                            PillButton(
+                                if (state.filters.liveOnly) "Live only" else "All videos",
+                                { state.toggleLiveOnly() },
+                            )
+                        }
+                    }
+                }
                 items(state.results, key = { it.id }) { video ->
                     VideoCard(video, onClick = {
                         val currentQuery = state.submitted.trim().ifEmpty { state.query.trim() }
