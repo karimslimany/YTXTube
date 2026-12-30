@@ -39,7 +39,8 @@ private constructor(
   private val exceptionHandler = CoroutineExceptionHandler { _, t ->
     onInitializationErrorCloseAndCancel(t)
   }
-  private lateinit var expirationInstant: Instant
+  // Null until BotGuard result arrives; isExpired must not throw before that.
+  @Volatile private var expirationInstant: Instant? = null
 
 
   init {
@@ -256,7 +257,7 @@ private constructor(
   }
 
   val isExpired: Boolean
-    get() = Instant.now().isAfter(expirationInstant)
+    get() = expirationInstant?.let { Instant.now().isAfter(it) } ?: true
 
 
 

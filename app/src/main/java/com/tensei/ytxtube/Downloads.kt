@@ -49,6 +49,53 @@ import kotlin.math.min
 
 private const val TAG = "YTXTubeDl"
 
+/** Task identity: HDR gets its own key so SDR+HDR of one video can both
+ *  download; the SDR key keeps its legacy form for restored/timeout keys. */
+internal fun downloadTaskKey(videoId: String, height: Int, hdr: Boolean): String =
+    if (hdr) "$videoId@${height}hdr" else "$videoId@$height"
+
+/** True when internal cache can stage [stagedBytes] with 20% headroom. */
+internal fun muxStagingFits(usableSpace: Long, stagedBytes: Long): Boolean =
+    stagedBytes <= 0L || usableSpace >= stagedBytes + stagedBytes / 5
+
+/** Restored entries become file paths: reject anything escaping the dir. */
+internal fun restoredDownloadEntryValid(id: String, height: Int, name: String): Boolean =
+    height >= 0 && name.isNotBlank() && '/' !in name && '\\' !in name &&
+        name != "." && name != ".." && id.matches(Regex("[A-Za-z0-9_-]{1,32}"))
+
+/**
+ * Chunk-progress sidecar writer. Chunk coroutines finish in parallel, so
+ * snapshot+write is serialized on one lock and published via tmp+rename:
+ * concurrent persists can neither interleave bytes nor overwrite a newer
+ * snapshot with an older one.
+ */
+internal class ChunkProgressSidecar(private val file: File, private val chunkSize: Long) {
+    private val lock = Any()
+
+    fun persist(done: MutableSet<Int>, partials: MutableMap<Int, Long>) {
+        synchronized(lock) {
+            val entries = synchronized(done) {
+                val list = ArrayList<String>()
+                done.sorted().forEach { list.add(it.toString()) }
+                synchronized(partials) {
+                    partials.entries.sortedBy { it.key }
+                        .forEach { (i, b) -> if (i !in done) list.add("$i:$b") }
+                }
+                list
+            }
+            val content = chunkSize.toString() + "," + entries.joinToString(",")
+            runCatching {
+                val tmp = File(file.path + ".tmp")
+                tmp.writeText(content)
+                if (!tmp.renameTo(file)) {
+                    file.writeText(content)
+                    tmp.delete()
+                }
+            }
+        }
+    }
+}
+
 enum class DownloadStatus { Queued, Downloading, Processing, Paused, Complete, Failed }
 
 
@@ -70,7 +117,7 @@ class DownloadTask(
     total: Long = -1L,
     status: DownloadStatus = DownloadStatus.Queued,
 ) {
-    val key: String get() = "$videoId@$height"
+    val key: String get() = downloadTaskKey(videoId, height, hdr)
 
     var downloaded by mutableStateOf(downloaded)
         internal set
@@ -450,7 +497,7 @@ object Downloads {
 
     fun enqueue(video: VideoItem, option: DownloadOption): Boolean {
         if (!initialized) return false
-        val key = "${video.id}@${option.height}"
+        val key = downloadTaskKey(video.id, option.height, option.hdr)
         if (tasks.any { it.key == key }) return false
         val name = fileNameFor(video, option.height, option.container, option.hdr)
         val task = DownloadTask(
@@ -707,6 +754,10 @@ object Downloads {
             if (now - lastSaved >= 2_000L) {
                 lastPersist[task.key] = now
                 persist()
+                // Refresh the foreground notification's percent too; sync()
+                // is otherwise only called on queue changes, so the
+                // notification froze at its starting percentage.
+                DownloadService.sync(appContext)
             }
         }
     }
@@ -897,19 +948,8 @@ object Downloads {
         if (alreadyDone > 0) onProgress(alreadyDone)
         val counter = AtomicLong(alreadyDone)
 
-        fun persistChunks() {
-            val entries = synchronized(done) {
-                val list = ArrayList<String>()
-                done.sorted().forEach { list.add(it.toString()) }
-                synchronized(partials) {
-                    partials.entries.sortedBy { it.key }.forEach { (i, b) -> if (i !in done) list.add("$i:$b") }
-                }
-                list
-            }
-            runCatching {
-                sidecar.writeText(chunkSize.toString() + "," + entries.joinToString(","))
-            }
-        }
+        val sidecarWriter = ChunkProgressSidecar(sidecar, chunkSize)
+        fun persistChunks() = sidecarWriter.persist(done, partials)
 
         val pending = (0 until chunkCount).filter { it !in done }
         coroutineScope {
@@ -1028,7 +1068,11 @@ object Downloads {
      */
     private fun muxFast(video: File, audio: File, out: File, container: String) {
         val cache = appContext?.cacheDir
-        if (cache == null) {
+        // Staging holds both inputs plus the output (~2x their size); if
+        // internal space cannot hold that with headroom, go straight to
+        // the direct mux instead of failing mid-copy and retrying.
+        val stagedBytes = 2L * (video.length() + audio.length())
+        if (cache == null || !muxStagingFits(cache.usableSpace, stagedBytes)) {
             mux(video, audio, out, container)
             return
         }
@@ -1318,7 +1362,9 @@ object Downloads {
     }
 
     private fun workFile(task: DownloadTask, kind: String): File =
-        fileFor("${safeId(task.videoId)}_${task.height}_$kind.part")
+        // HDR parts get their own files; SDR keeps the legacy name so
+        // partials from before this change still resume.
+        fileFor("${safeId(task.videoId)}_${task.height}${if (task.hdr) "hdr" else ""}_$kind.part")
 
     private fun deleteWork(task: DownloadTask) {
         workFile(task, "video").delete()
@@ -1364,8 +1410,7 @@ object Downloads {
 
                 // Restored names/ids become file paths: reject anything that
                 // could escape the download directory.
-                if (height < 0 || name.isBlank() || '/' in name || '\\' in name) continue
-                if (!json.optString("id").matches(Regex("[A-Za-z0-9_-]{1,32}"))) continue
+                if (!restoredDownloadEntryValid(json.optString("id"), height, name)) continue
                 val status = runCatching {
                     DownloadStatus.valueOf(json.optString("status"))
                 }.getOrDefault(DownloadStatus.Paused)
