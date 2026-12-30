@@ -1,6 +1,21 @@
 package com.tensei.ytxtube
 
 import androidx.compose.foundation.Image
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.ThumbDown
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.ThumbDown
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -626,39 +641,190 @@ fun metaLine(channel: String, views: Long, uploaded: String?, isLive: Boolean = 
 @Composable
 fun CommunityCard(post: CommunityPost, modifier: Modifier = Modifier) {
     val c = MaterialTheme.colorScheme
+    val context = LocalContext.current
+    var liked by remember(post.id) { mutableStateOf(false) }
+    var disliked by remember(post.id) { mutableStateOf(false) }
+    var menuOpen by remember(post.id) { mutableStateOf(false) }
+    val postUrl = "https://www.youtube.com/post/${post.id}"
+
     Column(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 12.dp),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            ChannelAvatar(post.avatar, post.author, size = 36)
+        // Channel avatar, name, time & overflow menu
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            ChannelAvatar(post.avatar, post.author, size = 38)
             Spacer(Modifier.width(10.dp))
-            Column {
-                Text(post.author, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                post.published?.let {
-                    Text(it, color = c.onSurfaceVariant, fontSize = 12.sp)
+            Column(Modifier.weight(1f)) {
+                Text(
+                    post.author,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 14.sp,
+                    color = c.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                post.published?.takeIf { it.isNotBlank() }?.let {
+                    Text(it, color = c.onSurfaceVariant, fontSize = 12.sp, maxLines = 1)
+                }
+            }
+            Box {
+                Icon(
+                    Icons.Rounded.MoreVert,
+                    contentDescription = "Post options",
+                    tint = c.onSurfaceVariant,
+                    modifier = Modifier
+                        .size(22.dp)
+                        .clickable { menuOpen = true },
+                )
+                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                    if (post.text.isNotBlank()) {
+                        DropdownMenuItem(
+                            text = { Text("Copy text") },
+                            leadingIcon = { Icon(Icons.Rounded.ContentCopy, null) },
+                            onClick = {
+                                menuOpen = false
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                cm?.setPrimaryClip(ClipData.newPlainText("Post", post.text))
+                            },
+                        )
+                    }
+                    DropdownMenuItem(
+                        text = { Text("Share") },
+                        leadingIcon = { Icon(Icons.Rounded.Share, null) },
+                        onClick = {
+                            menuOpen = false
+                            val send = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_TEXT, postUrl)
+                            }
+                            context.startActivity(Intent.createChooser(send, "Share post"))
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Open on YouTube") },
+                        leadingIcon = { Icon(Icons.Rounded.OpenInNew, null) },
+                        onClick = {
+                            menuOpen = false
+                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(postUrl)))
+                        },
+                    )
                 }
             }
         }
+
+        // Post text with clickable links
         if (post.text.isNotBlank()) {
-            Spacer(Modifier.height(8.dp))
-            Text(post.text, fontSize = 14.sp, lineHeight = 20.sp)
+            Spacer(Modifier.height(10.dp))
+            LinkifiedText(
+                text = post.text,
+                fontSize = 14.sp,
+                lineHeight = 20.sp,
+            )
         }
+
+        // Post image
         if (!post.image.isNullOrBlank()) {
             Spacer(Modifier.height(10.dp))
-            Thumbnail(post.image, Modifier.fillMaxWidth().aspectRatio(16f / 9f), radius = 12)
+            Thumbnail(
+                post.image,
+                Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(16f / 9f)
+                    .clickable {
+                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(postUrl)))
+                    },
+                radius = 12,
+            )
         }
-        if (post.likes != null) {
-            Spacer(Modifier.height(10.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Rounded.ThumbUp, contentDescription = "Likes", tint = c.onSurfaceVariant, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(6.dp))
-                Text(post.likes, color = c.onSurfaceVariant, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+
+        // Video/comment-style action bar: Like, Dislike, Comments, Share
+        Spacer(Modifier.height(10.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(20.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .clickable {
+                        liked = !liked
+                        if (liked) disliked = false
+                    }
+                    .padding(vertical = 6.dp, horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    if (liked) Icons.Rounded.ThumbUp else Icons.Outlined.ThumbUp,
+                    contentDescription = "Like",
+                    tint = if (liked) c.primary else c.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp),
+                )
+                val baseLikes = post.likes?.takeIf { it.isNotBlank() }
+                if (baseLikes != null || liked) {
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        baseLikes ?: "1",
+                        color = if (liked) c.primary else c.onSurfaceVariant,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
             }
+
+            Icon(
+                if (disliked) Icons.Rounded.ThumbDown else Icons.Outlined.ThumbDown,
+                contentDescription = "Dislike",
+                tint = if (disliked) c.primary else c.onSurfaceVariant,
+                modifier = Modifier
+                    .size(18.dp)
+                    .clickable {
+                        disliked = !disliked
+                        if (disliked) liked = false
+                    },
+            )
+
+            Icon(
+                Icons.Outlined.ChatBubbleOutline,
+                contentDescription = "Comments",
+                tint = c.onSurfaceVariant,
+                modifier = Modifier
+                    .size(18.dp)
+                    .clickable {
+                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(postUrl)))
+                    },
+            )
+
+            Spacer(Modifier.weight(1f))
+
+            Icon(
+                Icons.Rounded.Share,
+                contentDescription = "Share",
+                tint = c.onSurfaceVariant,
+                modifier = Modifier
+                    .size(18.dp)
+                    .clickable {
+                        val send = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_TEXT, postUrl)
+                        }
+                        context.startActivity(Intent.createChooser(send, "Share post"))
+                    },
+            )
         }
+
         Spacer(Modifier.height(12.dp))
-        Box(Modifier.fillMaxWidth().height(1.dp).background(c.outlineVariant.copy(alpha = 0.3f)))
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(c.outlineVariant.copy(alpha = 0.3f)),
+        )
     }
 }
 
