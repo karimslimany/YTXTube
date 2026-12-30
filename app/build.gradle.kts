@@ -15,8 +15,8 @@ android {
         applicationId = "com.tensei.ytxtube"
         minSdk = 24
         targetSdk = 36
-        versionCode = 2436
-        versionName = "2.3.6.81"
+        versionCode = 2437
+        versionName = "2.3.6.82"
     }
 
     signingConfigs {
@@ -93,12 +93,6 @@ android {
     }
 
     packaging {
-        jniLibs {
-            // Extract native libraries on install. Uncompressed/embedded .so files
-            // are the usual cause of "problem parsing the package" on older Samsung
-            // Android 7/8 firmware.
-            useLegacyPackaging = true
-        }
         resources {
             excludes += listOf(
                 "META-INF/AL2.0",

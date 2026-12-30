@@ -80,19 +80,25 @@ data class UpdateInfo(
     val sha256: String = "",
 )
 
+
 /**
- * Shown when the GitHub release body is empty (or when testing an APK that is
- * newer than the latest published release). Keep this in sync with the build.
+ * Extracts the Tubo.apk SHA-256 from either GitHub's expanded_assets HTML
+ * (digest shown as `sha256:<hex>` beside the asset) or the release-notes
+ * line (`SHA-256 (Tubo.apk): `<hex>``). Returns "" when no valid 64-hex
+ * digest is present, so callers stay fail-closed.
  */
-internal val RELEASE_NOTES = """
-    • Added Caption support: Choose from all available subtitle and caption languages in the player without playback interruption.
-    • Fixed bottom bar: Liquid Glass active pill now renders behind tab icons and labels, matches glass blur at rest, and clears on hold.
-    • Added multiple Google/YouTube account login: Easily add, switch between, or remove accounts with smooth switching animations.
-    • Added landscape video gestures switch: Easily turn on or off volume (right edge) and brightness (left edge) vertical swipes in Settings.
-    • Adaptive stream quality: Auto resolution adapts to your measured connection speed to prevent buffering on videos and Shorts.
-    • Reorganized Settings: Appearance & Theme followed by General with corrected switch text layouts.
-    • Replaced header mark with the official Tubo app icon.
-""".trimIndent()
+internal fun extractUpdateSha256(text: String): String {
+    val notes = Regex("SHA-256\\s*\\(Tubo\\.apk\\):\\s*`?([0-9a-fA-F]{64})")
+        .find(text)?.groupValues?.get(1)
+    if (notes != null) return notes.lowercase()
+    // expanded_assets lists each asset followed by its digest; anchor on
+    // the APK name so another asset's digest is never picked up.
+    val apkAt = text.indexOf("Tubo.apk")
+    if (apkAt < 0) return ""
+    val window = text.substring(apkAt, minOf(text.length, apkAt + 4000))
+    return Regex("sha256:([0-9a-fA-F]{64})").find(window)
+        ?.groupValues?.get(1)?.lowercase().orEmpty()
+}
 
 /**
  * Checks the GitHub releases feed, downloads the newest APK and hands it to the system installer.
@@ -329,8 +335,7 @@ class UpdateState(private val scope: CoroutineScope) {
                         .joinToString("\n")
                         .takeUnless { it.contains("Fixed Shorts — plays instantly") }
                         .orEmpty()
-                    val atomDigest = Regex("SHA-256\\s*\\(Tubo\\.apk\\):\\s*`?([0-9a-fA-F]{64})")
-                        .find(notes)?.groupValues?.get(1)?.lowercase().orEmpty()
+                    val atomDigest = extractUpdateSha256(notes)
                     best = UpdateInfo(
                         version = version,
                         tag = tag,
@@ -340,7 +345,14 @@ class UpdateState(private val scope: CoroutineScope) {
                         sha256 = atomDigest,
                     )
                 }
-                val found = best
+                var found = best
+                // Notes wording is fragile: if it carried no digest, read
+                // GitHub's own asset digest from expanded_assets instead.
+                // Still fail-closed in downloadApk if neither yields one.
+                if (found != null && found.sha256.isBlank()) {
+                    val digest = fetchExpandedAssetsSha256(found.tag)
+                    if (digest.isNotBlank()) found = found.copy(sha256 = digest)
+                }
                 if (found != null && isNewer(found.version, BuildConfig.VERSION_NAME) && found.notes.isBlank()) {
                     found.copy(notes = latestChanges())
                 } else {
@@ -348,6 +360,21 @@ class UpdateState(private val scope: CoroutineScope) {
                 }
             }
         }.getOrNull()
+    }
+
+
+    private fun fetchExpandedAssetsSha256(tag: String): String {
+        if (!tag.matches(Regex("v\\d+(?:\\.\\d+)+"))) return ""
+        val request = Request.Builder()
+            .url("https://github.com/karimslimany/YTXTube/releases/expanded_assets/$tag")
+            .header("Cache-Control", "no-cache")
+            .header("User-Agent", "Tubo/${BuildConfig.VERSION_NAME}")
+            .build()
+        return runCatching {
+            Net.client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) "" else extractUpdateSha256(response.body?.string().orEmpty())
+            }
+        }.getOrDefault("")
     }
 
     private fun latestChanges(): String {
@@ -596,6 +623,16 @@ fun UpdateOverlay(state: UpdateState, backdrop: Backdrop) {
                                 modifier = Modifier.size(19.dp),
                             )
                         }
+                    }
+
+                    if (update != null && update.notes.isBlank()) {
+                        Spacer(Modifier.height(16.dp))
+                        Text(
+                            "Release notes couldn't be loaded. Check your connection and try again.",
+                            color = c.onSurfaceVariant,
+                            fontSize = 13.5.sp,
+                            lineHeight = 20.sp,
+                        )
                     }
 
                     if (!update?.notes.isNullOrBlank()) {

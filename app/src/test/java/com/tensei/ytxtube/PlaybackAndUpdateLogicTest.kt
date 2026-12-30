@@ -170,4 +170,29 @@ class PlaybackAndUpdateLogicTest {
         val name = Downloads.fileNameFor(video("///", "abc123"), 480)
         assertTrue(name.startsWith("abc123 [480p] abc123"))
     }
+
+    // ---- Updater SHA-256 extraction (Atom fallback) ----
+
+    @Test fun sha256FromReleaseNotesBacktick() {
+        val hex = "a".repeat(64)
+        assertEquals(hex, extractUpdateSha256("SHA-256 (Tubo.apk): `$hex`"))
+    }
+
+    @Test fun sha256FromExpandedAssetsHtml() {
+        val hex = "0123456789abcdef".repeat(4)
+        val html = "<a href=\"/releases/download/v1/Tubo.apk\">Tubo.apk</a>" +
+            "<span>sha256:$hex</span>"
+        assertEquals(hex, extractUpdateSha256(html))
+    }
+
+    @Test fun sha256IgnoresOtherAssetDigest() {
+        val hex = "b".repeat(64)
+        val html = "<span>other.zip sha256:$hex</span>"
+        assertEquals("", extractUpdateSha256(html))
+    }
+
+    @Test fun sha256MissingStaysEmpty() {
+        assertEquals("", extractUpdateSha256("no digest here"))
+        assertEquals("", extractUpdateSha256("SHA-256 (Tubo.apk): `xyz`"))
+    }
 }

@@ -52,7 +52,13 @@ object Net {
                     }
                     attempt++
                     try {
-                        Thread.sleep(if (attempt == 1) 500L else 1500L)
+                        // NewPipe's Downloader interface is synchronous, so
+                        // this interceptor cannot suspend with delay().
+                        // Never block the main thread though: if a caller
+                        // ever reaches here from the UI thread, skip the
+                        // backoff instead of risking an ANR.
+                        val onMain = android.os.Looper.myLooper() == android.os.Looper.getMainLooper()
+                        if (!onMain) Thread.sleep(if (attempt == 1) 500L else 1500L)
                     } catch (ie: InterruptedException) {
                         // Never fall through to returning the closed response.
                         Thread.currentThread().interrupt()
