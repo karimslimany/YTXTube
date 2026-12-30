@@ -721,16 +721,18 @@ private fun CommentRow(
         if (comment.id.startsWith("local-")) "https://www.youtube.com/watch?v=$vid"
         else "https://www.youtube.com/watch?v=$vid&lc=${comment.id}"
     } ?: "https://www.youtube.com/"
+    val displayName = comment.displayName().ifBlank { "YouTube user" }
     Row(Modifier.fillMaxWidth().padding(start = if (isReply) 62.dp else 20.dp, end = 20.dp, top = 10.dp, bottom = 6.dp)) {
-        ChannelAvatar(comment.avatar, comment.author, size = if (isReply) 28 else 36)
+        ChannelAvatar(comment.avatar, displayName, size = if (isReply) 28 else 36)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (comment.pinned) Icon(Icons.Rounded.PushPin, "Pinned", tint = c.onSurfaceVariant, modifier = Modifier.size(14.dp))
-                Text(comment.displayName(), fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                // Name takes the remaining width; time and menu stay fixed, so
+                // every row lines up the same and names truncate only when long.
+                Text(displayName, fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                 comment.ago?.let { Text(it, color = c.onSurfaceVariant, fontSize = 12.sp, maxLines = 1) }
-                Spacer(Modifier.weight(1f))
-                Box {
+                Box(Modifier.size(20.dp), contentAlignment = Alignment.Center) {
                     Icon(
                         Icons.Rounded.MoreVert,
                         contentDescription = "More options",

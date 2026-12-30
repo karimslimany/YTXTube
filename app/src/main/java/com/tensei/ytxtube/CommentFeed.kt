@@ -148,11 +148,19 @@ object CommentFeed {
             likedCount != null -> likedCount
             else -> 0
         }
+        val authorName = author?.optString("displayName")?.ifBlank { null }
+            ?: author?.optString("name")?.ifBlank { null }
+            ?: author?.optString("channelName")?.ifBlank { null }
+            ?: author?.text("displayName")
+            ?: ""
+        val avatarUrl = author?.optString("avatarThumbnailUrl")?.ifBlank { null }
+            ?: author?.optJSONObject("avatar")?.collectStrings("url")?.firstOrNull()
+            ?: author?.collectStrings("avatarThumbnailUrl")?.firstOrNull()
         return Comment(
             id = props.optString("commentId").ifBlank { vm.optString("commentId") }.ifBlank { return null },
-            author = author?.optString("displayName").orEmpty(),
+            author = authorName,
             channelId = author?.optString("channelId")?.takeIf { it.startsWith("UC") },
-            avatar = author?.optString("avatarThumbnailUrl")?.ifBlank { null }?.let { if (it.startsWith("//")) "https:$it" else it },
+            avatar = avatarUrl?.let { if (it.startsWith("//")) "https:$it" else it },
             text = props.optJSONObject("content")?.optString("content").orEmpty().trim(),
             likes = likesBase,
             ago = props.optString("publishedTime").ifBlank { null }?.let { I18n.translateTimeAgo(it) },

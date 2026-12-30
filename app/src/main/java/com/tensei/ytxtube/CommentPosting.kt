@@ -199,16 +199,27 @@ object CommentPosting {
         val toolbars = HashSet<String>()
         val likes = HashMap<String, Pair<String?, String?>>()
         page.walk { key, obj ->
-            if (key == "commentViewModel" && obj.has("commentId")) {
-                val id = obj.optString("commentId")
-                val toolbar = entities[obj.optString("toolbarSurfaceKey")] ?: return@walk
-                toolbars += id
-                toolbar.collectStrings("createReplyParams").firstOrNull()?.let { replies[id] = it }
-
-                val likeAction = toolbar.optJSONObject("likeCommand")?.collectStrings("action")?.firstOrNull()
-                val unlikeAction = toolbar.optJSONObject("unlikeCommand")?.collectStrings("action")?.firstOrNull()
-                if (likeAction != null || unlikeAction != null) likes[id] = likeAction to unlikeAction
-            }
+            if (key != "commentViewModel") return@walk
+            // Match CommentFeed: newer view models may carry only commentKey,
+            // with the real id inside the comment entity's properties.
+            val id = obj.optString("commentId").ifBlank {
+                entities[obj.optString("commentKey")]
+                    ?.optJSONObject("commentEntityPayload")
+                    ?.optJSONObject("properties")
+                    ?.optString("commentId")
+                    .orEmpty()
+            }.ifBlank { return@walk }
+            // Exact surface only: a page-wide search could bind another
+            // comment's toolbar, which is worse than failing. The payload is
+            // wrapped in engagementToolbarSurfaceEntityPayload, so likeCommand
+            // is not at its top level.
+            val surface = entities[obj.optString("toolbarSurfaceKey")] ?: return@walk
+            val toolbar = surface.optJSONObject("engagementToolbarSurfaceEntityPayload") ?: surface
+            toolbars += id
+            toolbar.collectStrings("createReplyParams").firstOrNull()?.let { replies[id] = it }
+            val likeAction = findAction(toolbar, "likeCommand")
+            val unlikeAction = findAction(toolbar, "unlikeCommand")
+            if (likeAction != null || unlikeAction != null) likes[id] = likeAction to unlikeAction
         }
 
 
@@ -225,6 +236,16 @@ object CommentPosting {
             createComment = page.collectStrings("createCommentParams").firstOrNull(),
             replyParams = replies, threadsWithToolbar = toolbars, likeActions = likes, next = next,
         )
+    }
+
+    /** Action inside a toolbar command, direct or nested under innertubeCommand/endpoint. */
+    private fun findAction(toolbar: JSONObject, name: String): String? {
+        toolbar.optJSONObject(name)?.collectStrings("action")?.firstOrNull()?.let { return it }
+        var found: String? = null
+        toolbar.walk { key, obj ->
+            if (found == null && key == name) found = obj.collectStrings("action").firstOrNull()
+        }
+        return found
     }
 
     private fun JSONArray.hasThreads() = (0 until length()).any { optJSONObject(it)?.has("commentThreadRenderer") == true }
