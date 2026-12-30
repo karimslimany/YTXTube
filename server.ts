@@ -28,6 +28,7 @@ import type { DownloadJob, FeedCategory } from './src/types.ts';
 import { buildCleanDownloadFilename, isValidYouTubeId } from './src/utils/formatters.ts';
 
 const PORT = 3000;
+const HOST = process.env.HOST || '127.0.0.1';
 const DOWNLOAD_DIR = path.resolve('/tmp/ytxtube-downloads');
 fs.mkdirSync(DOWNLOAD_DIR, { recursive: true });
 
@@ -808,7 +809,7 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  app.listen(PORT, HOST, () => {
     console.log(`YTXTube Desktop server running at http://localhost:${PORT}`);
   });
 }
