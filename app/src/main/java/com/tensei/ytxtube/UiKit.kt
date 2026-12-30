@@ -840,14 +840,24 @@ fun CommunityCard(post: CommunityPost, modifier: Modifier = Modifier) {
 
             Spacer(Modifier.width(28.dp))
 
-            Icon(
-                Icons.Outlined.Comment,
-                contentDescription = "Comments",
-                tint = c.onSurface,
+            Row(
                 modifier = Modifier
-                    .size(24.dp)
-                    .clickable { showComments = true },
-            )
+                    .clip(RoundedCornerShape(50))
+                    .clickable { showComments = true }
+                    .padding(vertical = 4.dp, horizontal = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    Icons.Outlined.Comment,
+                    contentDescription = "Comments",
+                    tint = c.onSurface,
+                    modifier = Modifier.size(24.dp),
+                )
+                post.comments?.takeIf { it.isNotBlank() }?.let {
+                    Spacer(Modifier.width(8.dp))
+                    Text(it, color = c.onSurface, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                }
+            }
         }
 
         Spacer(Modifier.height(14.dp))
@@ -861,7 +871,7 @@ fun CommunityCard(post: CommunityPost, modifier: Modifier = Modifier) {
     if (showComments) {
         val scope = rememberCoroutineScope()
         val commentsState = remember(post.id) { CommentsState(scope) }
-        LaunchedEffect(post.id) { commentsState.load(post.id) }
+        LaunchedEffect(post.id) { commentsState.loadPost(post) }
         androidx.compose.ui.window.Dialog(
             onDismissRequest = { showComments = false },
             properties = androidx.compose.ui.window.DialogProperties(

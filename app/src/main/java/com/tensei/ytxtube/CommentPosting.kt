@@ -39,6 +39,19 @@ object CommentPosting {
     }
     private val lock = Mutex()
 
+    /** Seeds posting/like/reply params from an already-fetched comments page (posts). */
+    fun seed(id: String, page: JSONObject) {
+        val parsed = parsePage(page)
+        synchronized(cache) {
+            val vp = cache.getOrPut(id) { VideoParams() }
+            vp.started = true
+            if (vp.createComment == null) vp.createComment = parsed.createComment
+            vp.reply.putAll(parsed.replyParams)
+            vp.like.putAll(parsed.likeActions)
+            if (vp.next == null) vp.next = parsed.next
+        }
+    }
+
     fun forget(videoId: String) {
         synchronized(cache) { cache.remove(videoId) }
     }

@@ -131,6 +131,7 @@ class CommentsState(private val scope: CoroutineScope) {
         private set
     private var next: String? = null
     val hasMore get() = next != null
+    private var post: CommunityPost? = null
 
 
     val replies = mutableStateMapOf<String, List<Comment>>()
@@ -198,6 +199,7 @@ class CommentsState(private val scope: CoroutineScope) {
     }
 
     fun load(id: String) {
+        post = null
         videoId = id
         replyingTo = null
         draft = ""
@@ -227,13 +229,49 @@ class CommentsState(private val scope: CoroutineScope) {
         }
     }
 
+    fun loadPost(post: CommunityPost) {
+        this.post = post
+        videoId = post.id
+        replyingTo = null
+        draft = ""
+        postError = null
+        comments = emptyList()
+        total = post.comments?.let { InnerTube.parseViews(it) }?.takeIf { it >= 0 }?.toInt() ?: -1
+        disabled = false
+        error = null
+        next = null
+        replies.clear()
+        repliesLoading.clear()
+        liked.clear()
+        loading = true
+        job?.cancel()
+        job = scope.launch {
+            runCatching { CommentFeed.postFirst(post) }
+                .onSuccess { page ->
+                    if (videoId != post.id) return@onSuccess
+                    comments = page.comments
+                    if (page.total > 0) total = page.total
+                    disabled = false
+                    next = page.next
+                    arrived(page.comments)
+                }
+                .onFailure { if (videoId == post.id) error = "Couldn't load post comments." }
+            loading = false
+        }
+    }
+
+    fun retry() {
+        val p = post
+        if (p != null) loadPost(p) else videoId?.let { load(it) }
+    }
+
     fun loadMore() {
         val id = videoId ?: return
         val page = next ?: return
         if (loading) return
         loading = true
         job = scope.launch {
-            runCatching { CommentFeed.more(page) }
+            runCatching { if (post != null) CommentFeed.postMore(page) else CommentFeed.more(page) }
                 .onSuccess { more ->
                     if (videoId != id) return@onSuccess
 
@@ -520,10 +558,22 @@ fun CommentsPanel(
                     }
                 }
                 if (!state.loading && state.comments.isEmpty()) item {
-                    Text(
-                        if (state.disabled) I18n.t("comments_disabled", "Comments are turned off for this video.") else I18n.t("no_comments", "No comments yet."),
-                        color = c.onSurfaceVariant, fontSize = 14.sp, modifier = Modifier.padding(20.dp),
-                    )
+                    if (state.error != null) {
+                        Column(Modifier.padding(20.dp)) {
+                            Text(state.error.orEmpty(), color = c.onSurfaceVariant, fontSize = 14.sp)
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                I18n.t("retry", "Retry"),
+                                color = c.primary, fontSize = 14.sp, fontWeight = FontWeight.Bold,
+                                modifier = Modifier.clickable { state.retry() }.padding(vertical = 6.dp),
+                            )
+                        }
+                    } else {
+                        Text(
+                            if (state.disabled) I18n.t("comments_disabled", "Comments are turned off for this video.") else I18n.t("no_comments", "No comments yet."),
+                            color = c.onSurfaceVariant, fontSize = 14.sp, modifier = Modifier.padding(20.dp),
+                        )
+                    }
                 }
                 item { Spacer(Modifier.height(12.dp)) }
             }

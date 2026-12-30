@@ -42,6 +42,43 @@ object CommentFeed {
         parsePage(InnerTube.postAny("next", JSONObject().put("continuation", token)))
     }
 
+    /** Post comments live on the post detail page, not the video comments path. */
+    suspend fun postFirst(post: CommunityPost): CommentsPage = withContext(Dispatchers.IO) {
+        val detailId = post.detailId
+            ?: throw IOException("Couldn't load post comments.")
+        val body = JSONObject().put("browseId", detailId)
+        post.detailParams?.let { body.put("params", it) }
+        val root = InnerTube.postAny("browse", body)
+        // The detail page may already carry the first comment threads.
+        val inline = parsePage(root)
+        if (inline.comments.isNotEmpty()) {
+            CommentPosting.seed(post.id, root)
+            return@withContext inline
+        }
+        var token: String? = null
+        root.forEachObject { obj ->
+            if (token == null && obj.optString("sectionIdentifier") == "comment-item-section") {
+                token = obj.collectStrings("token").firstOrNull()
+            }
+        }
+        if (token == null) {
+            root.walk { key, obj ->
+                if (token == null && key == "continuationItemRenderer") {
+                    token = obj.collectStrings("token").firstOrNull()
+                }
+            }
+        }
+        val start = token ?: throw IOException("Couldn't load post comments.")
+        val page = InnerTube.postAny("browse", JSONObject().put("continuation", start))
+        CommentPosting.seed(post.id, page)
+        parsePage(page)
+    }
+
+    suspend fun postMore(token: String): CommentsPage = withContext(Dispatchers.IO) {
+        val page = InnerTube.postAny("browse", JSONObject().put("continuation", token))
+        parsePage(page)
+    }
+
     internal fun parsePage(page: JSONObject): CommentsPage {
 
         val entities = HashMap<String, JSONObject>()

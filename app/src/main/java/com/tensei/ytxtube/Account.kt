@@ -2628,8 +2628,20 @@ object InnerTube {
                             ?.optJSONObject(0)?.optJSONObject("image")?.thumbnails()?.lastOrNull()
                     val image = rawImage?.let(::absoluteUrl)
                     val likes = obj.text("voteCount") ?: obj.text("likeCount")
+                    val replyButton = obj.optJSONObject("actionButtons")
+                        ?.optJSONObject("commentActionButtonsRenderer")
+                        ?.optJSONObject("replyButton")?.optJSONObject("buttonRenderer")
+                    val comments = replyButton?.text("text")
+                    val detail = replyButton?.optJSONObject("navigationEndpoint")?.optJSONObject("browseEndpoint")
                     if (id.isNotBlank() && seenIds.add(id) && (text.isNotBlank() || image != null)) {
-                        posts.add(CommunityPost(id, author.orEmpty(), avatar, text, image, published, likes))
+                        posts.add(
+                            CommunityPost(
+                                id, author.orEmpty(), avatar, text, image, published, likes,
+                                comments,
+                                detail?.optString("browseId")?.ifBlank { null },
+                                detail?.optString("params")?.ifBlank { null },
+                            ),
+                        )
                     }
                 }
                 "continuationItemRenderer", "continuationItemViewModel" ->

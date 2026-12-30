@@ -88,6 +88,9 @@ data class CommunityPost(
     val image: String?,
     val published: String?,
     val likes: String?,
+    val comments: String? = null,
+    val detailId: String? = null,
+    val detailParams: String? = null,
 )
 
 @Immutable
