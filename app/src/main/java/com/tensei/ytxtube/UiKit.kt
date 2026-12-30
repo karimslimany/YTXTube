@@ -623,45 +623,6 @@ fun metaLine(channel: String, views: Long, uploaded: String?, isLive: Boolean = 
         ).joinToString(" · ")
     }
 
-@Composable
-fun CommunityCard(post: CommunityPost, modifier: Modifier = Modifier) {
-    val c = MaterialTheme.colorScheme
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            ChannelAvatar(post.avatar, post.author, size = 36)
-            Spacer(Modifier.width(10.dp))
-            Column {
-                Text(post.author, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                post.published?.let {
-                    Text(it, color = c.onSurfaceVariant, fontSize = 12.sp)
-                }
-            }
-        }
-        if (post.text.isNotBlank()) {
-            Spacer(Modifier.height(8.dp))
-            Text(post.text, fontSize = 14.sp, lineHeight = 20.sp)
-        }
-        if (!post.image.isNullOrBlank()) {
-            Spacer(Modifier.height(10.dp))
-            Thumbnail(post.image, Modifier.fillMaxWidth().aspectRatio(16f / 9f), radius = 12)
-        }
-        if (post.likes != null) {
-            Spacer(Modifier.height(10.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Rounded.ThumbUp, contentDescription = "Likes", tint = c.onSurfaceVariant, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(6.dp))
-                Text(post.likes, color = c.onSurfaceVariant, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-            }
-        }
-        Spacer(Modifier.height(12.dp))
-        Box(Modifier.fillMaxWidth().height(1.dp).background(c.outlineVariant.copy(alpha = 0.3f)))
-    }
-}
-
 /** Inline muted autoplay preview (Wi-Fi only) with mute / pin shortcuts. */
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable

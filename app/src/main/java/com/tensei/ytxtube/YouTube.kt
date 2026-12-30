@@ -85,9 +85,14 @@ data class CommunityPost(
     val author: String,
     val avatar: String?,
     val text: String,
-    val image: String?,
+    val images: List<String>,
     val published: String?,
     val likes: String?,
+    val comments: String? = null,
+    /** Width / height of the first image. */
+    val imageRatio: Float = 1f,
+    val video: VideoItem? = null,
+    val pollChoices: List<String> = emptyList(),
 )
 
 @Immutable

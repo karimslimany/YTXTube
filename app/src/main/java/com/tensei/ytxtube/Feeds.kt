@@ -364,7 +364,7 @@ fun FeedList(
             }
             feed.posts.getOrNull(postIndex)?.let { post ->
                 postIndex++
-                item(key = "post-" + post.id, span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) { CommunityCard(post) }
+                item(key = "post-" + post.id, span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) { CommunityCard(post, onOpenVideo = onOpen) }
             }
         }
         when {

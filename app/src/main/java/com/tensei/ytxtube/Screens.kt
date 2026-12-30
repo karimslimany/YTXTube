@@ -452,7 +452,7 @@ fun SubscriptionsScreen(
                             else -> {
                                 LazyColumn(contentPadding = contentPadding.withTop(top)) {
                                     items(channelCommunityPosts, key = { it.id }) { post ->
-                                        CommunityCard(post)
+                                        CommunityCard(post, onOpenVideo = onOpen)
                                     }
                                 }
                             }

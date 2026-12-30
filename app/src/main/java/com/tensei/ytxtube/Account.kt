@@ -2613,17 +2613,51 @@ object InnerTube {
                     val avatar = pickChannelAvatarUrl(obj)?.let(::absoluteUrl)
                     val att = obj.optJSONObject("backstageAttachment")
                         ?: obj.optJSONObject("originalPost")?.optJSONObject("backstagePostRenderer")?.optJSONObject("backstageAttachment")
-                    val rawImage = att?.optJSONObject("backstageImageRenderer")?.optJSONObject("image")?.thumbnails()?.lastOrNull()
-                        ?: att?.optJSONObject("postMultiImageRenderer")?.optJSONArray("images")
-                            ?.optJSONObject(0)?.optJSONObject("backstageImageRenderer")
-                            ?.optJSONObject("image")?.thumbnails()?.lastOrNull()
-                        ?: att?.optJSONObject("videoRenderer")?.optJSONObject("thumbnail")?.thumbnails()?.lastOrNull()
-                        ?: att?.optJSONObject("pollRenderer")?.optJSONArray("choices")
-                            ?.optJSONObject(0)?.optJSONObject("image")?.thumbnails()?.lastOrNull()
-                    val image = rawImage?.let(::absoluteUrl)
+                    val imageObjects = buildList {
+                        att?.optJSONObject("backstageImageRenderer")?.optJSONObject("image")?.let(::add)
+                        val multi = att?.optJSONObject("postMultiImageRenderer")?.optJSONArray("images")
+                        for (i in 0 until (multi?.length() ?: 0)) {
+                            multi?.optJSONObject(i)?.optJSONObject("backstageImageRenderer")
+                                ?.optJSONObject("image")?.let(::add)
+                        }
+                    }
+                    val images = imageObjects.mapNotNull { it.thumbnails()?.lastOrNull()?.let(::absoluteUrl) }
+                    val largest = imageObjects.firstOrNull()?.optJSONArray("thumbnails")
+                        ?.let { it.optJSONObject(it.length() - 1) }
+                    val width = largest?.optInt("width") ?: 0
+                    val height = largest?.optInt("height") ?: 0
+                    val ratio = if (width > 0 && height > 0) width.toFloat() / height else 1f
+                    val video = att?.optJSONObject("videoRenderer")?.let { v ->
+                        val videoId = v.optString("videoId")
+                        if (videoId.length != 11) null else VideoItem(
+                            id = videoId,
+                            title = v.text("title").orEmpty(),
+                            channel = v.text("ownerText") ?: author.orEmpty(),
+                            channelUrl = null,
+                            thumbnail = v.optJSONObject("thumbnail")?.thumbnails()?.lastOrNull()
+                                ?.let(::absoluteUrl) ?: feedThumbnailUrl(videoId),
+                            avatar = null,
+                            durationSec = v.text("lengthText")?.let { parseDuration(it) } ?: 0L,
+                            views = -1L,
+                            uploaded = v.text("publishedTimeText"),
+                        )
+                    }
+                    val choices = att?.optJSONObject("pollRenderer")?.optJSONArray("choices")
+                    val pollChoices = (0 until (choices?.length() ?: 0))
+                        .mapNotNull { choices?.optJSONObject(it)?.text("text") }
                     val likes = obj.text("voteCount") ?: obj.text("likeCount")
-                    if (id.isNotBlank() && seenIds.add(id) && (text.isNotBlank() || image != null)) {
-                        posts.add(CommunityPost(id, author.orEmpty(), avatar, text, image, published, likes))
+                    val comments = obj.optJSONObject("actionButtons")
+                        ?.optJSONObject("commentActionButtonsRenderer")
+                        ?.optJSONObject("replyButton")?.optJSONObject("buttonRenderer")?.text("text")
+                    val hasContent = text.isNotBlank() || images.isNotEmpty() ||
+                        video != null || pollChoices.isNotEmpty()
+                    if (id.isNotBlank() && hasContent && seenIds.add(id)) {
+                        posts.add(
+                            CommunityPost(
+                                id, author.orEmpty(), avatar, text, images, published, likes,
+                                comments, ratio, video, pollChoices,
+                            ),
+                        )
                     }
                 }
                 "continuationItemRenderer", "continuationItemViewModel" ->
