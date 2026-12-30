@@ -112,7 +112,7 @@ class PlaybackService : MediaLibraryService() {
                     // because bufferForPlaybackMs stays small.
                     .setAllocator(androidx.media3.exoplayer.upstream.DefaultAllocator(true, 64 * 1024))
                     .setBufferDurationsMs(20_000, 60_000, 1_000, 2_500)
-                    .setTargetBufferBytes(if (isLowRamDevice()) 24 * 1024 * 1024 else 64 * 1024 * 1024)
+                    .setTargetBufferBytes(targetBufferBytes())
                     .setBackBuffer(10_000, false)
                     .setPrioritizeTimeOverSizeThresholds(true)
                     .build(),
@@ -157,10 +157,21 @@ class PlaybackService : MediaLibraryService() {
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? = session
 
-    private fun isLowRamDevice(): Boolean = runCatching {
-        val am = getSystemService(android.app.ActivityManager::class.java)
-        am?.isLowRamDevice == true || (am?.memoryClass ?: 512) <= 192
-    }.getOrDefault(false)
+    /**
+     * Three-step buffer byte cap by device memory class (was 24/64 MB binary).
+     * Time runway stays 20-60 s and time thresholds keep priority, so a lower
+     * byte cap only stops hoarding bytes past the runway. PowerSaver steps the
+     * cap down one notch; the load control is built once with the player, so
+     * this reads the state at build time.
+     */
+    private fun targetBufferBytes(): Int {
+        val mb = when {
+            DeviceMemory.isLowRam -> if (PowerSaver.active) 16 else 24
+            DeviceMemory.memoryClassMb <= 320 -> if (PowerSaver.active) 32 else 40
+            else -> if (PowerSaver.active) 48 else 64
+        }
+        return mb * 1024 * 1024
+    }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
 

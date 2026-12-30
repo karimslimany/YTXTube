@@ -10,6 +10,28 @@ import com.tensei.ytxtube.potoken.PoTokenGenerator
 import org.schabi.newpipe.extractor.NewPipe
 import org.schabi.newpipe.extractor.services.youtube.extractors.YoutubeStreamExtractor
 
+/**
+ * Device memory class, read once from ActivityManager. Shared by the playback
+ * buffer ladder, Coil, StreamCache and storyboards so every cap agrees on
+ * what "low-RAM" means. Falls back to a generous class if unavailable.
+ */
+internal object DeviceMemory {
+    val memoryClassMb: Int by lazy {
+        runCatching {
+            val am = YTXTubeApplication.appContext
+                .getSystemService(android.app.ActivityManager::class.java)
+            am?.memoryClass ?: 512
+        }.getOrDefault(512)
+    }
+    val isLowRam: Boolean by lazy {
+        runCatching {
+            val am = YTXTubeApplication.appContext
+                .getSystemService(android.app.ActivityManager::class.java)
+            am?.isLowRamDevice == true || (am?.memoryClass ?: 512) <= 192
+        }.getOrDefault(false)
+    }
+}
+
 class YTXTubeApplication : Application(), ImageLoaderFactory {
 
     companion object {
@@ -87,16 +109,25 @@ class YTXTubeApplication : Application(), ImageLoaderFactory {
     }
 
 
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        // Storyboard bitmaps are pure cache: drop them at the first sign of
+        // pressure. Coil's memory cache goes too once pressure is critical
+        // or the app is backgrounded; thumbnails simply re-decode from disk.
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) ScrubStoryboards.trimMemory()
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL) {
+            runCatching { coil.Coil.imageLoader(this).memoryCache?.clear() }
+        }
+    }
+
     override fun newImageLoader(): ImageLoader = ImageLoader.Builder(this)
         .crossfade(120)
         .respectCacheHeaders(false)
         .okHttpClient { Net.imageClient }
         .memoryCache {
-            val lowRam = runCatching {
-                val am = getSystemService(android.app.ActivityManager::class.java)
-                am?.isLowRamDevice == true || (am?.memoryClass ?: 512) <= 192
-            }.getOrDefault(false)
-            MemoryCache.Builder(this).maxSizePercent(if (lowRam) 0.15 else 0.25).build()
+            MemoryCache.Builder(this)
+                .maxSizePercent(if (DeviceMemory.isLowRam) 0.11 else 0.19)
+                .build()
         }
         .diskCache {
             DiskCache.Builder()

@@ -545,7 +545,7 @@ object YouTube {
 object StreamCache {
     private const val MAX_AGE_MS = 30 * 60 * 1000L // stream URLs are IP-bound and expire; 4h cache caused frequent 403s
     private class Entry(val info: StreamInfo, val loadedAt: Long)
-    private val entries = LruCache<String, Entry>(60)
+    private val entries = LruCache<String, Entry>(if (DeviceMemory.isLowRam) 28 else 40)
 
     
 
@@ -610,7 +610,7 @@ object StreamCache {
      * used to make the tapped video wait behind an unrelated prefetch. Four lanes keep the
      * critical one moving without hammering YouTube.
      */
-    private val prefetcher = Executors.newFixedThreadPool(6)
+    private val prefetcher = Executors.newFixedThreadPool(if (DeviceMemory.isLowRam) 4 else 6)
 
     fun prefetch(id: String) {
         if (get(id) != null || inflight.containsKey(id)) return

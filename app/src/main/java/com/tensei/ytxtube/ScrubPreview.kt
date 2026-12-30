@@ -8,6 +8,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -32,13 +33,19 @@ object ScrubStoryboards {
     private const val TAG = "Tubo"
     private const val MAX_FRAMESETS = 40
     private const val MAX_SPRITE_BYTES = 4 * 1024 * 1024
-    private const val MAX_SPRITE_CACHE_KB = 16 * 1024 // 16 MB cap for storyboard bitmaps
+    private val MAX_SPRITE_CACHE_KB = (if (DeviceMemory.isLowRam) 10 else 16) * 1024 // storyboard bitmap cap
 
     private val framesets = android.util.LruCache<String, Frameset>(MAX_FRAMESETS)
     private val sprites = object : android.util.LruCache<String, Bitmap>(MAX_SPRITE_CACHE_KB) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.allocationByteCount / 1024
     }
     private val inFlight = ConcurrentHashMap<String, Any>()
+
+    /** Drop every cached sprite/frameset under memory pressure. */
+    fun trimMemory() {
+        sprites.evictAll()
+        framesets.evictAll()
+    }
 
     suspend fun preload(videoId: String) {
         withContext(Dispatchers.IO) { resolveFrameset(videoId) }
@@ -123,6 +130,9 @@ fun ScrubVideoPreview(
     // Bucket by 500ms so dragging doesn't relaunch decode/network for every millisecond.
     val bucketMs = (positionMs / 500L) * 500L
     var bitmap by remember { mutableStateOf<Bitmap?>(null) }
+    // The preview only composes while scrubbing; drop the frame bitmap the
+    // moment scrubbing ends instead of holding it in remember state.
+    DisposableEffect(Unit) { onDispose { bitmap = null } }
     LaunchedEffect(videoId, bucketMs) {
         bitmap = if (videoId == null) null else ScrubStoryboards.frameBitmap(context, videoId, bucketMs)
     }
