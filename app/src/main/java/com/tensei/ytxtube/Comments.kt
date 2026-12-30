@@ -1,5 +1,27 @@
 package com.tensei.ytxtube
 
+import androidx.compose.foundation.clickable
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.material.icons.outlined.ThumbDown
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Flag
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.ThumbDown
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.platform.LocalContext
+
 import androidx.compose.foundation.background
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
@@ -97,7 +119,8 @@ import kotlinx.coroutines.launch
 
 @Stable
 class CommentsState(private val scope: CoroutineScope) {
-    private var videoId: String? = null
+    var videoId: String? = null
+        private set
     var comments by mutableStateOf<List<Comment>>(emptyList())
         private set
     var total by mutableStateOf(-1)
@@ -126,6 +149,43 @@ class CommentsState(private val scope: CoroutineScope) {
                 .onFailure { liked[comment.id] = !now; onError(it.message ?: "Couldn't like that comment.") }
         }
     }
+    val disliked = mutableStateMapOf<String, Boolean>()
+
+    fun toggleDislike(comment: Comment) {
+        val now = disliked[comment.id] != true
+        disliked[comment.id] = now
+        if (now) liked[comment.id] = false
+    }
+
+    fun deleteComment(comment: Comment, onError: (String) -> Unit) {
+        val previous = comments
+        comments = comments.filterNot { it.id == comment.id }
+        if (comment.id.startsWith("local-")) return
+        scope.launch {
+            runCatching { CommentPosting.deleteComment(comment.id) }
+                .onFailure {
+                    comments = previous
+                    onError(it.message ?: "Couldn't delete comment on YouTube.")
+                }
+        }
+    }
+
+    fun editComment(comment: Comment, newText: String, onError: (String) -> Unit) {
+        val clean = newText.trim()
+        if (clean.isEmpty()) return
+        val id = videoId ?: return
+        val previous = comments
+        comments = comments.map { if (it.id == comment.id) it.copy(text = clean) else it }
+        if (comment.id.startsWith("local-")) return
+        scope.launch {
+            runCatching { CommentPosting.editComment(id, comment.id, clean) }
+                .onFailure {
+                    comments = previous
+                    onError(it.message ?: "Couldn't edit comment on YouTube.")
+                }
+        }
+    }
+
     val repliesLoading = mutableStateMapOf<String, Boolean>()
 
     private var job: Job? = null
@@ -575,6 +635,22 @@ private fun CommentRow(
     isReply: Boolean = false,
 ) {
     val c = MaterialTheme.colorScheme
+    val context = LocalContext.current
+    var menuOpen by remember { mutableStateOf(false) }
+    var editing by remember { mutableStateOf(false) }
+    var editText by remember(comment.id, comment.text) { mutableStateOf(comment.text) }
+    val profile = Account.profile
+    val isMine = Account.signedIn && (
+        comment.id.startsWith("local-") ||
+            (profile != null && (
+                comment.author.equals(profile.name, ignoreCase = true) ||
+                    (profile.handle != null && comment.author.equals(profile.handle, ignoreCase = true))
+                ))
+        )
+    val commentUrl = state.videoId?.let { vid ->
+        if (comment.id.startsWith("local-")) "https://www.youtube.com/watch?v=$vid"
+        else "https://www.youtube.com/watch?v=$vid&lc=${comment.id}"
+    } ?: "https://www.youtube.com/"
     Row(Modifier.fillMaxWidth().padding(start = if (isReply) 62.dp else 20.dp, end = 20.dp, top = 10.dp, bottom = 6.dp)) {
         ChannelAvatar(comment.avatar, comment.author, size = if (isReply) 28 else 36)
         Spacer(Modifier.width(12.dp))
@@ -583,6 +659,70 @@ private fun CommentRow(
                 if (comment.pinned) Icon(Icons.Rounded.PushPin, "Pinned", tint = c.onSurfaceVariant, modifier = Modifier.size(14.dp))
                 Text(comment.displayName(), fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                 comment.ago?.let { Text(it, color = c.onSurfaceVariant, fontSize = 12.sp, maxLines = 1) }
+                Spacer(Modifier.weight(1f))
+                Box {
+                    Icon(
+                        Icons.Rounded.MoreVert,
+                        contentDescription = "More options",
+                        tint = c.onSurfaceVariant,
+                        modifier = Modifier
+                            .size(20.dp)
+                            .clickable { menuOpen = true },
+                    )
+                    DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                        if (isMine) {
+                            DropdownMenuItem(
+                                text = { Text("Edit") },
+                                leadingIcon = { Icon(Icons.Rounded.Edit, null) },
+                                onClick = {
+                                    menuOpen = false
+                                    editText = comment.text
+                                    editing = true
+                                },
+                            )
+                        }
+                        DropdownMenuItem(
+                            text = { Text("Share") },
+                            leadingIcon = { Icon(Icons.Rounded.Share, null) },
+                            onClick = {
+                                menuOpen = false
+                                val send = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_TEXT, commentUrl)
+                                }
+                                context.startActivity(Intent.createChooser(send, "Share comment"))
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Copy text") },
+                            leadingIcon = { Icon(Icons.Rounded.ContentCopy, null) },
+                            onClick = {
+                                menuOpen = false
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                cm?.setPrimaryClip(ClipData.newPlainText("Comment", comment.text))
+                            },
+                        )
+                        if (isMine) {
+                            DropdownMenuItem(
+                                text = { Text("Delete") },
+                                leadingIcon = { Icon(Icons.Rounded.DeleteOutline, null) },
+                                onClick = {
+                                    menuOpen = false
+                                    state.deleteComment(comment) { state.postError = it }
+                                },
+                            )
+                        } else {
+                            DropdownMenuItem(
+                                text = { Text("Report") },
+                                leadingIcon = { Icon(Icons.Rounded.Flag, null) },
+                                onClick = {
+                                    menuOpen = false
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(commentUrl)))
+                                },
+                            )
+                        }
+                    }
+                }
             }
             Spacer(Modifier.height(3.dp))
             LinkifiedText(text = comment.text, fontSize = 14.sp, lineHeight = 20.sp)
@@ -608,6 +748,22 @@ private fun CommentRow(
                         Spacer(Modifier.width(5.dp))
                         Text(formatCount(count.toLong()), color = likeTint, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     }
+                }
+                Spacer(Modifier.width(12.dp))
+                val isDisliked = state.disliked[comment.id] == true
+                Box(
+                    Modifier
+                        .pressable(enabled = canLike) { state.toggleDislike(comment) }
+                        .padding(vertical = 4.dp, horizontal = 2.dp),
+                ) {
+                    FlourishIcon(
+                        if (isDisliked) Icons.Rounded.ThumbDown else Icons.Outlined.ThumbDown,
+                        if (isDisliked) "Remove dislike" else "Dislike",
+                        active = isDisliked,
+                        kind = Flourish.Pop,
+                        tint = if (isDisliked) c.primary else c.onSurfaceVariant,
+                        size = 16.dp,
+                    )
                 }
                 if (comment.hearted) {
                     Spacer(Modifier.width(10.dp))
@@ -649,6 +805,31 @@ private fun CommentRow(
                 }
             }
         }
+    }
+    if (editing) {
+        AlertDialog(
+            onDismissRequest = { editing = false },
+            title = { Text("Edit comment") },
+            text = {
+                OutlinedTextField(
+                    value = editText,
+                    onValueChange = { editText = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    maxLines = 5,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        editing = false
+                        state.editComment(comment, editText) { state.postError = it }
+                    },
+                ) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { editing = false }) { Text("Cancel") }
+            },
+        )
     }
     if (!isReply) {
         state.replies[comment.id]?.forEach { reply ->

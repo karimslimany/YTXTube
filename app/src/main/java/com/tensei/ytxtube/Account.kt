@@ -2557,25 +2557,36 @@ object InnerTube {
 
     internal fun parseCommunity(root: JSONObject): CommunityPage {
         val posts = mutableListOf<CommunityPost>()
+        val seenIds = HashSet<String>()
         var next: String? = null
         root.walk { key, obj ->
             when (key) {
                 "backstagePostRenderer", "sharedPostRenderer", "postRenderer" -> {
-                    val id = obj.optString("postId").ifBlank { obj.optString("id") }
-                    val text = obj.text("contentText") ?: obj.optJSONObject("contentText")?.optJSONArray("runs")?.let { runs ->
-                        (0 until runs.length()).joinToString("") { runs.optJSONObject(it).optString("text") }
-                    }.orEmpty()
+                    val id = obj.optString("postId")
+                        .ifBlank { obj.optString("id") }
+                        .ifBlank { obj.optString("trackingParams").take(24) }
+                    val text = obj.text("contentText")
+                        ?: obj.text("bodyText")
+                        ?: obj.text("content")
+                        ?: obj.optJSONObject("contentText")?.optJSONArray("runs")?.let { runs ->
+                            (0 until runs.length()).joinToString("") { runs.optJSONObject(it)?.optString("text").orEmpty() }
+                        }
+                        .orEmpty()
                     val published = obj.text("publishedTimeText")
                     val author = obj.text("authorText")
-                    val avatar = pickChannelAvatarUrl(obj)
-                    val image = obj.optJSONObject("backstageAttachment")?.let { att ->
-                        att.optJSONObject("backstageImageRenderer")?.optJSONObject("image")?.thumbnails()?.lastOrNull()
-                            ?: att.optJSONObject("postMultiImageRenderer")?.optJSONArray("images")
-                                ?.optJSONObject(0)?.optJSONObject("backstageImageRenderer")
-                                ?.optJSONObject("image")?.thumbnails()?.lastOrNull()
-                    }
+                    val avatar = pickChannelAvatarUrl(obj)?.let(::absoluteUrl)
+                    val att = obj.optJSONObject("backstageAttachment")
+                        ?: obj.optJSONObject("originalPost")?.optJSONObject("backstagePostRenderer")?.optJSONObject("backstageAttachment")
+                    val rawImage = att?.optJSONObject("backstageImageRenderer")?.optJSONObject("image")?.thumbnails()?.lastOrNull()
+                        ?: att?.optJSONObject("postMultiImageRenderer")?.optJSONArray("images")
+                            ?.optJSONObject(0)?.optJSONObject("backstageImageRenderer")
+                            ?.optJSONObject("image")?.thumbnails()?.lastOrNull()
+                        ?: att?.optJSONObject("videoRenderer")?.optJSONObject("thumbnail")?.thumbnails()?.lastOrNull()
+                        ?: att?.optJSONObject("pollRenderer")?.optJSONArray("choices")
+                            ?.optJSONObject(0)?.optJSONObject("image")?.thumbnails()?.lastOrNull()
+                    val image = rawImage?.let(::absoluteUrl)
                     val likes = obj.text("voteCount") ?: obj.text("likeCount")
-                    if (id.isNotBlank() && (text.isNotBlank() || image != null)) {
+                    if (id.isNotBlank() && seenIds.add(id) && (text.isNotBlank() || image != null)) {
                         posts.add(CommunityPost(id, author.orEmpty(), avatar, text, image, published, likes))
                     }
                 }

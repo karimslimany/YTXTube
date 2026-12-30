@@ -91,10 +91,50 @@ object CommentPosting {
                 loadPage(vp, vp.next!!)
                 pages++
             }
+            if (vp.like[commentId] == null) {
+                vp.like.clear()
+                vp.next = null
+                vp.started = false
+                loadFirstPage(videoId, vp)
+                pages = 1
+                while (vp.like[commentId] == null && vp.next != null && pages < MAX_PAGES) {
+                    loadPage(vp, vp.next!!)
+                    pages++
+                }
+            }
             val (likeAction, unlikeAction) = vp.like[commentId] ?: (null to null)
             if (liked) likeAction else unlikeAction
         } ?: throw IOException("Couldn't find that comment to like. Try again.")
         InnerTube.post("comment/perform_comment_action", JSONObject().put("actions", JSONArray().put(action)))
+        Unit
+    }
+
+    suspend fun deleteComment(commentId: String) = withContext(Dispatchers.IO) {
+        val params = JSONObject().put("commentId", commentId)
+        InnerTube.post(
+            "comment/perform_comment_action",
+            JSONObject().put(
+                "actions",
+                JSONArray().put(
+                    android.util.Base64.encodeToString(
+                        params.toString().toByteArray(Charsets.UTF_8),
+                        android.util.Base64.NO_WRAP,
+                    ),
+                ),
+            ),
+        )
+        Unit
+    }
+
+    suspend fun editComment(videoId: String, commentId: String, newText: String) = withContext(Dispatchers.IO) {
+        val clean = newText.trim()
+        if (clean.isEmpty()) throw IOException("Comment text cannot be empty.")
+        InnerTube.post(
+            "comment/update_comment",
+            JSONObject()
+                .put("commentText", clean)
+                .put("updateCommentParams", commentId),
+        )
         Unit
     }
 

@@ -80,9 +80,9 @@ class YTXTubeApplication : Application(), ImageLoaderFactory {
 
 
     override fun newImageLoader(): ImageLoader = ImageLoader.Builder(this)
-        .crossfade(180)
-        // Share Net's client: one connection pool/dispatcher/cache.
-        .okHttpClient { Net.client }
+        .crossfade(120)
+        .respectCacheHeaders(false)
+        .okHttpClient { Net.imageClient }
         .memoryCache {
             val lowRam = runCatching {
                 getSystemService(android.app.ActivityManager::class.java)?.isLowRamDevice == true

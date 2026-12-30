@@ -64,6 +64,19 @@ object Net {
             .build()
     }
 
+    val imageClient: OkHttpClient by lazy {
+        val dispatcher = okhttp3.Dispatcher().apply {
+            maxRequests = 64
+            maxRequestsPerHost = 24
+        }
+        OkHttpClient.Builder()
+            .dispatcher(dispatcher)
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(10, TimeUnit.SECONDS)
+            .callTimeout(15, TimeUnit.SECONDS)
+            .connectionPool(okhttp3.ConnectionPool(20, 5, TimeUnit.MINUTES))
+            .build()
+    }
 
     @Volatile private var mediaHost: String? = null
 
