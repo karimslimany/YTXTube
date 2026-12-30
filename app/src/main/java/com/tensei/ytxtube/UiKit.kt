@@ -160,7 +160,7 @@ fun ScreenHeader(
                 ),
             ),
             fontWeight = FontWeight.Bold,
-            fontSize = 26.sp,
+            fontSize = if (brandMark) 29.sp else 26.sp,
             letterSpacing = (-0.5).sp,
             maxLines = 1,
         )
@@ -193,7 +193,7 @@ fun BrandMark() {
     Image(
         painter = painterResource(R.drawable.ic_brand),
         contentDescription = null,
-        modifier = Modifier.size(30.dp),
+        modifier = Modifier.size(36.dp),
     )
 }
 

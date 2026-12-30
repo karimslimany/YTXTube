@@ -17,7 +17,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.DropdownMenu
@@ -62,7 +61,6 @@ fun HomeTopBar(
     onBrand: () -> Unit,
     onNotifications: () -> Unit,
     onSearch: () -> Unit,
-    onAdd: () -> Unit,
     more: List<MoreAction>,
 ) {
     val ink = MaterialTheme.colorScheme.onSurface
@@ -83,9 +81,6 @@ fun HomeTopBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            IconButton(onClick = onAdd) {
-                Icon(Icons.Rounded.Add, I18n.t("open_link", "Open a link"), tint = ink, modifier = Modifier.size(28.dp))
-            }
             HomeSection.entries.forEach { section ->
                 SectionChip(section.label, section == selected) { onSelect(section) }
             }

@@ -120,7 +120,7 @@ class MainActivity : ComponentActivity() {
         const val ACTION_PIP_AUDIO_ONLY = "com.tensei.ytxtube.PIP_AUDIO_ONLY"
         const val ACTION_PIP_NEXT = "com.tensei.ytxtube.PIP_NEXT"
         const val ACTION_PIP_PREVIOUS = "com.tensei.ytxtube.PIP_PREVIOUS"
-        val YOUTUBE_URL_REGEX = Regex("""(?i)\b(?:https?://|vnd\.youtube:)?(?:(?:www\.|m\.)?youtube\.com/(?:watch\?(?:.*&)?v=|shorts/|live/|embed/|v/)|youtu\.be/)([\w-]{11})""")
+        val YOUTUBE_URL_REGEX = Regex("""(?i)\b(?:https?://|vnd\.youtube:)?(?:(?:www\.|m\.|music\.)?youtube\.com/(?:watch\?(?:.*&)?v=|shorts/|live/|embed/|v/)|youtu\.be/)([\w-]{11})""")
         val VIDEO_ID_REGEX = Regex("""^[\w-]{11}$""")
     }
     internal var audioOnlyFromPip = false
@@ -498,6 +498,17 @@ fun YtxTubeApp() {
 
     fun handleIntent(inIntent: Intent?) {
         val target = parseIncomingIntent(inIntent) ?: return
+        if (target.playlistId != null) {
+            player.expanded = false
+            openPlaylist = PlaylistRef(target.playlistId, "Playlist", null, null)
+            return
+        }
+        if (target.channelUrl != null) {
+            player.expanded = false
+            if (channelState?.url != target.channelUrl) channelState = ChannelState(target.channelUrl, scope)
+            openChannel = target.channelUrl
+            return
+        }
         if (target.isShort) {
             shortsEntry = VideoItem(
                 id = target.videoId,

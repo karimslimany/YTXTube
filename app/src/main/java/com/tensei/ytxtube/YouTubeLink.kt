@@ -2,7 +2,12 @@ package com.tensei.ytxtube
 
 import android.content.Intent
 
-internal data class YouTubeLinkTarget(val videoId: String, val isShort: Boolean)
+internal data class YouTubeLinkTarget(
+    val videoId: String = "",
+    val isShort: Boolean = false,
+    val playlistId: String? = null,
+    val channelUrl: String? = null,
+)
 
 internal fun parseIncomingIntent(intent: Intent?): YouTubeLinkTarget? {
     if (intent == null) return null
@@ -26,5 +31,10 @@ internal fun parseYouTubeLink(text: String): YouTubeLinkTarget? {
     if (text.matches(MainActivity.VIDEO_ID_REGEX)) {
         return YouTubeLinkTarget(text, false)
     }
+    // Playlist / channel / handle links (YouTube and YouTube Music).
+    Regex("""(?i)(?:youtube\.com|music\.youtube\.com)/playlist\?(?:.*&)?list=([\w-]+)""")
+        .find(text)?.let { return YouTubeLinkTarget(playlistId = it.groupValues[1]) }
+    Regex("""(?i)(?:youtube\.com|music\.youtube\.com)/(channel/UC[\w-]+|@[\w.\-]+|user/[\w.\-]+|c/[\w.\-]+)""")
+        .find(text)?.let { return YouTubeLinkTarget(channelUrl = "https://www.youtube.com/" + it.groupValues[1]) }
     return null
 }

@@ -465,6 +465,10 @@ class PlayerState(private val scope: CoroutineScope) {
                 if (BuildConfig.DEBUG) {
                     Log.i("TuboTime", "details +${android.os.SystemClock.elapsedRealtime() - openedAt}ms")
                 }
+                // A queued transition (Next button) may have moved on while
+                // details were loading; never let this stale job replace
+                // the now-current item or restart the old video.
+                if (current?.id != item.id) return@launch
                 details = d
                 refreshTracks()
 
@@ -489,6 +493,7 @@ class PlayerState(private val scope: CoroutineScope) {
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (t: Throwable) {
+                if (current?.id != item.id) return@launch
                 if (BuildConfig.DEBUG) Log.w(TAG, "details failed for ${item.id}", t)
                 error = YouTube.friendlyError(t)
                 comments.load(item.id)
@@ -589,7 +594,13 @@ class PlayerState(private val scope: CoroutineScope) {
 
     fun playFromQueue(index: Int) {
         val player = controller ?: return
-        player.seekTo(player.currentMediaItemIndex + 1 + index, 0L)
+        val target = player.currentMediaItemIndex + 1 + index
+        if (target !in 0 until player.mediaItemCount) return
+        player.seekTo(target, 0L)
+        // Seeking while IDLE (e.g. after an error) never starts playback
+        // on its own — the queue item sits there until another video is
+        // opened manually, which calls prepare(). Prepare explicitly.
+        if (player.playbackState == Player.STATE_IDLE) player.prepare()
         player.play()
     }
 

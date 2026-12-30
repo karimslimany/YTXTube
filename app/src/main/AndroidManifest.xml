@@ -57,11 +57,18 @@
                 <data android:host="youtube.com" />
                 <data android:host="www.youtube.com" />
                 <data android:host="m.youtube.com" />
+                <data android:host="music.youtube.com" />
                 <data android:pathPrefix="/watch" />
                 <data android:pathPrefix="/shorts" />
                 <data android:pathPrefix="/live" />
                 <data android:pathPrefix="/embed" />
                 <data android:pathPrefix="/v" />
+                <data android:pathPrefix="/playlist" />
+                <data android:pathPrefix="/channel" />
+                <data android:pathPrefix="/@" />
+                <data android:pathPrefix="/user" />
+                <data android:pathPrefix="/c" />
+                <data android:pathPrefix="/post" />
             </intent-filter>
 
             <!-- youtu.be short links -->

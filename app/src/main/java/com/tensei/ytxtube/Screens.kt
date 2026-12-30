@@ -186,12 +186,12 @@ fun HomeScreen(
                 },
                 onNotifications = { showNotifications = true },
                 onSearch = onSearch,
-                onAdd = { showOpenLink = true },
                 more = listOf(
                     MoreAction(I18n.t("filter_today", "Today")) {
                         section = HomeSection.Home
                         todayOnly = true
                     },
+                    MoreAction(I18n.t("open_link", "Open a link")) { showOpenLink = true },
                     MoreAction(I18n.t("tab_library", "Library"), onOpenLibrary),
                     MoreAction(I18n.t("tab_downloads", "Downloads"), openDownloads),
                     MoreAction(I18n.t("settings", "Settings"), onAccount),
