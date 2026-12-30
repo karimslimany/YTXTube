@@ -37,15 +37,24 @@ object PlaybackSpeed {
     fun init(context: Context) {
         prefs = context.getSharedPreferences("playback", Context.MODE_PRIVATE)
         remember = prefs?.getBoolean(KEY_REMEMBER, false) == true
-        saved = snap(prefs?.getFloat(KEY_SPEED, 1f) ?: 1f)
+        saved = snap(floatPref(KEY_SPEED, 1f))
     }
 
 
     val forNewVideo: Float get() = if (remember) saved else 1f
 
     fun forChannel(channel: String?): Float? =
-        channel?.takeIf { it.isNotBlank() }?.let { prefs?.getFloat("channel_speed_" + it.lowercase(), 0f) }
+        channel?.takeIf { it.isNotBlank() }
+            ?.let { floatPref("channel_speed_" + it.lowercase(), 0f) }
             ?.takeIf { it > 0f }?.let { snap(it) }
+
+    /** Reads a Float pref even if an old backup stored it as an Int. */
+    private fun floatPref(key: String, fallback: Float): Float {
+        val raw = prefs?.all?.get(key) ?: return fallback
+        val value = (raw as? Number)?.toFloat() ?: return fallback
+        if (raw is Int) prefs?.edit()?.putFloat(key, value)?.apply()
+        return value
+    }
 
     fun saveForChannel(channel: String?, speed: Float) {
         val key = channel?.takeIf { it.isNotBlank() }?.lowercase() ?: return

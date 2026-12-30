@@ -172,6 +172,18 @@ object NetworkSpeed {
         else -> false
     }
 
+    /**
+     * The user's max-quality cap for the current network. Defaults keep
+     * the confirmed behaviour: Wi-Fi full quality (2160), mobile data
+     * 480 while the mobile-cap toggle is on; the Smart Quality values
+     * now actually bound playback instead of only feeding diagnostics.
+     */
+    fun currentCapHeight(): Int = when {
+        !isOnMobileData() -> SmartQualitySettings.wifiMaxHeight
+        QualityPreference.mobileCapEnabled -> SmartQualitySettings.mobileMaxHeight
+        else -> 2160
+    }
+
     /** 480p ceiling applied only on mobile data when the user enabled it. */
     internal fun cappedHeight(maxHeight: Int, mobileCapEnabled: Boolean, onMobileData: Boolean): Int =
         if (mobileCapEnabled && onMobileData) minOf(maxHeight, 480) else maxHeight

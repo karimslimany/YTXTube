@@ -256,6 +256,7 @@ fun SettingsScreen(
                         subtitle = if (wifiOnlyDownloads) "Enabled — pauses downloads on mobile data" else "Disabled — allows downloads on any network",
                         onClick = {
                             DownloadSettings.setWifiOnly(!wifiOnlyDownloads)
+                            Downloads.onNetworkChanged()
                             cacheMessage = if (!wifiOnlyDownloads) "Wi-Fi only downloads enabled" else "Downloads allowed on all networks"
                         },
                     )

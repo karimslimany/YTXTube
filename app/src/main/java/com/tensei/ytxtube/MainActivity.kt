@@ -175,14 +175,17 @@ class MainActivity : ComponentActivity() {
         ) {
             notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
-        registerReceiver(
+        // ContextCompat: the 3-arg Context.registerReceiver needs API 33
+        // and crashed launch on Android 7-12 (minSdk 24).
+        ContextCompat.registerReceiver(
+            this,
             pipAudioReceiver,
             android.content.IntentFilter().apply {
                 addAction(ACTION_PIP_AUDIO_ONLY)
                 addAction(ACTION_PIP_NEXT)
                 addAction(ACTION_PIP_PREVIOUS)
             },
-            RECEIVER_NOT_EXPORTED,
+            ContextCompat.RECEIVER_NOT_EXPORTED,
         )
         setContent { YtxTubeTheme { YtxTubeApp() } }
     }

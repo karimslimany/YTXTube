@@ -73,6 +73,14 @@ class YTXTubeApplication : Application(), ImageLoaderFactory {
                 override fun onAvailable(network: android.net.Network) {
                     if (last != null && last != network) StreamCache.invalidateAll()
                     last = network
+                    Downloads.onNetworkChanged()
+                }
+
+                override fun onCapabilitiesChanged(
+                    network: android.net.Network,
+                    caps: android.net.NetworkCapabilities,
+                ) {
+                    Downloads.onNetworkChanged()
                 }
             },
         )

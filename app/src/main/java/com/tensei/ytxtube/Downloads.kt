@@ -143,6 +143,18 @@ object Downloads {
                 it.status == DownloadStatus.Processing
         }
 
+    /** True while the foreground service should run: work exists and is
+     *  not merely queued behind the Wi-Fi-only block. */
+    val serviceActive: Boolean
+        get() = tasks.any {
+            it.status == DownloadStatus.Downloading || it.status == DownloadStatus.Processing ||
+                (it.status == DownloadStatus.Queued &&
+                    !(DownloadSettings.wifiOnly && NetworkSpeed.isOnMobileData()))
+        }
+
+    /** Keys paused by the Wi-Fi-only rule (never manual pauses). */
+    private val wifiPausedKeys = ConcurrentHashMap.newKeySet<String>()
+
 
     val progress: Float
         get() {
@@ -253,7 +265,35 @@ object Downloads {
             tasks.filter { it.key in keys && it.status == DownloadStatus.Paused }
                 .forEach { resume(it) }
         }
+        onNetworkChanged()
         DownloadService.sync(appContext)
+    }
+
+    /**
+     * Wi-Fi-only enforcement on network/toggle changes: pause running
+     * transfers when traffic falls to mobile data, resume only those
+     * (plus launch queued ones) when Wi-Fi is back. Manual pauses are
+     * never in [wifiPausedKeys], so they stay paused. Processing (local
+     * muxing) is left alone. Idempotent; safe to call on every callback.
+     */
+    fun onNetworkChanged() {
+        if (!initialized) return
+        if (DownloadSettings.wifiOnly && NetworkSpeed.isOnMobileData()) {
+            val affected = tasks.filter { it.status == DownloadStatus.Downloading }
+            if (affected.isNotEmpty()) {
+                wifiPausedKeys += affected.map { it.key }
+                affected.forEach { it.status = DownloadStatus.Paused }
+                affected.forEach { jobs.remove(it.key)?.cancel() }
+                persist()
+            }
+            DownloadService.sync(appContext)
+        } else if (!timedOut) {
+            val keys = wifiPausedKeys.toSet()
+            wifiPausedKeys.clear()
+            tasks.filter { it.key in keys && it.status == DownloadStatus.Paused }
+                .forEach { resume(it) }
+            pump()
+        }
     }
 
     fun setCustomDownloadDir(newDir: File) {
@@ -435,6 +475,7 @@ object Downloads {
         if (task.status != DownloadStatus.Downloading && task.status != DownloadStatus.Queued &&
             task.status != DownloadStatus.Processing
         ) return
+        wifiPausedKeys.remove(task.key)
         task.status = DownloadStatus.Paused
         jobs.remove(task.key)?.cancel()
         persist()
@@ -443,6 +484,7 @@ object Downloads {
 
     fun resume(task: DownloadTask) {
         if (task.status != DownloadStatus.Paused && task.status != DownloadStatus.Failed) return
+        wifiPausedKeys.remove(task.key)
         // Keep the partial files: the transfer resumes from the bytes on
         // disk instead of starting the whole download over.
         task.error = null
@@ -452,6 +494,7 @@ object Downloads {
     }
 
     fun remove(task: DownloadTask) {
+        wifiPausedKeys.remove(task.key)
         jobs.remove(task.key)?.cancel()
         tasks.remove(task)
         deleteWork(task)
@@ -492,10 +535,8 @@ object Downloads {
 
     private fun pump() {
         synchronized(pumpLock) {
-            if (DownloadSettings.wifiOnly && NetworkSpeed.isOnMobileData()) {
-                return
-            }
-            while (jobs.size < MAX_ACTIVE) {
+            val blocked = DownloadSettings.wifiOnly && NetworkSpeed.isOnMobileData()
+            while (!blocked && jobs.size < MAX_ACTIVE) {
                 val next = tasks.firstOrNull { it.status == DownloadStatus.Queued } ?: break
                 next.status = DownloadStatus.Downloading
                 val job = scope.launch(start = CoroutineStart.LAZY) { execute(next) }

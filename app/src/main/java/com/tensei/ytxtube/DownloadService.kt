@@ -98,7 +98,7 @@ class DownloadService : Service() {
         fun sync(context: Context?) {
             val ctx = context ?: return
             runCatching {
-                if (Downloads.busy && !Downloads.timedOut) {
+                if (Downloads.serviceActive && !Downloads.timedOut) {
                     ContextCompat.startForegroundService(ctx, Intent(ctx, DownloadService::class.java))
                 } else {
                     ctx.stopService(Intent(ctx, DownloadService::class.java))

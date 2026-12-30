@@ -46,7 +46,13 @@ object PlaybackBandwidth {
         synchronized(this) {
             meter?.let { return it }
             val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            val stored = prefs.getLong(KEY_ESTIMATE_BPS, 0L)
+            // Defensive: a backup imported by an older build may have
+            // stored this Long as an Int; getLong would crash every launch.
+            val rawStored = prefs.all[KEY_ESTIMATE_BPS]
+            val stored = (rawStored as? Number)?.toLong() ?: 0L
+            if (rawStored is Int) {
+                prefs.edit().putLong(KEY_ESTIMATE_BPS, stored).apply()
+            }
             val initial = if (stored > 0L) {
                 stored.coerceIn(MIN_INITIAL_BPS, MAX_INITIAL_BPS)
             } else {

@@ -836,8 +836,9 @@ object StreamSelection {
         val videoMode = QualityPreference.videoQualityMode
         chosen = chosen ?: if (
             QualityPreference.mobileCapEnabled && NetworkSpeed.isOnMobileData() &&
-            videoMode != PlaybackQualityMode.SPECIFIC
-        ) 480 else null
+            videoMode != PlaybackQualityMode.SPECIFIC &&
+            videoMode != PlaybackQualityMode.HIGH
+        ) SmartQualitySettings.mobileMaxHeight else null
         val candidates = usableVideos(info, hdr)
         val video = when {
             chosen != null -> {
@@ -865,7 +866,7 @@ object StreamSelection {
             else -> {
                 val budget = NetworkSpeed.sustainableKbps()
                 candidates
-                    .filter { it.fitsKbps(budget) }
+                    .filter { it.tier() <= NetworkSpeed.currentCapHeight() && it.fitsKbps(budget) }
                     .maxWithOrNull(videoOrder(hdr, ::formatRank))
                     ?: candidates.minWithOrNull(lowestFirst(::formatRank))
             }
@@ -899,7 +900,7 @@ object StreamSelection {
             }
             else -> {
                 val budget = NetworkSpeed.sustainableKbps()
-                muxedCandidates.filter { it.fitsKbps(budget) }
+                muxedCandidates.filter { it.tier() <= NetworkSpeed.currentCapHeight() && it.fitsKbps(budget) }
                     .maxWithOrNull(videoOrder(hdr, ::formatRank))
                     ?: muxedCandidates.minWithOrNull(lowestFirst(::formatRank))
             }
@@ -973,8 +974,9 @@ object StreamSelection {
         // so Shorts started on the heaviest rendition on mobile data).
         val chosen = QualityPreference.height ?: if (
             QualityPreference.mobileCapEnabled && NetworkSpeed.isOnMobileData() &&
-            QualityPreference.shortsQualityMode != PlaybackQualityMode.SPECIFIC
-        ) 480 else null
+            QualityPreference.shortsQualityMode != PlaybackQualityMode.SPECIFIC &&
+            QualityPreference.shortsQualityMode != PlaybackQualityMode.HIGH
+        ) SmartQualitySettings.mobileMaxHeight else null
         val hdr = QualityPreference.effectiveHdr
         fun order(): Comparator<VideoStream> =
             compareBy<VideoStream> { it.tier() }
@@ -1019,7 +1021,7 @@ object StreamSelection {
                 // Auto: cap at 1080p. A phone screen gains nothing from
                 // 1440p/2160p Shorts, but the first frame waits on it.
                 val budget = NetworkSpeed.sustainableKbps()
-                candidates.filter { it.tier() <= 1080 && it.fitsKbps(budget) }.maxWithOrNull(order())
+                candidates.filter { it.tier() <= minOf(1080, NetworkSpeed.currentCapHeight()) && it.fitsKbps(budget) }.maxWithOrNull(order())
                     ?: candidates.minWithOrNull(lowest())
             }
         }
@@ -1052,7 +1054,7 @@ object StreamSelection {
             }
             else -> {
                 val budget = NetworkSpeed.sustainableKbps()
-                muxedCandidates.filter { it.fitsKbps(budget) }.maxWithOrNull(muxedOrder())
+                muxedCandidates.filter { it.tier() <= NetworkSpeed.currentCapHeight() && it.fitsKbps(budget) }.maxWithOrNull(muxedOrder())
                     ?: muxedCandidates.minWithOrNull(lowest())
             }
         }

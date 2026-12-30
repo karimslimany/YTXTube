@@ -386,12 +386,17 @@ private class StreamRecoverer(
         // decoder/renderer failures (#34 — with decoder fallback enabled the
         // rebuilt player retries on a working decoder instead of freezing
         // the picture while the audio carries on).
-        // PlaybackException decoder/renderer error codes live in the 3000 range.
-        val isDecoderError = error.errorCode in 3000..3999
+        // Decoder/renderer codes are 4001-4006; 3001-3004 are parsing
+        // errors, which need re-extraction, not a decoder rebuild.
+        val isDecoderError = error.errorCode in DECODER_ERRORS
         val recoverable = error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ||
             error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
             error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
             error.errorCode == PlaybackException.ERROR_CODE_IO_UNSPECIFIED ||
+            error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED ||
+            error.errorCode == PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED ||
+            error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED ||
+            error.errorCode == PlaybackException.ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED ||
             isDecoderError
         if (!recoverable) return
         val item = player.currentMediaItem ?: return
@@ -421,7 +426,7 @@ private class StreamRecoverer(
 
                 if (player.currentMediaItem?.mediaId != id || player.playerError == null) return@post
                 result
-                    .onSuccess { resume(item, position) }
+                    .onSuccess { resume(item, position, isDecoderError) }
                     .onFailure {
                         Log.w("YTXTube", "re-extracting $id failed", it)
                         StreamRecovery.failed = id to YouTube.friendlyError(it)
@@ -434,7 +439,30 @@ private class StreamRecoverer(
 
 
 
-    private fun resume(item: MediaItem, positionMs: Long) {
+    private var paramsBeforeDowngrade: androidx.media3.common.TrackSelectionParameters? = null
+    private var cappedId: String? = null
+
+    override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+        val saved = paramsBeforeDowngrade ?: return
+        if (mediaItem?.mediaId != cappedId) {
+            player.trackSelectionParameters = saved
+            paramsBeforeDowngrade = null
+            cappedId = null
+        }
+    }
+
+    private fun resume(item: MediaItem, positionMs: Long, downgrade: Boolean) {
+        if (downgrade) {
+            // Retry below the rendition the decoder choked on; restored
+            // when playback moves to another video.
+            if (paramsBeforeDowngrade == null) {
+                paramsBeforeDowngrade = player.trackSelectionParameters
+            }
+            cappedId = item.mediaId
+            player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                .setMaxVideoSize(854, 480)
+                .build()
+        }
         val index = player.currentMediaItemIndex
         player.addMediaSource(index + 1, sources.createMediaSource(item))
         player.removeMediaItem(index)
@@ -445,6 +473,14 @@ private class StreamRecoverer(
     private companion object {
         const val PROGRESS_MS = 30_000L
         const val MAX_ATTEMPTS = 3
+        val DECODER_ERRORS = setOf(
+            PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
+            PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED,
+            PlaybackException.ERROR_CODE_DECODING_FAILED,
+            PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES,
+            PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED,
+            PlaybackException.ERROR_CODE_DECODING_RESOURCES_RECLAIMED,
+        )
     }
 }
 
@@ -643,10 +679,11 @@ private class YouTubeMediaSourceFactory(context: Context) : MediaSource.Factory 
         // speed, which on cellular reports far below the real throughput and pinned
         // Auto at 360p/480p. Only the user's own caps bound it now: the 480p
         // mobile-data toggle, otherwise the best tier.
-        val maxTier = if (
-            QualityPreference.mobileCapEnabled && NetworkSpeed.isOnMobileData() &&
-            QualityPreference.videoQualityMode != PlaybackQualityMode.HIGH
-        ) 480 else 2160
+        val maxTier = if (QualityPreference.videoQualityMode == PlaybackQualityMode.HIGH) {
+            2160
+        } else {
+            NetworkSpeed.currentCapHeight()
+        }
         val ladder = StreamSelection.autoLadder(info, maxTier)
         val manifests = ladder.mapNotNull { stream ->
             runCatching {

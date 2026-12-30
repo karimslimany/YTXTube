@@ -44,10 +44,14 @@ object NewVideoAlerts {
     var enabled by mutableStateOf(true)
         private set
 
-    fun init(context: Context) {
+    fun init(context: Context, reschedule: Boolean = true) {
         prefs = context.getSharedPreferences("new_video_alerts", Context.MODE_PRIVATE)
         enabled = prefs?.getBoolean("enabled", true) != false
-        if (enabled) schedule(context)
+        // The receiver must never reschedule: setInexactRepeating with the
+        // same PendingIntent replaces the alarm and resets its first fire
+        // to +60s, so the 6-hour interval was never reached (check ran
+        // about every minute).
+        if (enabled && reschedule) schedule(context)
     }
 
     fun setEnabled(context: Context, on: Boolean) {
@@ -120,7 +124,7 @@ class NewVideoReceiver : android.content.BroadcastReceiver() {
         val pending = goAsync()
         kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
             try {
-                NewVideoAlerts.init(context)
+                NewVideoAlerts.init(context, reschedule = false)
                 Account.init(context)
                 NewVideoAlerts.check(context)
             } finally {
@@ -133,25 +137,28 @@ class NewVideoReceiver : android.content.BroadcastReceiver() {
 /** Export/import settings + local subscriptions/playlists as one JSON file.
  *  Account cookies are never included. */
 object SettingsBackup {
-    private val skip = setOf("account", "secure", "new_video_alerts", "session")
+    // Account/secure/session hold credentials; new_video_alerts is device
+    // state; playback_bandwidth is this device's measured estimate;
+    // watch/search history are encrypted with a device Keystore key, so a
+    // copy from another device can never be decrypted here.
+    private val skip = setOf(
+        "account", "secure", "new_video_alerts", "session",
+        "playback_bandwidth", "watch_history", "search_history_prefs",
+    )
+
+    // Keys whose absolute path only makes sense on the exporting device.
+    private val skipKeys = setOf("custom_download_dir")
 
     fun export(context: Context): String {
-        val root = org.json.JSONObject()
+        val files = mutableMapOf<String, Map<String, Any?>>()
         val dir = java.io.File(context.applicationInfo.dataDir, "shared_prefs")
         dir.listFiles()?.filter { it.extension == "xml" }?.forEach { file ->
             val name = file.nameWithoutExtension
             if (name in skip) return@forEach
-            val prefs = context.getSharedPreferences(name, Context.MODE_PRIVATE)
-            val obj = org.json.JSONObject()
-            prefs.all.forEach { (key, value) ->
-                when (value) {
-                    is String, is Boolean, is Int, is Long, is Float -> obj.put(key, value)
-                    is Set<*> -> obj.put(key, org.json.JSONArray(value.map { it.toString() }))
-                }
-            }
-            root.put(name, obj)
+            files[name] = context.getSharedPreferences(name, Context.MODE_PRIVATE).all
+                .filterKeys { it !in skipKeys }
         }
-        return root.toString(2)
+        return encode(files)
     }
 
     fun import(context: Context, text: String): Boolean = runCatching {
@@ -160,24 +167,94 @@ object SettingsBackup {
             // A crafted backup must not name a prefs file outside shared_prefs.
             if (name in skip || !name.matches(Regex("[A-Za-z0-9_-]+"))) return@forEach
             val obj = root.optJSONObject(name) ?: return@forEach
-            val edit = context.getSharedPreferences(name, Context.MODE_PRIVATE).edit()
+            val prefs = context.getSharedPreferences(name, Context.MODE_PRIVATE)
+            val edit = prefs.edit()
             obj.keys().forEach { key ->
-                when (val value = obj.get(key)) {
-                    is String -> edit.putString(key, value)
-                    is Boolean -> edit.putBoolean(key, value)
-                    is Int -> edit.putInt(key, value)
-                    is Long -> edit.putLong(key, value)
-                    is Double -> edit.putFloat(key, value.toFloat())
-                    is org.json.JSONArray -> edit.putStringSet(
-                        key,
-                        (0 until value.length()).map { value.optString(it) }.toSet(),
-                    )
+                if (key in skipKeys) return@forEach
+                // One bad entry must not abort (or poison) the whole import.
+                runCatching {
+                    when (val value = decode(name, key, obj.get(key), prefs.all[key])) {
+                        is String -> edit.putString(key, value)
+                        is Boolean -> edit.putBoolean(key, value)
+                        is Int -> edit.putInt(key, value)
+                        is Long -> edit.putLong(key, value)
+                        is Float -> edit.putFloat(key, value)
+                        is Set<*> -> edit.putStringSet(key, value.map { it.toString() }.toSet())
+                    }
                 }
             }
             edit.apply()
         }
         true
     }.getOrDefault(false)
+
+    /**
+     * Typed encoding: every value is wrapped as {"t": type, "v": value},
+     * with Long/Float as strings. Plain JSON numbers lose their type —
+     * a small Long or a whole Float (speed 1.0) comes back as Integer and
+     * the next getLong/getFloat throws ClassCastException on every launch.
+     */
+    internal fun encode(files: Map<String, Map<String, Any?>>): String {
+        val root = org.json.JSONObject()
+        files.forEach { (name, values) ->
+            val obj = org.json.JSONObject()
+            values.forEach { (key, value) ->
+                val wrapped = when (value) {
+                    is String -> org.json.JSONObject().put("t", "string").put("v", value)
+                    is Boolean -> org.json.JSONObject().put("t", "boolean").put("v", value)
+                    is Int -> org.json.JSONObject().put("t", "int").put("v", value)
+                    is Long -> org.json.JSONObject().put("t", "long").put("v", value.toString())
+                    is Float -> org.json.JSONObject().put("t", "float").put("v", value.toString())
+                    is Set<*> -> org.json.JSONObject().put("t", "set")
+                        .put("v", org.json.JSONArray(value.map { it.toString() }))
+                    else -> null
+                }
+                if (wrapped != null) obj.put(key, wrapped)
+            }
+            root.put(name, obj)
+        }
+        return root.toString(2)
+    }
+
+    /** Inverse of [encode]; also accepts legacy untyped backups. */
+    internal fun decode(file: String, key: String, raw: Any?, existing: Any?): Any? {
+        if (raw is org.json.JSONObject) {
+            val v = raw.opt("v") ?: return null
+            return when (raw.optString("t")) {
+                "string" -> v as? String
+                "boolean" -> v as? Boolean
+                "int" -> (v as? Number)?.toInt()
+                "long" -> v.toString().toLongOrNull()
+                "float" -> v.toString().toFloatOrNull()
+                "set" -> (v as? org.json.JSONArray)?.let { arr ->
+                    (0 until arr.length()).map { arr.optString(it) }.toSet()
+                }
+                else -> null
+            }
+        }
+        // Legacy backup: a whole JSON number is ambiguous (Int, small Long
+        // or whole Float). Resolve by the type already on this device,
+        // then by the app's known Long/Float keys, then as written.
+        if (raw is Number) {
+            val target = when {
+                existing is Long || existing is Float || existing is Int -> existing
+                file == "playback_bandwidth" && key == "estimate_bps" -> 0L
+                file == "playback" && (key == "speed_saved" || key.startsWith("channel_speed_")) -> 0f
+                else -> null
+            }
+            return when (target) {
+                is Long -> raw.toLong()
+                is Float -> raw.toFloat()
+                is Int -> raw.toInt()
+                else -> if (raw is Double) raw.toFloat() else raw
+            }
+        }
+        return when (raw) {
+            is String, is Boolean -> raw
+            is org.json.JSONArray -> (0 until raw.length()).map { raw.optString(it) }.toSet()
+            else -> null
+        }
+    }
 }
 
 /** Persisted Play Next queue, restored after exit/restart. */
