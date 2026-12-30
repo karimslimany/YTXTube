@@ -1,7 +1,5 @@
 package com.tensei.ytxtube
 
-import androidx.compose.foundation.clickable
-
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -21,8 +19,8 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.TextButton
 import androidx.compose.ui.platform.LocalContext
-
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
