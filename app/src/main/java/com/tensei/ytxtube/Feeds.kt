@@ -274,6 +274,8 @@ fun FeedList(
     /** When non-empty, a YouTube-style Shorts shelf is woven into the list. */
     shortsShelf: List<VideoItem> = emptyList(),
     onOpenShort: (VideoItem) -> Unit = {},
+    /** Home only: also fetch community posts from channels. */
+    channelPosts: Boolean = false,
 ) {
     val c = MaterialTheme.colorScheme
     val hiddenVersion = HiddenStore.version
@@ -288,6 +290,9 @@ fun FeedList(
         }
         else -> allFeedVideos
     }
+    val showPosts = channelPosts && category == "Home"
+    val fetched = rememberHomePosts(feed.generation, if (showPosts) listVideos else emptyList())
+    val feedPosts = if (showPosts) (feed.posts + fetched).distinctBy { it.id } else feed.posts
     val scope = rememberCoroutineScope()
     LaunchedEffect(listVideos, channelAvatarSeed) {
         ChannelAvatars.resolve(scope, listVideos, channelAvatarSeed)
@@ -362,7 +367,7 @@ fun FeedList(
             if (chunkIndex == 0 && shelfAt >= 0) {
                 item(key = "shorts_shelf", span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) { ShortsShelf(shortsShelf, onOpenShort) }
             }
-            feed.posts.getOrNull(postIndex)?.let { post ->
+            feedPosts.getOrNull(postIndex)?.let { post ->
                 postIndex++
                 item(key = "post-" + post.id, span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) { CommunityCard(post, onOpenVideo = onOpen) }
             }

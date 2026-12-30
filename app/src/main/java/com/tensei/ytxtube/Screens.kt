@@ -259,6 +259,7 @@ fun HomeScreen(
                 videos = filteredVideos,
                 filterScrollKey = activeFilter,
                 shortsShelf = if (activeFilter == HomeFilter.All) lib.home.shorts else emptyList(),
+                channelPosts = activeFilter == HomeFilter.All,
                 onOpenShort = onOpenShorts,
                 header = {
                     if (!signedIn) {
