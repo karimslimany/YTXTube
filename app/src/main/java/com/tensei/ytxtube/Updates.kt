@@ -400,6 +400,11 @@ class UpdateState(private val scope: CoroutineScope) {
         if (!update.apkUrl.startsWith("https://github.com/karimslimany/YTXTube/releases/download/")) {
             error("Untrusted update URL")
         }
+        // Fail closed: never install an APK that cannot be verified.
+        if (!update.sha256.matches(Regex("[0-9a-fA-F]{64}"))) {
+            error("Update has no published SHA-256 checksum")
+        }
+        val maxBytes = 150L * 1024 * 1024
         val dir = File(context.cacheDir, "updates").apply { mkdirs() }
         val target = File(dir, "Tubo.apk")
         if (target.exists()) target.delete()
@@ -437,6 +442,7 @@ class UpdateState(private val scope: CoroutineScope) {
                         while (input.read(buffer).also { read = it } > 0) {
                             output.write(buffer, 0, read)
                             done += read
+                            if (done > maxBytes) error("Update file is too large")
                             if (total > 0) {
                                 val p = (done.toFloat() / total).coerceIn(0f, 1f)
                                 val now = System.currentTimeMillis()
@@ -454,11 +460,9 @@ class UpdateState(private val scope: CoroutineScope) {
                 target.delete()
                 error("Download size mismatch")
             }
-            // Verify SHA-256 against the digest GitHub published for the
-            // release asset before the APK ever reaches the installer. When
-            // no digest is available, the size check above and the fixed
-            // github.com URL prefix are the available guards.
-            if (update.sha256.isNotBlank()) {
+            // Verify SHA-256 against the published digest before the APK
+            // ever reaches the installer.
+            run {
                 val actual = java.security.MessageDigest.getInstance("SHA-256").let { md ->
                     target.inputStream().use { input ->
                         val buf = ByteArray(64 * 1024)

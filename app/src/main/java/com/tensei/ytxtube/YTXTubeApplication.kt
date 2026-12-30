@@ -85,7 +85,8 @@ class YTXTubeApplication : Application(), ImageLoaderFactory {
         .okHttpClient { Net.imageClient }
         .memoryCache {
             val lowRam = runCatching {
-                getSystemService(android.app.ActivityManager::class.java)?.isLowRamDevice == true
+                val am = getSystemService(android.app.ActivityManager::class.java)
+                am?.isLowRamDevice == true || (am?.memoryClass ?: 512) <= 192
             }.getOrDefault(false)
             MemoryCache.Builder(this).maxSizePercent(if (lowRam) 0.15 else 0.25).build()
         }

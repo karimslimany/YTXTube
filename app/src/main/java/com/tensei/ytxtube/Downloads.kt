@@ -19,6 +19,7 @@ import androidx.compose.runtime.snapshots.SnapshotStateList
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
@@ -509,6 +510,7 @@ object Downloads {
 
     private suspend fun execute(task: DownloadTask) {
         var attempt = 0
+        val self = currentCoroutineContext()[Job]
         try {
             while (true) {
                 try {
@@ -531,6 +533,9 @@ object Downloads {
                 }
             }
         } catch (e: CancellationException) {
+            // A stale job must not pause a task that a newer job now owns.
+            val owner = jobs[task.key]
+            if (owner != null && owner != self) return
             if (task.status == DownloadStatus.Downloading || task.status == DownloadStatus.Processing) {
                 task.status = DownloadStatus.Paused
             }
@@ -540,7 +545,7 @@ object Downloads {
             task.status = DownloadStatus.Failed
             // Partial files stay on disk so Resume continues where it stopped.
         } finally {
-            jobs.remove(task.key)
+            if (self != null) jobs.remove(task.key, self)
             persist()
             pump()
         }

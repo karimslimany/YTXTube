@@ -15,8 +15,8 @@ android {
         applicationId = "com.tensei.ytxtube"
         minSdk = 24
         targetSdk = 36
-        versionCode = 2419
-        versionName = "2.3.6.64"
+        versionCode = 2420
+        versionName = "2.3.6.65"
     }
 
     signingConfigs {
@@ -161,9 +161,9 @@ dependencies {
     implementation("androidx.media3:media3-session:$media3")
 
     implementation("com.github.TeamNewPipe:NewPipeExtractor:v0.26.5")
-    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("com.squareup.okhttp3:okhttp:4.12.1")
     implementation("io.coil-kt:coil-compose:2.7.0")
-    implementation("com.google.guava:guava:33.3.1-android")
+    implementation("com.google.guava:guava:33.8.0-android")
 
 
     testImplementation("junit:junit:4.13.2")

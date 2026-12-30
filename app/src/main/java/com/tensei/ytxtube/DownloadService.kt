@@ -103,7 +103,7 @@ class DownloadService : Service() {
                 } else {
                     ctx.stopService(Intent(ctx, DownloadService::class.java))
                 }
-            }
+            }.onFailure { android.util.Log.w("DownloadService", "sync failed", it) }
         }
     }
 }
