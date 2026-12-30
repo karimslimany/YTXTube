@@ -430,6 +430,8 @@ fun ShortsScreen(
     LaunchedEffect(commentsOpen) { onCommentsOpenChange(commentsOpen) }
     var overlayWasPlaying by remember { mutableStateOf(false) }
     var scrubbing by remember { mutableStateOf(false) }
+    // Short id that already used its one error-recovery retry (item 6).
+    var errorRetriedId by remember { mutableStateOf<String?>(null) }
     var scrubPosition by remember { mutableLongStateOf(0L) }
 
     fun togglePlayback() {
@@ -474,8 +476,36 @@ fun ShortsScreen(
             }
 
             override fun onPlayerError(error: PlaybackException) {
-                loading = false
-                playError = error.message ?: "Playback failed."
+                // Shorts stream URLs expire fast: drop the cached extraction
+                // and rebuild this Short once from a fresh one instead of
+                // stopping on the error. One retry per Short, never a loop.
+                val failedId = exo.currentMediaItem?.mediaId
+                if (failedId.isNullOrBlank() || failedId == errorRetriedId) {
+                    loading = false
+                    playError = error.message ?: "Playback failed."
+                    return
+                }
+                errorRetriedId = failedId
+                loading = true
+                playError = null
+                scope.launch {
+                    val recovered = withContext(Dispatchers.IO) {
+                        StreamCache.invalidate(failedId)
+                        runCatching { StreamCache.getOrLoad(failedId) }.getOrNull()
+                    }
+                    // The user may have swiped away while re-extracting.
+                    if (exo.currentMediaItem?.mediaId != failedId) return@launch
+                    val source = recovered?.let { shortsSource(context, it, failedId) }
+                    if (source == null) {
+                        loading = false
+                        playError = error.message ?: "Playback failed."
+                        return@launch
+                    }
+                    info = recovered
+                    exo.setMediaSource(source)
+                    exo.prepare()
+                    exo.play()
+                }
             }
 
             override fun onTracksChanged(tracks: Tracks) {
@@ -518,6 +548,7 @@ fun ShortsScreen(
         menuOpen = false
         likeTouched = false
         commentsOpen = false
+        if (errorRetriedId != currentId) errorRetriedId = null
         comments.clearFor(currentId)
         scrubbing = false
 
@@ -589,19 +620,46 @@ fun ShortsScreen(
         current?.let { WatchHistory.recordShort(it) }
     }
 
-    // Resolve only the next Short while this one plays and hand it to Media3's
+    // Resolve the next Short(s) while this one plays and hand them to Media3's
     // preload manager. Preloading several ahead stole bandwidth from the playing
-    // Short and dragged its quality down; one slice is the whole head start.
-    // a swipe then adopts that wrapped source instead of rebuilding it. Keyed on
-    // the pager's TARGET page so the incoming Short is already buffered when
-    // the snap lands, not started after it.
+    // Short and dragged its quality down, so the count follows the network:
+    // two on Wi-Fi with a healthy estimate, one on mobile data / PowerSaver /
+    // low-RAM, and none on a very weak link, where every byte belongs to the
+    // Short on screen. Keyed on the pager's TARGET page so the incoming Short
+    // is already buffered when the snap lands, not started after it.
     LaunchedEffect(feed.videos, targetPage) {
-        val upcoming = feed.videos.drop(targetPage + 1).take(1)
+        val sustainable = NetworkSpeed.sustainableKbps()
+        val preloadCount = when {
+            sustainable < 800 -> 0
+            PowerSaver.active || DeviceMemory.isLowRam -> 1
+            !NetworkSpeed.isOnMobileData() && sustainable >= 2_500 -> 2
+            else -> 1
+        }
+        val upcoming = feed.videos.drop(targetPage + 1).take(preloadCount)
         val keep = upcoming.mapTo(HashSet()) { it.id }
         feed.videos.getOrNull(targetPage)?.let { keep.add(it.id) }
         preload.setCurrentPlayingIndex(targetPage)
         preload.keepOnly(keep)
         if (upcoming.isEmpty()) return@LaunchedEffect
+
+        // Do not steal the network from the current Short while it is still
+        // buffering: start resolving the next one only once this one is
+        // READY with ~3s buffered ahead (or fully buffered). If it never
+        // settles, skip the head start instead of competing with playback;
+        // swiping cancels this effect and the next page re-evaluates.
+        val currentTargetId = feed.videos.getOrNull(targetPage)?.id
+        var waitedMs = 0
+        while (waitedMs < 20_000) {
+            val aheadMs = exo.bufferedPosition - exo.currentPosition
+            val fullyBuffered = exo.duration > 0 && exo.bufferedPosition >= exo.duration - 500
+            if (exo.currentMediaItem?.mediaId == currentTargetId &&
+                exo.playbackState == Player.STATE_READY &&
+                (aheadMs >= 3_000 || fullyBuffered)
+            ) break
+            delay(250)
+            waitedMs += 250
+        }
+        if (exo.playbackState != Player.STATE_READY) return@LaunchedEffect
 
         withContext(Dispatchers.IO) { upcoming.forEach { StreamCache.prefetch(it.id) } }
         upcoming.forEachIndexed { index, item ->
@@ -1794,17 +1852,43 @@ private fun ShortsVideo(player: ExoPlayer, modifier: Modifier = Modifier) {
  */
 @OptIn(UnstableApi::class)
 private class ShortsPreloader(context: Context) {
+    // Buffer and ABR follow the transport actually carrying traffic and the
+    // measured estimate at build time. A fixed 4-15s/24MB with an 0.85
+    // bandwidth fraction picked renditions a weak 4G link could not feed and
+    // drained on every dip; Wi-Fi keeps the confirmed full-quality behaviour.
+    private val onMobileData = NetworkSpeed.isOnMobileData()
+    private val weakLink = NetworkSpeed.sustainableKbps() < 1_500
     private val loadControl = DefaultLoadControl.Builder()
         .setAllocator(DefaultAllocator(true, 64 * 1024))
         .setBufferDurationsMs(
-            4_000,
-            15_000,
-            300,
-            800,
+            // min, max, bufferForPlayback, bufferForPlaybackAfterRebuffer
+            when {
+                weakLink -> 3_000
+                !onMobileData -> 6_000
+                else -> 4_000
+            },
+            when {
+                DeviceMemory.isLowRam || weakLink -> 12_000
+                !onMobileData -> 25_000
+                else -> 15_000
+            },
+            if (weakLink) 500 else 300,
+            when {
+                weakLink -> 1_500
+                onMobileData -> 1_000
+                else -> 800
+            },
         )
         .setBackBuffer(2_000, true)
         .setPrioritizeTimeOverSizeThresholds(true)
-        .setTargetBufferBytes(24 * 1024 * 1024)
+        .setTargetBufferBytes(
+            when {
+                DeviceMemory.isLowRam -> 16 * 1024 * 1024
+                weakLink -> 20 * 1024 * 1024
+                !onMobileData -> 40 * 1024 * 1024
+                else -> 24 * 1024 * 1024
+            },
+        )
         .build()
 
     @Volatile
@@ -1833,7 +1917,14 @@ private class ShortsPreloader(context: Context) {
             .setTrackSelector(
                 DefaultTrackSelector(
                     context,
-                    AdaptiveTrackSelection.Factory(1_000, 20_000, 15_000, 0.85f),
+                    // Cellular: trust less of the estimate (0.70) and drop
+                    // quality sooner under pressure, so a weak link settles
+                    // instead of buffering. Wi-Fi keeps the confirmed tuning.
+                    if (onMobileData) {
+                        AdaptiveTrackSelection.Factory(2_000, 8_000, 5_000, 0.70f)
+                    } else {
+                        AdaptiveTrackSelection.Factory(1_000, 20_000, 15_000, 0.85f)
+                    },
                 ).apply {
                     setParameters(
                         buildUponParameters()
@@ -1973,7 +2064,13 @@ private fun shortsSource(context: Context, info: StreamInfo, mediaId: String): M
         val maxTier = if (mode == PlaybackQualityMode.HIGH) {
             2160
         } else {
-            minOf(1080, NetworkSpeed.currentCapHeight())
+            // Auto on a very weak mobile link: do not even offer tiers the
+            // measured estimate cannot feed. The confirmed caps stand —
+            // Wi-Fi full quality, mobile 480p while its toggle is on.
+            val speedCap = if (NetworkSpeed.isOnMobileData() &&
+                NetworkSpeed.sustainableKbps() < 1_500
+            ) 480 else 1080
+            minOf(1080, NetworkSpeed.currentCapHeight(), speedCap)
         }
         val ladder = StreamSelection.autoLadder(info, maxTier)
         val manifests = ladder.mapNotNull { stream ->
