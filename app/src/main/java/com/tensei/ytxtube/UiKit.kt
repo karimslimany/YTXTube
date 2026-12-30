@@ -16,6 +16,21 @@ import androidx.compose.material.icons.rounded.ThumbDown
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.material.icons.outlined.Comment
+import androidx.compose.material.icons.outlined.Reply
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.material.icons.rounded.Send
+import kotlinx.coroutines.launch
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.IconButton
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -646,6 +661,7 @@ fun CommunityCard(post: CommunityPost, modifier: Modifier = Modifier) {
     var disliked by remember(post.id) { mutableStateOf(false) }
     var expanded by remember(post.id) { mutableStateOf(false) }
     var menuOpen by remember(post.id) { mutableStateOf(false) }
+    var showComments by remember(post.id) { mutableStateOf(false) }
     val postUrl = "https://www.youtube.com/post/${post.id}"
 
     Column(
@@ -759,7 +775,7 @@ fun CommunityCard(post: CommunityPost, modifier: Modifier = Modifier) {
             )
         }
 
-        // YouTube-style action bar: Like + count | Dislike | --- | Share | Comment
+        // Action bar matching 15834.jpeg + same Flourish.Pop animation as video
         Spacer(Modifier.height(12.dp))
         Row(
             modifier = Modifier
@@ -770,25 +786,27 @@ fun CommunityCard(post: CommunityPost, modifier: Modifier = Modifier) {
             Row(
                 modifier = Modifier
                     .clip(RoundedCornerShape(50))
-                    .clickable {
+                    .pressable {
                         liked = !liked
                         if (liked) disliked = false
                     }
                     .padding(vertical = 4.dp, horizontal = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(
+                FlourishIcon(
                     if (liked) Icons.Rounded.ThumbUp else Icons.Outlined.ThumbUp,
-                    contentDescription = "Like",
-                    tint = c.onSurface,
-                    modifier = Modifier.size(22.dp),
+                    "Like",
+                    active = liked,
+                    kind = Flourish.Pop,
+                    tint = if (liked) c.primary else c.onSurface,
+                    size = 22.dp,
                 )
                 val baseLikes = post.likes?.takeIf { it.isNotBlank() }
                 if (baseLikes != null || liked) {
                     Spacer(Modifier.width(8.dp))
                     Text(
                         baseLikes ?: "1",
-                        color = c.onSurface,
+                        color = if (liked) c.primary else c.onSurface,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Medium,
                     )
@@ -797,26 +815,32 @@ fun CommunityCard(post: CommunityPost, modifier: Modifier = Modifier) {
 
             Spacer(Modifier.width(24.dp))
 
-            Icon(
-                if (disliked) Icons.Rounded.ThumbDown else Icons.Outlined.ThumbDown,
-                contentDescription = "Dislike",
-                tint = c.onSurface,
-                modifier = Modifier
-                    .size(22.dp)
-                    .clickable {
-                        disliked = !disliked
-                        if (disliked) liked = false
-                    },
-            )
+            Box(
+                Modifier.pressable {
+                    disliked = !disliked
+                    if (disliked) liked = false
+                },
+            ) {
+                FlourishIcon(
+                    if (disliked) Icons.Rounded.ThumbDown else Icons.Outlined.ThumbDown,
+                    "Dislike",
+                    active = disliked,
+                    kind = Flourish.Pop,
+                    tint = if (disliked) c.primary else c.onSurface,
+                    size = 22.dp,
+                )
+            }
 
             Spacer(Modifier.weight(1f))
 
+            // Outlined curved share arrow matching 15834.jpeg
             Icon(
-                Icons.Rounded.Share,
+                Icons.Outlined.Reply,
                 contentDescription = "Share",
                 tint = c.onSurface,
                 modifier = Modifier
-                    .size(22.dp)
+                    .size(24.dp)
+                    .graphicsLayer { scaleX = -1f }
                     .clickable {
                         val send = Intent(Intent.ACTION_SEND).apply {
                             type = "text/plain"
@@ -826,17 +850,16 @@ fun CommunityCard(post: CommunityPost, modifier: Modifier = Modifier) {
                     },
             )
 
-            Spacer(Modifier.width(24.dp))
+            Spacer(Modifier.width(22.dp))
 
+            // Outlined bubble with 2 lines matching 15834.jpeg
             Icon(
-                Icons.Outlined.ChatBubbleOutline,
+                Icons.Outlined.Comment,
                 contentDescription = "Comments",
                 tint = c.onSurface,
                 modifier = Modifier
                     .size(22.dp)
-                    .clickable {
-                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(postUrl)))
-                    },
+                    .clickable { showComments = true },
             )
         }
 
@@ -847,6 +870,151 @@ fun CommunityCard(post: CommunityPost, modifier: Modifier = Modifier) {
                 .height(1.dp)
                 .background(c.outlineVariant.copy(alpha = 0.25f)),
         )
+    }
+    if (showComments) {
+        PostCommentsSheet(
+            post = post,
+            postUrl = postUrl,
+            onDismiss = { showComments = false },
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PostCommentsSheet(
+    post: CommunityPost,
+    postUrl: String,
+    onDismiss: () -> Unit,
+) {
+    val c = MaterialTheme.colorScheme
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var draft by remember { mutableStateOf("") }
+    var loading by remember(post.id) { mutableStateOf(true) }
+    var items by remember(post.id) { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
+    var notice by remember(post.id) { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(post.id) {
+        loading = true
+        notice = null
+        val loaded = try {
+            val root = InnerTube.postAny(
+                "browse",
+                org.json.JSONObject()
+                    .put("browseId", "FEcomment_inbox")
+                    .put("params", post.id),
+            )
+            val found = mutableListOf<Pair<String, String>>()
+            root.walk { key, obj ->
+                if (key == "commentRenderer" || key == "commentViewModel") {
+                    val author = obj.text("authorText").orEmpty().ifBlank { obj.optString("authorDisplayName") }
+                    val text = obj.text("contentText").orEmpty()
+                        .ifBlank { obj.optJSONObject("content")?.optString("content").orEmpty() }
+                    if (text.isNotBlank()) found += (author.ifBlank { "Comment" } to text)
+                }
+            }
+            found.distinct().take(40)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            emptyList()
+        }
+        items = loaded
+        if (loaded.isEmpty()) notice = "Comments for this post are unavailable right now."
+        loading = false
+    }
+
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 24.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "Post comments",
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = c.onSurface,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(
+                    onClick = {
+                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(postUrl)))
+                    },
+                ) { Text("YouTube") }
+            }
+            Spacer(Modifier.height(8.dp))
+            when {
+                loading -> Box(
+                    Modifier.fillMaxWidth().padding(vertical = 28.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    CircularProgressIndicator(strokeWidth = 3.dp, modifier = Modifier.size(26.dp))
+                }
+                items.isEmpty() -> Text(
+                    notice ?: "No comments yet.",
+                    color = c.onSurfaceVariant,
+                    fontSize = 14.sp,
+                    modifier = Modifier.padding(vertical = 18.dp),
+                )
+                else -> Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 340.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    items.forEach { (author, text) ->
+                        Column {
+                            Text(author, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = c.onSurface)
+                            Spacer(Modifier.height(2.dp))
+                            LinkifiedText(text = text, fontSize = 14.sp, lineHeight = 20.sp)
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedTextField(
+                    value = draft,
+                    onValueChange = { draft = it },
+                    placeholder = { Text("Add a comment...") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                )
+                IconButton(
+                    enabled = draft.isNotBlank(),
+                    onClick = {
+                        val text = draft.trim()
+                        draft = ""
+                        val me = Account.profile?.name ?: "You"
+                        items = listOf(me to text) + items
+                        notice = null
+                        scope.launch {
+                            try {
+                                CommentPosting.comment(post.id, text)
+                            } catch (e: kotlinx.coroutines.CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                notice = e.message ?: "Posted locally only; open on YouTube to sync."
+                            }
+                        }
+                    },
+                ) {
+                    Icon(Icons.Rounded.Send, contentDescription = "Send")
+                }
+            }
+        }
     }
 }
 
