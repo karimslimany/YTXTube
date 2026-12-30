@@ -96,6 +96,7 @@ object CommentPosting {
     }
 
     suspend fun setLiked(videoId: String, commentId: String, liked: Boolean) = withContext(Dispatchers.IO) {
+        Account.refreshConfigIfStale()
         val action = lock.withLock {
             val vp = getOrCreate(videoId)
             if (!vp.started) loadFirstPage(videoId, vp)
@@ -117,7 +118,7 @@ object CommentPosting {
             }
             val (likeAction, unlikeAction) = vp.like[commentId] ?: (null to null)
             if (liked) likeAction else unlikeAction
-        } ?: throw IOException("Couldn't find that comment to like. Try again.")
+        } ?: throw IOException("Couldn't find like action for this comment. Scroll comments and try again.")
         InnerTube.post("comment/perform_comment_action", JSONObject().put("actions", JSONArray().put(action)))
         Unit
     }

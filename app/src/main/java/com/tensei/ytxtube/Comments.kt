@@ -141,19 +141,41 @@ class CommentsState(private val scope: CoroutineScope) {
 
     fun toggleLike(comment: Comment, onError: (String) -> Unit) {
         val id = videoId ?: return
+        if (!Account.signedIn) {
+            onError("Sign in to like comments.")
+            return
+        }
+        if (comment.id.startsWith("local-")) {
+            onError("Refresh comments before liking a new comment.")
+            return
+        }
         val now = liked[comment.id] != true
         liked[comment.id] = now
+        if (now) disliked[comment.id] = false
         scope.launch {
             runCatching { CommentPosting.setLiked(id, comment.id, now) }
-                .onFailure { liked[comment.id] = !now; onError(it.message ?: "Couldn't like that comment.") }
+                .onFailure { e ->
+                    liked[comment.id] = !now
+                    onError(likeErrorMessage(e))
+                }
         }
+    }
+
+    private fun likeErrorMessage(e: Throwable): String = when (e) {
+        is SessionRejectedException ->
+            "YouTube rejected the session. Sign out and sign in again."
+        is NotSignedInException ->
+            "Sign in to like comments."
+        else -> e.message?.takeIf { it.isNotBlank() }
+            ?: "Couldn't like that comment. Try again."
     }
     val disliked = mutableStateMapOf<String, Boolean>()
 
     fun toggleDislike(comment: Comment) {
+        // No comment-dislike API in this client: visual state only, and it
+        // must not clear a real like on the server.
         val now = disliked[comment.id] != true
         disliked[comment.id] = now
-        if (now) liked[comment.id] = false
     }
 
     fun deleteComment(comment: Comment, onError: (String) -> Unit) {
@@ -271,7 +293,7 @@ class CommentsState(private val scope: CoroutineScope) {
         if (loading) return
         loading = true
         job = scope.launch {
-            runCatching { if (post != null) CommentFeed.postMore(page) else CommentFeed.more(page) }
+            runCatching { if (post != null) CommentFeed.postMore(page, post?.id) else CommentFeed.more(page, id) }
                 .onSuccess { more ->
                     if (videoId != id) return@onSuccess
 
@@ -291,7 +313,7 @@ class CommentsState(private val scope: CoroutineScope) {
         if (repliesLoading[comment.id] == true || replies.containsKey(comment.id)) return
         repliesLoading[comment.id] = true
         scope.launch {
-            runCatching { CommentFeed.more(page) }
+            runCatching { CommentFeed.more(page, id) }
                 .onSuccess { if (videoId == id) { replies[comment.id] = it.comments; arrived(it.comments) } }
             repliesLoading.remove(comment.id)
         }
@@ -791,7 +813,7 @@ private fun CommentRow(
                         if (isLiked) "Unlike" else "Like",
                         active = isLiked, kind = Flourish.Pop, tint = likeTint, size = 16.dp,
                     )
-                    val count = comment.likes + if (isLiked) 1 else 0
+                    val count = (comment.likes + if (isLiked) 1 else 0).coerceAtLeast(0)
                     if (count > 0) {
                         Spacer(Modifier.width(5.dp))
                         Text(formatCount(count.toLong()), color = likeTint, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)

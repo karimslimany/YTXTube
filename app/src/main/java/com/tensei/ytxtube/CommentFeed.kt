@@ -34,12 +34,17 @@ object CommentFeed {
         }
 
         val start = token ?: return@withContext CommentsPage(emptyList(), total = -1, disabled = true, next = null)
-        parsePage(InnerTube.postAny("next", JSONObject().put("continuation", start)))
+        val page = InnerTube.postAny("next", JSONObject().put("continuation", start))
+        // Same JSON the list is built from, so like/reply actions are already known.
+        CommentPosting.seed(videoId, page)
+        parsePage(page)
     }
 
 
-    suspend fun more(token: String): CommentsPage = withContext(Dispatchers.IO) {
-        parsePage(InnerTube.postAny("next", JSONObject().put("continuation", token)))
+    suspend fun more(token: String, videoId: String? = null): CommentsPage = withContext(Dispatchers.IO) {
+        val page = InnerTube.postAny("next", JSONObject().put("continuation", token))
+        if (videoId != null) CommentPosting.seed(videoId, page)
+        parsePage(page)
     }
 
     /** Post comments live on the post detail page, not the video comments path. */
@@ -74,8 +79,9 @@ object CommentFeed {
         parsePage(page)
     }
 
-    suspend fun postMore(token: String): CommentsPage = withContext(Dispatchers.IO) {
+    suspend fun postMore(token: String, postId: String? = null): CommentsPage = withContext(Dispatchers.IO) {
         val page = InnerTube.postAny("browse", JSONObject().put("continuation", token))
+        if (postId != null) CommentPosting.seed(postId, page)
         parsePage(page)
     }
 
@@ -129,19 +135,32 @@ object CommentFeed {
         val toolbar = entity.optJSONObject("toolbar")
         val state = entities[vm.optString("toolbarStateKey")]?.optJSONObject("engagementToolbarStateEntityPayload")
         val replyCount = toolbar?.optString("replyCount")?.let { InnerTube.parseViews(it) }?.takeIf { it > 0 }?.toInt() ?: 0
+        // likes is always the not-liked base; the row adds 1 when liked, so a
+        // pre-liked comment must not carry its own +1 inside the base.
+        val serverLiked = state?.optString("likeState") == "TOOLBAR_LIKE_STATE_LIKED"
+        val notLiked = toolbar?.optString("likeCountNotliked")
+            ?.let { InnerTube.parseViews(it) }?.takeIf { it >= 0 }?.toInt()
+        val likedCount = toolbar?.optString("likeCountLiked")
+            ?.let { InnerTube.parseViews(it) }?.takeIf { it >= 0 }?.toInt()
+        val likesBase = when {
+            notLiked != null -> notLiked
+            likedCount != null && serverLiked -> (likedCount - 1).coerceAtLeast(0)
+            likedCount != null -> likedCount
+            else -> 0
+        }
         return Comment(
             id = props.optString("commentId").ifBlank { vm.optString("commentId") }.ifBlank { return null },
             author = author?.optString("displayName").orEmpty(),
             channelId = author?.optString("channelId")?.takeIf { it.startsWith("UC") },
             avatar = author?.optString("avatarThumbnailUrl")?.ifBlank { null }?.let { if (it.startsWith("//")) "https:$it" else it },
             text = props.optJSONObject("content")?.optString("content").orEmpty().trim(),
-            likes = toolbar?.optString("likeCountNotliked")?.let { InnerTube.parseViews(it) }?.takeIf { it > 0 }?.toInt() ?: 0,
+            likes = likesBase,
             ago = props.optString("publishedTime").ifBlank { null }?.let { I18n.translateTimeAgo(it) },
             pinned = vm.has("pinnedText") || props.has("pinnedText"),
             hearted = state?.optString("heartState") == "TOOLBAR_HEART_STATE_HEARTED",
             replyCount = replyCount,
             repliesToken = repliesToken?.takeIf { replyCount > 0 },
-            liked = state?.optString("likeState") == "TOOLBAR_LIKE_STATE_LIKED",
+            liked = serverLiked,
         )
     }
 }
