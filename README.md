@@ -8,7 +8,7 @@
 
 **A lightweight (~4.25 MB) YouTube client for Android with a clean, YouTube-style interface, ad-free playback, Shorts, SponsorBlock, downloads, and background play.**
 
-[![Version](https://img.shields.io/badge/Version-2.3.6.69-E50914?style=flat-square&logo=android&logoColor=white)](https://github.com/karimslimany/YTXTube/releases/latest)
+[![Version](https://img.shields.io/badge/Version-2.3.6.70-E50914?style=flat-square&logo=android&logoColor=white)](https://github.com/karimslimany/YTXTube/releases/latest)
 [![Android](https://img.shields.io/badge/Android-7.0%2B-3DDC84?style=flat-square&logo=android&logoColor=white)](https://github.com/karimslimany/YTXTube/releases/latest)
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPLv3-blue.svg?style=flat-square)](LICENSE)
 
@@ -43,7 +43,7 @@ Tubo is Karim's personal fork of [YTXTube](https://github.com/Koustubh12345/YTXT
 
 [**Download Latest APK**](https://github.com/karimslimany/YTXTube/releases/latest)
 
-> **Version 2.3.6.69** · Android 7.0+ · ~4.25 MB · One universal APK for phones and tablets.
+> **Version 2.3.6.70** · Android 7.0+ · ~4.25 MB · One universal APK for phones and tablets.
 
 Release builds are signed with a private key held only in GitHub Secrets; no keystore or passwords are committed to this repository. Each release publishes the APK's SHA-256 checksum in its notes.
 
