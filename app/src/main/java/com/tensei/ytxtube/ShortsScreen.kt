@@ -1919,11 +1919,13 @@ private class ShortsPreloader(context: Context) {
                     context,
                     // Cellular: trust less of the estimate (0.70) and drop
                     // quality sooner under pressure, so a weak link settles
-                    // instead of buffering. Wi-Fi keeps the confirmed tuning.
+                    // instead of buffering. Wi-Fi climbs faster (1.5s) with
+                    // a quicker drop (6s) and 0.75 fraction: a Short ends
+                    // before a slow ABR reaches the quality Wi-Fi can feed.
                     if (onMobileData) {
                         AdaptiveTrackSelection.Factory(2_000, 8_000, 5_000, 0.70f)
                     } else {
-                        AdaptiveTrackSelection.Factory(1_000, 20_000, 15_000, 0.85f)
+                        AdaptiveTrackSelection.Factory(1_500, 6_000, 4_000, 0.75f)
                     },
                 ).apply {
                     setParameters(
@@ -2055,7 +2057,7 @@ private fun shortsSource(context: Context, info: StreamInfo, mediaId: String): M
     // pick made from a momentary estimate stayed at 360p for the whole Short,
     // while the ladder climbs as real throughput is measured. Auto caps at
     // 1080p (480p on mobile data when the toggle is on); HIGH goes to 2160p.
-    val mode = QualityPreference.shortsQualityMode
+    val mode = QualityPreference.effectiveShortsQualityMode
     val audio = picked.audio
     if (
         QualityPreference.height == null && audio != null && info.duration > 0 &&
@@ -2070,7 +2072,11 @@ private fun shortsSource(context: Context, info: StreamInfo, mediaId: String): M
             val speedCap = if (NetworkSpeed.isOnMobileData() &&
                 NetworkSpeed.sustainableKbps() < 1_500
             ) 480 else 1080
-            minOf(1080, NetworkSpeed.currentCapHeight(), speedCap)
+            // A measured-fast cellular link lifts the Shorts 480p cap
+            // (weak/unmeasured keeps it); see NetworkSpeed.
+            val capHeight = if (NetworkSpeed.shortsMobileCapLifted()) 1080
+                else NetworkSpeed.currentCapHeight()
+            minOf(1080, capHeight, speedCap)
         }
         val ladder = StreamSelection.autoLadder(info, maxTier)
         val manifests = ladder.mapNotNull { stream ->

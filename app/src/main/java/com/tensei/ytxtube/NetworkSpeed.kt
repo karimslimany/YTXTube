@@ -184,6 +184,21 @@ object NetworkSpeed {
         else -> 2160
     }
 
+    /**
+     * Shorts only: the mobile 480p cap lifts when the measured sustainable
+     * estimate proves the cellular link can feed a higher ladder. The
+     * threshold sits above the bandwidth meter's initial estimate
+     * (3.5 Mbps, ~3,150 kbps sustainable), so an unknown/unmeasured link
+     * keeps the cap; only a genuinely measured fast link lifts it.
+     * Long videos keep the cap regardless.
+     */
+    fun shortsMobileCapLifted(): Boolean =
+        shortsCapLifted(isOnMobileData(), sustainableKbps())
+
+    /** Pure decision behind [shortsMobileCapLifted]; unit-testable. */
+    internal fun shortsCapLifted(onMobileData: Boolean, sustainableKbps: Int): Boolean =
+        onMobileData && sustainableKbps > SHORTS_CAP_LIFT_KBPS
+
     /** 480p ceiling applied only on mobile data when the user enabled it. */
     internal fun cappedHeight(maxHeight: Int, mobileCapEnabled: Boolean, onMobileData: Boolean): Int =
         if (mobileCapEnabled && onMobileData) minOf(maxHeight, 480) else maxHeight
@@ -201,6 +216,7 @@ object NetworkSpeed {
     private const val UNKNOWN_KBPS = 8_000
     private const val LINK_ONLY_CAP_KBPS = 20_000
     private const val MIN_BUDGET_KBPS = 300
+    private const val SHORTS_CAP_LIFT_KBPS = 4_000
 
     private val TIER_KBPS = linkedMapOf(
         144 to 120,
