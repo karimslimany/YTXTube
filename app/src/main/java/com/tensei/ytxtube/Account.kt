@@ -2610,7 +2610,8 @@ object InnerTube {
                         .orEmpty()
                     val published = obj.text("publishedTimeText")
                     val author = obj.text("authorText")
-                    val avatar = pickChannelAvatarUrl(obj)?.let(::absoluteUrl)
+                    val avatar = (obj.optJSONObject("authorThumbnail")?.thumbnails()?.lastOrNull()
+                        ?: pickChannelAvatarUrl(obj))?.let(::absoluteUrl)
                     val att = obj.optJSONObject("backstageAttachment")
                         ?: obj.optJSONObject("originalPost")?.optJSONObject("backstagePostRenderer")?.optJSONObject("backstageAttachment")
                     val imageObjects = buildList {
@@ -2649,6 +2650,19 @@ object InnerTube {
                     val comments = obj.optJSONObject("actionButtons")
                         ?.optJSONObject("commentActionButtonsRenderer")
                         ?.optJSONObject("replyButton")?.optJSONObject("buttonRenderer")?.text("text")
+                    val buttons = obj.optJSONObject("actionButtons")
+                        ?.optJSONObject("commentActionButtonsRenderer")
+                    val like = buttons?.optJSONObject("likeButton")?.optJSONObject("toggleButtonRenderer")
+                    val dislike = buttons?.optJSONObject("dislikeButton")?.optJSONObject("toggleButtonRenderer")
+                    fun action(button: JSONObject?, key: String) =
+                        button?.optJSONObject(key)?.collectStrings("action")?.firstOrNull()
+                    val vote = when {
+                        like?.optBoolean("isToggled") == true -> 1
+                        dislike?.optBoolean("isToggled") == true -> -1
+                        else -> 0
+                    }
+                    val detail = buttons?.optJSONObject("replyButton")?.optJSONObject("buttonRenderer")
+                        ?.optJSONObject("navigationEndpoint")?.optJSONObject("browseEndpoint")
                     val hasContent = text.isNotBlank() || images.isNotEmpty() ||
                         video != null || pollChoices.isNotEmpty()
                     if (id.isNotBlank() && hasContent && seenIds.add(id)) {
@@ -2656,6 +2670,13 @@ object InnerTube {
                             CommunityPost(
                                 id, author.orEmpty(), avatar, text, images, published, likes,
                                 comments, ratio, video, pollChoices,
+                                action(like, "defaultServiceEndpoint"),
+                                action(like, "toggledServiceEndpoint"),
+                                action(dislike, "defaultServiceEndpoint"),
+                                action(dislike, "toggledServiceEndpoint"),
+                                vote,
+                                detail?.optString("browseId")?.ifBlank { null },
+                                detail?.optString("params")?.ifBlank { null },
                             ),
                         )
                     }
