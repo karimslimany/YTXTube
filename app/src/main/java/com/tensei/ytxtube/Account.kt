@@ -2610,7 +2610,13 @@ object InnerTube {
                         .orEmpty()
                     val published = obj.text("publishedTimeText")
                     val author = obj.text("authorText")
-                    val avatar = pickChannelAvatarUrl(obj)?.let(::absoluteUrl)
+                    val avatar = (obj.optJSONObject("authorThumbnail")?.thumbnails()?.lastOrNull()
+                        ?: obj.optJSONObject("authorThumbnail")?.optJSONArray("thumbnails")?.let { arr ->
+                            if (arr.length() > 0) arr.optJSONObject(arr.length() - 1)?.optString("url") else null
+                        }
+                        ?: pickChannelAvatarUrl(obj))
+                        ?.takeIf { it.isNotBlank() }
+                        ?.let { sharpenChannelAvatarUrl(absoluteUrl(it), 96) }
                     val att = obj.optJSONObject("backstageAttachment")
                         ?: obj.optJSONObject("originalPost")?.optJSONObject("backstagePostRenderer")?.optJSONObject("backstageAttachment")
                     val rawImage = att?.optJSONObject("backstageImageRenderer")?.optJSONObject("image")?.thumbnails()?.lastOrNull()

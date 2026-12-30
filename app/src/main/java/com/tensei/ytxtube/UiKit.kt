@@ -644,25 +644,28 @@ fun CommunityCard(post: CommunityPost, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     var liked by remember(post.id) { mutableStateOf(false) }
     var disliked by remember(post.id) { mutableStateOf(false) }
+    var expanded by remember(post.id) { mutableStateOf(false) }
     var menuOpen by remember(post.id) { mutableStateOf(false) }
     val postUrl = "https://www.youtube.com/post/${post.id}"
 
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .padding(vertical = 12.dp),
     ) {
-        // Channel avatar, name, time & overflow menu
+        // Header: real circular channel avatar, name, time & menu
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             ChannelAvatar(post.avatar, post.author, size = 38)
-            Spacer(Modifier.width(10.dp))
+            Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(
                     post.author,
-                    fontWeight = FontWeight.Bold,
+                    fontWeight = FontWeight.SemiBold,
                     fontSize = 14.sp,
                     color = c.onSurface,
                     maxLines = 1,
@@ -717,37 +720,52 @@ fun CommunityCard(post: CommunityPost, modifier: Modifier = Modifier) {
             }
         }
 
-        // Post text with clickable links
+        // Post text with clickable links + "Read more..." toggle
         if (post.text.isNotBlank()) {
             Spacer(Modifier.height(10.dp))
-            LinkifiedText(
-                text = post.text,
-                fontSize = 14.sp,
-                lineHeight = 20.sp,
-            )
+            val isLong = post.text.length > 180 || post.text.count { it == '\n' } >= 4
+            val shown = if (!expanded && isLong) post.text.take(160).trimEnd() + "..." else post.text
+            Column(Modifier.padding(horizontal = 16.dp)) {
+                LinkifiedText(
+                    text = shown,
+                    fontSize = 15.sp,
+                    lineHeight = 22.sp,
+                )
+                if (isLong) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        if (expanded) "Show less" else "Read more...",
+                        color = c.onSurfaceVariant,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.clickable { expanded = !expanded },
+                    )
+                }
+            }
         }
 
-        // Post image
+        // Edge-to-edge image
         if (!post.image.isNullOrBlank()) {
             Spacer(Modifier.height(10.dp))
             Thumbnail(
                 post.image,
                 Modifier
                     .fillMaxWidth()
-                    .aspectRatio(16f / 9f)
+                    .aspectRatio(4f / 3f)
                     .clickable {
                         context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(postUrl)))
                     },
-                radius = 12,
+                radius = 0,
             )
         }
 
-        // Video/comment-style action bar: Like, Dislike, Comments, Share
-        Spacer(Modifier.height(10.dp))
+        // YouTube-style action bar: Like + count | Dislike | --- | Share | Comment
+        Spacer(Modifier.height(12.dp))
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(20.dp),
         ) {
             Row(
                 modifier = Modifier
@@ -756,47 +774,38 @@ fun CommunityCard(post: CommunityPost, modifier: Modifier = Modifier) {
                         liked = !liked
                         if (liked) disliked = false
                     }
-                    .padding(vertical = 6.dp, horizontal = 4.dp),
+                    .padding(vertical = 4.dp, horizontal = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(
                     if (liked) Icons.Rounded.ThumbUp else Icons.Outlined.ThumbUp,
                     contentDescription = "Like",
-                    tint = if (liked) c.primary else c.onSurfaceVariant,
-                    modifier = Modifier.size(18.dp),
+                    tint = c.onSurface,
+                    modifier = Modifier.size(22.dp),
                 )
                 val baseLikes = post.likes?.takeIf { it.isNotBlank() }
                 if (baseLikes != null || liked) {
-                    Spacer(Modifier.width(6.dp))
+                    Spacer(Modifier.width(8.dp))
                     Text(
                         baseLikes ?: "1",
-                        color = if (liked) c.primary else c.onSurfaceVariant,
+                        color = c.onSurface,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Medium,
                     )
                 }
             }
 
+            Spacer(Modifier.width(24.dp))
+
             Icon(
                 if (disliked) Icons.Rounded.ThumbDown else Icons.Outlined.ThumbDown,
                 contentDescription = "Dislike",
-                tint = if (disliked) c.primary else c.onSurfaceVariant,
+                tint = c.onSurface,
                 modifier = Modifier
-                    .size(18.dp)
+                    .size(22.dp)
                     .clickable {
                         disliked = !disliked
                         if (disliked) liked = false
-                    },
-            )
-
-            Icon(
-                Icons.Outlined.ChatBubbleOutline,
-                contentDescription = "Comments",
-                tint = c.onSurfaceVariant,
-                modifier = Modifier
-                    .size(18.dp)
-                    .clickable {
-                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(postUrl)))
                     },
             )
 
@@ -805,9 +814,9 @@ fun CommunityCard(post: CommunityPost, modifier: Modifier = Modifier) {
             Icon(
                 Icons.Rounded.Share,
                 contentDescription = "Share",
-                tint = c.onSurfaceVariant,
+                tint = c.onSurface,
                 modifier = Modifier
-                    .size(18.dp)
+                    .size(22.dp)
                     .clickable {
                         val send = Intent(Intent.ACTION_SEND).apply {
                             type = "text/plain"
@@ -816,14 +825,27 @@ fun CommunityCard(post: CommunityPost, modifier: Modifier = Modifier) {
                         context.startActivity(Intent.createChooser(send, "Share post"))
                     },
             )
+
+            Spacer(Modifier.width(24.dp))
+
+            Icon(
+                Icons.Outlined.ChatBubbleOutline,
+                contentDescription = "Comments",
+                tint = c.onSurface,
+                modifier = Modifier
+                    .size(22.dp)
+                    .clickable {
+                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(postUrl)))
+                    },
+            )
         }
 
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(14.dp))
         Box(
             Modifier
                 .fillMaxWidth()
                 .height(1.dp)
-                .background(c.outlineVariant.copy(alpha = 0.3f)),
+                .background(c.outlineVariant.copy(alpha = 0.25f)),
         )
     }
 }
