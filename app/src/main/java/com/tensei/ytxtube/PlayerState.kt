@@ -1211,6 +1211,21 @@ class PlayerState(private val scope: CoroutineScope) {
         override fun onEvents(player: Player, events: Player.Events) {
             syncFromPlayer()
             if (events.contains(Player.EVENT_TIMELINE_CHANGED) || events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION)) rebuildQueue()
+            // Queue adds resolve asynchronously in the session, so an item
+            // added at/after the end of the current video can land in the
+            // timeline after STATE_ENDED already fired — continueIfEnded()
+            // at add time saw the old item count and did nothing, and the
+            // player stays ENDED with a playable queue behind it. Advance
+            // when the timeline actually gains the next item.
+            if (events.contains(Player.EVENT_TIMELINE_CHANGED) &&
+                player.playbackState == Player.STATE_ENDED &&
+                !sleepAtEndOfVideo &&
+                player.repeatMode != Player.REPEAT_MODE_ONE &&
+                player.currentMediaItemIndex + 1 < player.mediaItemCount
+            ) {
+                player.seekTo(player.currentMediaItemIndex + 1, 0L)
+                player.play()
+            }
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {

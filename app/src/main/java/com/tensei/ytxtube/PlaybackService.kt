@@ -327,13 +327,28 @@ class PlaybackService : MediaLibraryService() {
                         .build()
                 } else {
                     require(videoId.matches(item.mediaId)) { "Invalid media id" }
-                    val info = StreamCache.getOrLoad(item.mediaId)
+                    // Extraction here pre-warms StreamCache so the media
+                    // source can be built when the queue reaches this item.
+                    // It must never fail the add itself: a thrown future
+                    // silently drops the item (and every other item in the
+                    // same batch, e.g. a restored queue) from the timeline,
+                    // which is the intermittent "queued but never plays"
+                    // report. Retry once, then still add the item — playback
+                    // recovery re-extracts, and a truly unplayable item is
+                    // skipped instead of wedging the queue.
+                    val info = runCatching { StreamCache.getOrLoad(item.mediaId) }
+                        .recoverCatching {
+                            StreamCache.invalidate(item.mediaId)
+                            StreamCache.getOrLoad(item.mediaId)
+                        }
+                        .onFailure { Log.w("YTXTube", "queue pre-extract failed for ${item.mediaId}; adding anyway", it) }
+                        .getOrNull()
                     item.buildUpon()
                         .setUri(YouTube.watchUrl(item.mediaId))
                         .setMediaMetadata(
                             item.mediaMetadata.buildUpon()
-                                .setTitle(item.mediaMetadata.title ?: info.name)
-                                .setArtist(item.mediaMetadata.artist ?: info.uploaderName)
+                                .setTitle(item.mediaMetadata.title ?: info?.name)
+                                .setArtist(item.mediaMetadata.artist ?: info?.uploaderName)
                                 .setMediaType(MediaMetadata.MEDIA_TYPE_VIDEO)
                                 .build(),
                         )
@@ -398,7 +413,12 @@ private class StreamRecoverer(
             error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED ||
             error.errorCode == PlaybackException.ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED ||
             isDecoderError
-        if (!recoverable) return
+        if (!recoverable) {
+            // Nothing to recover, but a queued item behind this one must
+            // not stay wedged behind an unplayable video.
+            skipToNextQueued()
+            return
+        }
         val item = player.currentMediaItem ?: return
 
         if (item.localConfiguration?.uri?.scheme == "file") return
@@ -407,6 +427,7 @@ private class StreamRecoverer(
         if (id != lastId || position >= lastPositionMs + PROGRESS_MS) attempts = 0
         if (attempts >= MAX_ATTEMPTS) {
             Log.w("YTXTube", "stream refused again for $id at ${position / 1000}s; giving up")
+            skipToNextQueued()
             return
         }
         attempts++
@@ -430,6 +451,7 @@ private class StreamRecoverer(
                     .onFailure {
                         Log.w("YTXTube", "re-extracting $id failed", it)
                         StreamRecovery.failed = id to YouTube.friendlyError(it)
+                        skipToNextQueued()
                     }
             }
         }
@@ -449,6 +471,22 @@ private class StreamRecoverer(
             paramsBeforeDowngrade = null
             cappedId = null
         }
+    }
+
+    /**
+     * Advance past an unplayable item when the queue has a next one, so a
+     * single failed video cannot leave Play next / Play last items stuck
+     * behind it forever. No-op when nothing is queued (the error UI stays).
+     */
+    private fun skipToNextQueued() {
+        val next = player.currentMediaItemIndex + 1
+        if (next >= player.mediaItemCount) return
+        Log.w("YTXTube", "skipping unplayable ${player.currentMediaItem?.mediaId} for queued item")
+        attempts = 0
+        lastId = null
+        player.seekTo(next, 0L)
+        player.prepare()
+        player.play()
     }
 
     private fun resume(item: MediaItem, positionMs: Long, downgrade: Boolean) {
