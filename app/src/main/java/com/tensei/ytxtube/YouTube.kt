@@ -19,6 +19,7 @@ import org.schabi.newpipe.extractor.channel.ChannelInfo
 import org.schabi.newpipe.extractor.channel.tabs.ChannelTabs
 import org.schabi.newpipe.extractor.kiosk.KioskInfo
 import org.schabi.newpipe.extractor.linkhandler.ListLinkHandler
+import org.schabi.newpipe.extractor.linkhandler.SearchQueryHandler
 import org.schabi.newpipe.extractor.ServiceList
 import org.schabi.newpipe.extractor.exceptions.AgeRestrictedContentException
 import org.schabi.newpipe.extractor.exceptions.ContentNotAvailableException
@@ -242,8 +243,12 @@ object YouTube {
                 val sp = java.net.URLEncoder.encode(searchParams(filters), "UTF-8")
                 val q = java.net.URLEncoder.encode(query, "UTF-8")
                 val filtered = runCatching {
-                    val handler = service.searchQHFactory.fromUrl(
-                        "https://www.youtube.com/results?search_query=$q&sp=$sp",
+                    // fromUrl returns ListLinkHandler; SearchInfo needs the
+                    // SearchQueryHandler wrapper (its ListLinkHandler ctor).
+                    val handler = SearchQueryHandler(
+                        service.searchQHFactory.fromUrl(
+                            "https://www.youtube.com/results?search_query=$q&sp=$sp",
+                        ),
                     )
                     SearchInfo.getInfo(service, handler).relatedItems
                         .filterIsInstance<StreamInfoItem>()
