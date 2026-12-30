@@ -623,18 +623,29 @@ fun ShortsScreen(
     // Resolve the next Short(s) while this one plays and hand them to Media3's
     // preload manager. Preloading several ahead stole bandwidth from the playing
     // Short and dragged its quality down, so the count follows the network:
-    // two on Wi-Fi with a healthy estimate, one on mobile data / PowerSaver /
-    // low-RAM, and none on a very weak link, where every byte belongs to the
-    // Short on screen. Keyed on the pager's TARGET page so the incoming Short
-    // is already buffered when the snap lands, not started after it.
+    // Smart preload: extraction (StreamCache) plus the first seconds of
+    // media through Media3's preload manager, at the same quality cap as
+    // playback (shortsSource). Strongest on Wi-Fi with a healthy estimate
+    // (two ahead, deeper first range), conservative on mobile data (one
+    // ahead), and off on a very weak link, PowerSaver or low-RAM, where
+    // every byte belongs to the Short on screen. Keyed on the pager's
+    // TARGET page so the incoming Short is already buffered when the
+    // snap lands, not started after it.
     LaunchedEffect(feed.videos, targetPage) {
         val sustainable = NetworkSpeed.sustainableKbps()
+        val onMobile = NetworkSpeed.isOnMobileData()
         val preloadCount = when {
-            sustainable < 800 -> 0
-            PowerSaver.active || DeviceMemory.isLowRam -> 1
-            !NetworkSpeed.isOnMobileData() && sustainable >= 2_500 -> 2
+            sustainable < 800 || PowerSaver.active || DeviceMemory.isLowRam -> 0
+            !onMobile && sustainable >= 2_500 -> 2
             else -> 1
         }
+        // Media depth for the next Short; the one after it stays shallow.
+        val firstRangeMs = when {
+            !onMobile && sustainable >= 5_000 -> 8_000L
+            !onMobile || sustainable > 4_000 -> 6_000L
+            else -> 4_000L
+        }
+        preload.setPreloadRanges(firstRangeMs, 4_000L)
         val upcoming = feed.videos.drop(targetPage + 1).take(preloadCount)
         val keep = upcoming.mapTo(HashSet()) { it.id }
         feed.videos.getOrNull(targetPage)?.let { keep.add(it.id) }
@@ -1894,6 +1905,14 @@ private class ShortsPreloader(context: Context) {
     @Volatile
     private var currentIndex = 0
 
+    // Media depth per distance ahead, set from the network policy in the
+    // UI layer before each prepare; defaults keep the old 4s behaviour.
+    @Volatile
+    private var firstRangeMs = 4_000L
+
+    @Volatile
+    private var secondRangeMs = 4_000L
+
     private val builder = DefaultPreloadManager.Builder(
         context,
         TargetPreloadStatusControl<Int, DefaultPreloadManager.PreloadStatus> { rank ->
@@ -1901,7 +1920,7 @@ private class ShortsPreloader(context: Context) {
             // from the current page. The immediate next Short gets the deepest
             // head start, the ones after it progressively less.
             val distance = (rank - currentIndex).coerceAtLeast(1)
-            val targetMs = 4_000L
+            val targetMs = if (distance == 1) firstRangeMs else secondRangeMs
             DefaultPreloadManager.PreloadStatus.specifiedRangeLoaded(targetMs)
         },
     )
@@ -1972,6 +1991,15 @@ private class ShortsPreloader(context: Context) {
     }
 
     fun has(id: String): Boolean = owned.containsKey(id) || wrapped.containsKey(id)
+
+    /** Updates media preload depth (next / one after) from network policy. */
+    fun setPreloadRanges(firstMs: Long, secondMs: Long) {
+        if (released) return
+        if (firstRangeMs == firstMs && secondRangeMs == secondMs) return
+        firstRangeMs = firstMs
+        secondRangeMs = secondMs
+        runCatching { manager.invalidate() }
+    }
 
     fun prepare(id: String, source: MediaSource, rank: Int) {
         if (released || has(id)) return
