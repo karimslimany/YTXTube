@@ -204,6 +204,9 @@ class LibraryData(scope: CoroutineScope) {
         else FeedPage(emptyList(), null)
     }
     val history = FeedState(scope) { InnerTube.history(it) }
+    val music = FeedState(scope) { YouTube.searchPage("music", it) }
+    val live = FeedState(scope) { YouTube.searchPage("live", it, liveOnly = true) }
+    val podcasts = FeedState(scope) { YouTube.searchPage("podcast", it) }
     var channels by mutableStateOf<List<ChannelRef>>(emptyList())
         private set
     var playlists by mutableStateOf<List<PlaylistRef>>(emptyList())
@@ -236,6 +239,7 @@ class LibraryData(scope: CoroutineScope) {
 
     fun reset() {
         home.reset(); subscriptions.reset(); history.reset()
+        music.reset(); live.reset(); podcasts.reset()
         channels = emptyList(); playlists = emptyList()
     }
 }
@@ -277,42 +281,26 @@ fun FeedList(
 ) {
     val c = MaterialTheme.colorScheme
     val hiddenVersion = HiddenStore.version
-    var category by remember { mutableStateOf("Home") }
-    val allFeedVideos = (videos ?: feed.videos).filter { !HiddenStore.isHidden(it) }
-    val listVideos = when (category) {
-        "Live" -> allFeedVideos.filter { it.isLive }
-        "Podcasts" -> allFeedVideos.filter { it.durationSec >= 1200 }
-        "Music" -> allFeedVideos.filter {
-            val text = (it.title + " " + it.channel).lowercase()
-            "music" in text || "song" in text || "أغنية" in text || "موسيقى" in text
-        }
-        else -> allFeedVideos
-    }
+    val source = videos ?: feed.videos
+    val listVideos = remember(source, hiddenVersion) { source.filter { !HiddenStore.isHidden(it) }.distinctBy { it.id } }
     val scope = rememberCoroutineScope()
     LaunchedEffect(listVideos, channelAvatarSeed) {
         ChannelAvatars.resolve(scope, listVideos, channelAvatarSeed)
     }
-    val list = rememberScrollToTop(scrollToTop)
-
-    LaunchedEffect(feed.generation, filterScrollKey) { list.scrollToItem(0) }
-    val playerOpen = LocalPlayerOpen.current
-    val previewId by remember(playerOpen) {
-        derivedStateOf {
-            if (playerOpen || NetworkSpeed.isOnMobileData() || PowerSaver.active) null
-            else list.layoutInfo.visibleItemsInfo
-                .firstOrNull { it.offset >= -50 && it.key is String && listVideos.any { v -> v.id == it.key } }
-                ?.key as? String
-        }
-    }
+    val gridState = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
+    LaunchedEffect(feed.generation, filterScrollKey) { gridState.scrollToItem(0) }
+    // Read the grid that is actually on screen: the old list state was never attached,
+    // so "near the end" was always true and pages kept loading on their own.
     val nearEnd by remember {
         derivedStateOf {
-            val last = list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-            last >= list.layoutInfo.totalItemsCount - 4
+            val info = gridState.layoutInfo
+            val last = info.visibleItemsInfo.lastOrNull()?.index ?: -1
+            info.totalItemsCount > 0 && last >= info.totalItemsCount - 4
         }
     }
     LaunchedEffect(nearEnd, listVideos.size) { if (nearEnd && listVideos.isNotEmpty()) feed.loadMore() }
-    val gridState = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
-    LaunchedEffect(scrollToTop) { if (scrollToTop > 0) gridState.animateScrollToItem(0) }
+    val initialScroll = remember { scrollToTop }
+    LaunchedEffect(scrollToTop) { if (scrollToTop != initialScroll) gridState.animateScrollToItem(0) }
     PullToRefresh(enabled = pullToRefresh, refreshing = feed.refreshing, onRefresh = feed::refresh, topPadding = indicatorTop) {
     androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
         columns = androidx.compose.foundation.lazy.grid.GridCells.Adaptive(320.dp),
@@ -321,43 +309,13 @@ fun FeedList(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         header()
-        item(key = "category_chips", span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                items(listOf("Home", "Subs", "Music", "Live", "Podcasts")) { label ->
-                    val selected = category == label
-                    Text(
-                        label,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 14.sp,
-                        color = c.onSurface,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(if (selected) Color(0xFF2A1218).copy(alpha = 0.85f) else Color.Transparent)
-                            .then(
-                                if (selected) Modifier.border(
-                                    1.dp,
-                                    androidx.compose.ui.graphics.Brush.horizontalGradient(
-                                        listOf(Color(0xFFFF4D6D).copy(alpha = 0.55f), Color(0xFF8E2434).copy(alpha = 0.35f)),
-                                    ),
-                                    RoundedCornerShape(50),
-                                ) else Modifier,
-                            )
-                            .clickable { category = label }
-                            .padding(horizontal = 16.dp, vertical = 9.dp),
-                    )
-                }
-            }
-        }
         // Channel posts appear between videos, like the regular YouTube app.
         val shelfAt = if (shortsShelf.isNotEmpty()) minOf(4, listVideos.size) else -1
         var postIndex = 0
         listVideos.chunked(6).forEachIndexed { chunkIndex, chunk ->
             items(count = chunk.size, key = { chunk[it].id }) { index ->
                 val video = chunk[index]
-                VideoCard(video, onClick = { onOpen(video) }, preview = video.id == previewId)
+                VideoCard(video, onClick = { onOpen(video) })
             }
             if (chunkIndex == 0 && shelfAt >= 0) {
                 item(key = "shorts_shelf", span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) { ShortsShelf(shortsShelf, onOpenShort) }
@@ -378,10 +336,18 @@ fun FeedList(
                     action = { PillButton("Try again", { feed.refresh() }) },
                 )
             }
-            feed.loading || feed.hasMore -> item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
+            feed.loading || (feed.hasMore && listVideos.isNotEmpty()) -> item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
                 Box(Modifier.fillMaxWidth().padding(28.dp), Alignment.Center) {
                     CircularProgressIndicator(color = c.primary, strokeWidth = 4.dp, modifier = Modifier.size(32.dp))
                 }
+            }
+            feed.generation > 0 && listVideos.isEmpty() -> item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
+                EmptyState(
+                    icon = Icons.Rounded.CloudOff,
+                    title = I18n.t("nothing_here", "Nothing here right now"),
+                    body = I18n.t("pull_or_retry", "Pull down or try again."),
+                    action = { PillButton(I18n.t("try_again", "Try again"), { feed.refresh() }) },
+                )
             }
         }
     }

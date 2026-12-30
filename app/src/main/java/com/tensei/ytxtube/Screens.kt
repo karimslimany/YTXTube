@@ -1,5 +1,7 @@
 package com.tensei.ytxtube
 
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.key
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.aspectRatio
@@ -118,68 +120,6 @@ private fun AnonHomeBanner(onSignIn: () -> Unit, onSearch: () -> Unit) {
     }
 }
 
-enum class HomeFilter(val raw: String) {
-    All("All"),
-    Today("Today"),
-    Videos("Videos"),
-    Subscribed("Subscribed"),
-    Live("Live");
-
-    val label: String get() = when (this) {
-        All -> I18n.t("filter_all", "All")
-        Today -> I18n.t("filter_today", "Today")
-        Videos -> I18n.t("filter_videos", "Videos")
-        Subscribed -> I18n.t("filter_subscribed", "Subscribed")
-        Live -> I18n.t("filter_live", "Live")
-    }
-}
-
-@Composable
-fun HomeFilterChips(
-    selected: HomeFilter,
-    onSelect: (HomeFilter) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val isDark = isDarkTheme()
-    val isAmoled = ThemeSettings.mode == "amoled"
-    LazyRow(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        items(HomeFilter.entries) { filter ->
-            val isSelected = filter == selected
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(
-                        when {
-                            isSelected -> if (isDark || isAmoled) Color.White else Color.Black
-                            isAmoled -> Color(0xFF161616)
-                            isDark -> Color(0xFF272727)
-                            else -> Color(0xFFE5E5E5)
-                        }
-                    )
-                    .pressable(pressedScale = 0.94f) { onSelect(filter) }
-                    .padding(horizontal = 14.dp, vertical = 7.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    filter.label,
-                    color = when {
-                        isSelected -> if (isDark || isAmoled) Color.Black else Color.White
-                        isDark || isAmoled -> Color.White
-                        else -> Color(0xFF0F0F0F)
-                    },
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 14.sp,
-                )
-            }
-        }
-    }
-}
-
 @Composable
 fun HomeScreen(
     lib: LibraryData,
@@ -190,84 +130,101 @@ fun HomeScreen(
     onAccount: () -> Unit,
     onOpenShorts: (VideoItem) -> Unit = {},
     scrollToTop: Int = 0,
+    onOpenLibrary: () -> Unit = {},
+    backEnabled: Boolean = true,
 ) {
     val signedIn = Account.signedIn
-    var activeFilter by remember { mutableStateOf(HomeFilter.All) }
-    var logoScroll by remember { mutableStateOf(0) }
+    var section by rememberSaveable { mutableStateOf(HomeSection.Home) }
+    var todayOnly by rememberSaveable { mutableStateOf(false) }
+    var reselected by remember { mutableStateOf(0) }
+    var showNotifications by remember { mutableStateOf(false) }
+    var showOpenLink by remember { mutableStateOf(false) }
+    val openDownloads = LocalOpenDownloads.current
+    val feed = when (section) {
+        HomeSection.Home -> lib.home
+        HomeSection.Subs -> lib.subscriptions
+        HomeSection.Music -> lib.music
+        HomeSection.Live -> lib.live
+        HomeSection.Podcasts -> lib.podcasts
+    }
+    // Each section loads only when it is first opened.
+    LaunchedEffect(section, signedIn) { feed.ensureLoaded() }
     LaunchedEffect(signedIn) {
-        if (lib.home.videos.isEmpty()) lib.home.ensureLoaded()
         if (signedIn && lib.channels.isEmpty()) lib.loadChannels()
     }
-    LaunchedEffect(activeFilter) {
-        if (activeFilter == HomeFilter.Subscribed && lib.channels.isEmpty()) {
-            lib.loadChannels()
-        }
+    BackHandler(enabled = backEnabled && (section != HomeSection.Home || todayOnly)) {
+        section = HomeSection.Home
+        todayOnly = false
     }
-    val filteredVideos = remember(lib.home.videos, activeFilter, lib.channels) {
-        when (activeFilter) {
-            HomeFilter.All -> null
-            HomeFilter.Today -> lib.home.videos.filter {
-                val up = it.uploaded?.lowercase().orEmpty()
-                up.contains("hour") || up.contains("minute") || up.contains("second") || up.contains("just now") || up.contains("1 day") || up == "today"
-            }
-            HomeFilter.Videos -> lib.home.videos.filter { !it.isLive }
-            HomeFilter.Subscribed -> {
-                val channelNames = lib.channels.map { it.name.trim().lowercase() }.filter { it.isNotBlank() }.toSet()
-                val channelIds = lib.channels.map { it.id.trim() }.filter { it.isNotBlank() }.toSet()
-                lib.home.videos.filter { video ->
-                    val vidId = video.channelId()
-                    val author = video.channel.trim().lowercase()
-                    (vidId != null && channelIds.contains(vidId)) ||
-                        channelNames.contains(author) ||
-                        lib.channels.any { video.fromChannel(it) }
-                }
-            }
-            HomeFilter.Live -> lib.home.videos.filter { it.isLive }
+    val today = section == HomeSection.Home && todayOnly
+    val todayVideos = remember(lib.home.videos, today) {
+        if (!today) null else lib.home.videos.filter {
+            val up = it.uploaded?.lowercase().orEmpty()
+            up.contains("hour") || up.contains("minute") || up.contains("second") ||
+                up.contains("just now") || up.contains("1 day") || up == "today"
         }
     }
     CollapsingHeaderLayout(
-        resetKey = (scrollToTop + logoScroll) to (lib.home.generation to activeFilter),
+        resetKey = listOf(section, todayOnly, scrollToTop, reselected, feed.generation),
         header = {
-            Column(Modifier.fillMaxWidth()) {
-                ScreenHeader(title = "Tubo", brandMark = true, onBrandClick = {
-                    logoScroll++
+            HomeTopBar(
+                selected = section,
+                onSelect = {
+                    todayOnly = false
+                    if (it == section) {
+                        reselected++
+                        feed.refresh()
+                    } else {
+                        section = it
+                    }
+                },
+                onBrand = {
+                    section = HomeSection.Home
+                    todayOnly = false
+                    reselected++
                     lib.home.refresh()
-                }) { HeaderActions(onSearch, onAccount) }
-            }
+                },
+                onNotifications = { showNotifications = true },
+                onSearch = onSearch,
+                onAdd = { showOpenLink = true },
+                more = listOf(
+                    MoreAction(I18n.t("filter_today", "Today")) {
+                        section = HomeSection.Home
+                        todayOnly = true
+                    },
+                    MoreAction(I18n.t("tab_library", "Library"), onOpenLibrary),
+                    MoreAction(I18n.t("tab_downloads", "Downloads"), openDownloads),
+                    MoreAction(I18n.t("settings", "Settings"), onAccount),
+                ),
+            )
         },
     ) { top ->
-        when {
-            filteredVideos != null && filteredVideos.isEmpty() && !lib.home.loading -> {
-                Box(Modifier.fillMaxSize().padding(contentPadding.withTop(top))) {
-                    EmptyState(
-                        icon = if (activeFilter == HomeFilter.Subscribed) Icons.Rounded.Subscriptions else Icons.Rounded.TravelExplore,
-                        title = "No ${activeFilter.label.lowercase()} videos",
-                        body = if (activeFilter == HomeFilter.Subscribed)
-                            "No videos from your subscribed channels were found in the current home feed."
-                        else
-                            "There are no ${activeFilter.label.lowercase()} videos in your home feed right now.",
-                        action = { PillButton(I18n.t("show_all", "Show all"), { activeFilter = HomeFilter.All }) },
-                    )
-                }
-            }
-            else -> FeedList(
-                feed = lib.home,
+        key(section, todayOnly) {
+            FeedList(
+                feed = feed,
                 contentPadding = contentPadding.withTop(top),
                 onOpen = onOpen,
-                scrollToTop = scrollToTop + logoScroll,
+                scrollToTop = scrollToTop + reselected,
                 indicatorTop = top,
-                videos = filteredVideos,
-                filterScrollKey = activeFilter,
-                shortsShelf = if (activeFilter == HomeFilter.All) lib.home.shorts else emptyList(),
+                videos = todayVideos,
+                shortsShelf = if (section == HomeSection.Home && !todayOnly) lib.home.shorts else emptyList(),
                 onOpenShort = onOpenShorts,
                 header = {
-                    if (!signedIn) {
+                    if (!signedIn && section == HomeSection.Home) {
                         item(key = "anon_banner", span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
                             AnonHomeBanner(onSignIn = onSignIn, onSearch = onSearch)
                         }
                     }
                 },
             )
+        }
+    }
+    if (showNotifications) {
+        NotificationsSheet(lib.subscriptions, onDismiss = { showNotifications = false }, onOpen = onOpen)
+    }
+    if (showOpenLink) {
+        OpenLinkDialog(onDismiss = { showOpenLink = false }) { video, isShort ->
+            if (isShort) onOpenShorts(video) else onOpen(video)
         }
     }
 }

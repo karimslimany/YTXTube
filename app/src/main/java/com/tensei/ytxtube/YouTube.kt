@@ -208,16 +208,16 @@ object YouTube {
             .mapNotNull { it.toVideoItem() }
     }
 
-    suspend fun searchPage(query: String, pageUrl: String? = null): FeedPage = withContext(Dispatchers.IO) {
+    suspend fun searchPage(query: String, pageUrl: String? = null, liveOnly: Boolean = false): FeedPage = withContext(Dispatchers.IO) {
         val handler = service.searchQHFactory.fromQuery(query, listOf(YoutubeSearchQueryHandlerFactory.VIDEOS), "")
         if (pageUrl.isNullOrBlank()) {
             val info = SearchInfo.getInfo(service, handler)
-            val items = info.relatedItems.filterIsInstance<StreamInfoItem>().mapNotNull { it.toVideoItem() }.filter { !it.isLive }
+            val items = info.relatedItems.filterIsInstance<StreamInfoItem>().mapNotNull { it.toVideoItem() }.filter { it.isLive == liveOnly }
             val next = if (info.hasNextPage()) info.nextPage?.url else null
             FeedPage(items, next)
         } else {
             val more = SearchInfo.getMoreItems(service, handler, Page(pageUrl))
-            val items = more.items.filterIsInstance<StreamInfoItem>().mapNotNull { it.toVideoItem() }.filter { !it.isLive }
+            val items = more.items.filterIsInstance<StreamInfoItem>().mapNotNull { it.toVideoItem() }.filter { it.isLive == liveOnly }
             val next = more.nextPage?.url
             FeedPage(items, next)
         }

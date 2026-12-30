@@ -70,16 +70,23 @@ object NewVideoAlerts {
 
     fun schedule(context: Context) {
         val alarm = context.getSystemService(android.app.AlarmManager::class.java) ?: return
+        val scheduled = android.app.PendingIntent.getBroadcast(
+            context, 42, android.content.Intent(context, NewVideoReceiver::class.java),
+            android.app.PendingIntent.FLAG_NO_CREATE or android.app.PendingIntent.FLAG_IMMUTABLE,
+        )
+        if (scheduled != null) return
         alarm.setInexactRepeating(
             android.app.AlarmManager.ELAPSED_REALTIME_WAKEUP,
-            android.os.SystemClock.elapsedRealtime() + 60_000,
+            android.os.SystemClock.elapsedRealtime() + 15 * 60_000L,
             6 * 60 * 60 * 1000L,
             pending(context),
         )
     }
 
     fun cancel(context: Context) {
-        context.getSystemService(android.app.AlarmManager::class.java)?.cancel(pending(context))
+        val intent = pending(context)
+        context.getSystemService(android.app.AlarmManager::class.java)?.cancel(intent)
+        intent.cancel()
     }
 
     suspend fun check(context: Context) {

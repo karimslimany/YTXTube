@@ -755,6 +755,10 @@ fun YtxTubeApp() {
                     onSignIn = { signingIn = true }, onAccount = { openSettings = true },
                     onOpenShorts = { item -> shortsEntry = item },
                     scrollToTop = scrollToTop[Tab.Home] ?: 0,
+                    onOpenLibrary = { tab = Tab.Library },
+                    backEnabled = !player.expanded && !openSettings && !openSearch && !signingIn &&
+                        !showFullscreen && !openAllSubscriptions && openChannel == null &&
+                        openPlaylist == null && shortsEntry == null,
                 )
                 Tab.Music -> MusicScreen(
                     lib, contentPadding, onOpen = player::openMusic, onSearch = { openSearch = true },
