@@ -227,46 +227,13 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun setHighestRefreshRate() {
-        // Battery: don't pin max refresh while the saver is active.
-        if (PowerSaver.active) {
-            runCatching {
-                val lp = window.attributes
-                lp.preferredDisplayModeId = 0
-                lp.preferredRefreshRate = 0f
-                window.attributes = lp
-            }
-            return
-        }
+        // Let Android's adaptive refresh-rate scheduler use 90/120Hz for UI gestures
+        // and drop to 60Hz (or lower on LTPO) during video playback and idle states.
         runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                val disp = display ?: return
-                val currentMode = disp.mode
-                val modes = disp.supportedModes
-                val bestMode = modes
-                    .filter { it.physicalWidth == currentMode.physicalWidth && it.physicalHeight == currentMode.physicalHeight }
-                    .maxByOrNull { it.refreshRate }
-                    ?: modes.maxByOrNull { it.refreshRate }
-                if (bestMode != null) {
-                    val lp = window.attributes
-                    lp.preferredDisplayModeId = bestMode.modeId
-                    lp.preferredRefreshRate = bestMode.refreshRate
-                    window.attributes = lp
-                }
-            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                @Suppress("DEPRECATION")
-                val disp = windowManager.defaultDisplay ?: return
-                val currentMode = disp.mode
-                val modes = disp.supportedModes
-                val bestMode = modes
-                    .filter { it.physicalWidth == currentMode.physicalWidth && it.physicalHeight == currentMode.physicalHeight }
-                    .maxByOrNull { it.refreshRate }
-                    ?: modes.maxByOrNull { it.refreshRate }
-                if (bestMode != null) {
-                    val lp = window.attributes
-                    lp.preferredDisplayModeId = bestMode.modeId
-                    window.attributes = lp
-                }
-            }
+            val lp = window.attributes
+            lp.preferredDisplayModeId = 0
+            lp.preferredRefreshRate = 0f
+            window.attributes = lp
         }
     }
 
