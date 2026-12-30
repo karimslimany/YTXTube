@@ -1963,10 +1963,46 @@ object InnerTube {
     }
 
     suspend fun channelCommunity(channelId: String, continuation: String? = null): CommunityPage = withContext(Dispatchers.IO) {
-        val body = if (continuation != null) JSONObject().put("continuation", continuation)
-        else JSONObject().put("browseId", channelId).put("params", CHANNEL_COMMUNITY_TAB)
-        val root = postAny("browse", body)
-        parseCommunity(root)
+        if (continuation != null) {
+            val root = postAny("browse", JSONObject().put("continuation", continuation))
+            return@withContext parseCommunity(root)
+        }
+        // 1) Try legacy "community" tab param first.
+        val direct = runCatching {
+            val root = postAny("browse", JSONObject().put("browseId", channelId).put("params", CHANNEL_COMMUNITY_TAB))
+            parseCommunity(root)
+        }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }.getOrNull()
+        if (direct != null && direct.posts.isNotEmpty()) return@withContext direct
+
+        // 2) Fallback: read the channel's real "Posts" / "Community" tab params from its main page.
+        val channelRoot = postAny("browse", JSONObject().put("browseId", channelId))
+        val inline = parseCommunity(channelRoot)
+        if (inline.posts.isNotEmpty()) return@withContext inline
+
+        var tabParams: String? = null
+        channelRoot.walk { key, obj ->
+            if (tabParams == null && key == "tabRenderer") {
+                val title = obj.optString("title").lowercase()
+                val url = obj.optJSONObject("endpoint")
+                    ?.optJSONObject("commandMetadata")
+                    ?.optJSONObject("webCommandMetadata")
+                    ?.optString("url")
+                    .orEmpty()
+                    .lowercase()
+                if (title.contains("post") || title.contains("communit") ||
+                    title.contains("منشور") || title.contains("منتد") ||
+                    url.endsWith("/posts") || url.endsWith("/community")
+                ) {
+                    tabParams = obj.optJSONObject("endpoint")
+                        ?.optJSONObject("browseEndpoint")
+                        ?.optString("params")
+                        ?.takeIf { it.isNotBlank() }
+                }
+            }
+        }
+        val params = tabParams ?: return@withContext direct ?: CommunityPage(emptyList(), null)
+        val tabRoot = postAny("browse", JSONObject().put("browseId", channelId).put("params", params))
+        parseCommunity(tabRoot)
     }
 
     suspend fun channelShorts(channelId: String, continuation: String? = null): FeedPage = withContext(Dispatchers.IO) {
