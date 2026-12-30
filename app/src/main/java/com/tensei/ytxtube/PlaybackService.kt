@@ -40,6 +40,7 @@ import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.LibraryResult
+import androidx.media3.session.SessionError
 import androidx.media3.session.MediaLibraryService.MediaLibrarySession
 import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.ListenableFuture
@@ -196,6 +197,24 @@ class PlaybackService : MediaLibraryService() {
 
     private inner class SessionCallback : MediaLibrarySession.Callback {
 
+        private val videoId = Regex("[A-Za-z0-9_-]{11}")
+
+        private fun isOwnApp(controller: MediaSession.ControllerInfo) =
+            controller.uid == android.os.Process.myUid()
+
+        // Own app, system-trusted controllers and Android Auto/Automotive only.
+        override fun onConnect(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo,
+        ): MediaSession.ConnectionResult {
+            val allowed = isOwnApp(controller) ||
+                controller.isTrusted ||
+                session.isAutoCompanionController(controller) ||
+                session.isAutomotiveController(controller)
+            return if (allowed) super.onConnect(session, controller)
+            else MediaSession.ConnectionResult.reject()
+        }
+
         // --- Android Auto / media browsing (#33) ---------------------------
         // Browsable tree: Root -> Watch History / Recent Music -> playable
         // videos. Playable items carry the video id as their mediaId, which
@@ -266,6 +285,11 @@ class PlaybackService : MediaLibraryService() {
             browser: MediaSession.ControllerInfo,
             mediaId: String,
         ): ListenableFuture<LibraryResult<MediaItem>> {
+            if (mediaId !in setOf("root", "history", "music") && !videoId.matches(mediaId)) {
+                return com.google.common.util.concurrent.Futures.immediateFuture(
+                    LibraryResult.ofError(SessionError.ERROR_BAD_VALUE),
+                )
+            }
             WatchHistory.load()
             RecentMusic.load()
             val item = when (mediaId) {
@@ -282,9 +306,15 @@ class PlaybackService : MediaLibraryService() {
             controller: MediaSession.ControllerInfo,
             mediaItems: MutableList<MediaItem>,
         ): ListenableFuture<MutableList<MediaItem>> = resolver.submit<MutableList<MediaItem>> {
+            val ownApp = isOwnApp(controller)
+            // Cap external batches; the app's own queue is not limited.
+            require(ownApp || mediaItems.size <= 50) { "Too many media items" }
             mediaItems.map { item ->
-                val local = item.requestMetadata.mediaUri?.takeIf { it.scheme == "file" }
-                    ?: item.mediaMetadata.extras?.getString("local_uri")?.let(Uri::parse)
+                // Local URIs are accepted from this app only.
+                val local = if (!ownApp) null else {
+                    item.requestMetadata.mediaUri?.takeIf { it.scheme == "file" }
+                        ?: item.mediaMetadata.extras?.getString("local_uri")?.let(Uri::parse)
+                }
                 if (local != null) {
 
                     item.buildUpon()
@@ -296,6 +326,7 @@ class PlaybackService : MediaLibraryService() {
                         )
                         .build()
                 } else {
+                    require(videoId.matches(item.mediaId)) { "Invalid media id" }
                     val info = StreamCache.getOrLoad(item.mediaId)
                     item.buildUpon()
                         .setUri(YouTube.watchUrl(item.mediaId))
