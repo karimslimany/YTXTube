@@ -1409,10 +1409,10 @@ fun ShortsScreen(
 // One consistent outlined icon set for Shorts, drawn with a single
 // stroke width and optical size like the original YouTube rail,
 // instead of mismatched Material glyphs.
-private enum class ShortsGlyph { Heart, Comment, Bookmark, Share, Remix, Search, More }
+internal enum class ShortsGlyph { Heart, Comment, Bookmark, Share, Remix, Search, More }
 
 @Composable
-private fun ShortsGlyphIcon(
+internal fun ShortsGlyphIcon(
     glyph: ShortsGlyph,
     tint: Color,
     filled: Boolean = false,

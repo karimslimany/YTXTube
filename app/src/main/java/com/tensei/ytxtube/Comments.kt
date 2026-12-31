@@ -277,7 +277,7 @@ class CommentsState(private val scope: CoroutineScope) {
                     next = page.next
                     arrived(page.comments)
                 }
-                .onFailure { if (videoId == post.id) error = "Couldn't load post comments." }
+                .onFailure { if (videoId == post.id) error = YouTube.friendlyError(it) }
             loading = false
         }
     }
@@ -313,7 +313,9 @@ class CommentsState(private val scope: CoroutineScope) {
         if (repliesLoading[comment.id] == true || replies.containsKey(comment.id)) return
         repliesLoading[comment.id] = true
         scope.launch {
-            runCatching { CommentFeed.more(page, id) }
+            // Post comment threads answer on /browse, video threads on
+            // /next — using the video path for a post returned nothing.
+            runCatching { if (post != null) CommentFeed.postMore(page, post?.id) else CommentFeed.more(page, id) }
                 .onSuccess { if (videoId == id) { replies[comment.id] = it.comments; arrived(it.comments) } }
             repliesLoading.remove(comment.id)
         }

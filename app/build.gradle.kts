@@ -15,8 +15,8 @@ android {
         applicationId = "com.tensei.ytxtube"
         minSdk = 24
         targetSdk = 36
-        versionCode = 2453
-        versionName = "2.3.6.98"
+        versionCode = 2454
+        versionName = "2.3.6.99"
     }
 
     signingConfigs {

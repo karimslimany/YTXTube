@@ -101,6 +101,10 @@ data class CommunityPost(
     val removeLikeParams: String? = null,
     /** Author channel id (UC…) from authorEndpoint, for opening the channel. */
     val channelId: String? = null,
+    /** clickTrackingParams from each toggle's serviceEndpoint wrapper. */
+    val likeClickTracking: String? = null,
+    val dislikeClickTracking: String? = null,
+    val removeClickTracking: String? = null,
 )
 
 @Immutable

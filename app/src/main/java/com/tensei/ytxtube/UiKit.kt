@@ -667,7 +667,11 @@ fun CommunityCard(post: CommunityPost, modifier: Modifier = Modifier) {
             val message = when (e) {
                 is SessionRejectedException -> "YouTube rejected the session. Sign out and sign in again."
                 is NotSignedInException -> "Sign in to like posts."
-                else -> "Couldn't update like. Try again."
+                // Show the server's real reason (HTTP code + InnerTube
+                // status/message) so a failure screenshot is diagnostic
+                // instead of a generic dead end.
+                else -> e.message?.takeIf { it.isNotBlank() }?.take(160)
+                    ?: "Couldn't update like. Try again."
             }
             android.os.Handler(android.os.Looper.getMainLooper()).post {
                 android.widget.Toast.makeText(appContext, message, android.widget.Toast.LENGTH_SHORT).show()
@@ -876,12 +880,18 @@ fun CommunityCard(post: CommunityPost, modifier: Modifier = Modifier) {
                     .padding(vertical = 4.dp, horizontal = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(
-                    Icons.Outlined.Comment,
-                    contentDescription = "Comments",
-                    tint = c.onSurface,
-                    modifier = Modifier.size(24.dp),
-                )
+                // Same speech-bubble glyph as the Shorts comment button,
+                // not the rectangular Material comment icon.
+                Box(
+                    Modifier.size(24.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    ShortsGlyphIcon(
+                        ShortsGlyph.Comment,
+                        tint = c.onSurface,
+                        modifier = Modifier.size(24.dp),
+                    )
+                }
                 post.comments?.takeIf { it.isNotBlank() }?.let {
                     Spacer(Modifier.width(8.dp))
                     Text(it, color = c.onSurface, fontSize = 14.sp, fontWeight = FontWeight.Medium)

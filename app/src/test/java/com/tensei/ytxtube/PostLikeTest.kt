@@ -143,6 +143,69 @@ class PostLikeTest {
         assertFalse(body.has("params"))
     }
 
+    @Test fun parseCommunityClickTrackingFromServiceEndpoint() {
+        val root = JSONObject(
+            """
+            {"contents":[{"backstagePostRenderer":{
+              "postId":"UgkxCt","authorText":{"simpleText":"Ch"},
+              "contentText":{"simpleText":"hi"},"voteStatus":"INDIFFERENT",
+              "actionButtons":{"commentActionButtonsRenderer":{
+                "likeButton":{"toggleButtonRenderer":{"isToggled":false,
+                  "defaultServiceEndpoint":{"clickTrackingParams":"ct-like","likeEndpoint":{
+                    "status":"LIKE","target":{"postId":"UgkxCt"},"likeParams":"like-p"}},
+                  "toggledServiceEndpoint":{"clickTrackingParams":"ct-remove","likeEndpoint":{
+                    "status":"INDIFFERENT","target":{"postId":"UgkxCt"},"removeLikeParams":"remove-p"}}}},
+                "dislikeButton":{"toggleButtonRenderer":{"isToggled":false,
+                  "defaultServiceEndpoint":{"clickTrackingParams":"ct-dislike","likeEndpoint":{
+                    "status":"DISLIKE","target":{"postId":"UgkxCt"},"dislikeParams":"dislike-p"}}}}
+              }}
+            }}]}
+            """.trimIndent(),
+        )
+        val post = InnerTube.parseCommunity(root).posts.single()
+        assertEquals("ct-like", post.likeClickTracking)
+        assertEquals("ct-dislike", post.dislikeClickTracking)
+        assertEquals("ct-remove", post.removeClickTracking)
+    }
+
+    @Test fun identityDelegationTokenNotChannelId() {
+        // Delegation must come from datasyncIdToken/pageIdToken, never the
+        // UC… browse id (sending that as onBehalfOfUser breaks writes).
+        val menu = JSONObject(
+            """
+            {"contents":[
+              {"accountItem":{"accountName":{"simpleText":"Main"},
+                "channelHandle":{"simpleText":"@main"},"isSelected":true,
+                "serviceEndpoint":{"browseEndpoint":{"browseId":"UCmainchannel0000000000"}},
+                "selectActiveIdentityEndpoint":{"supportedTokens":[
+                  {"datasyncIdToken":{"datasyncIdToken":"111||222"}}]}}},
+              {"accountItem":{"accountName":{"simpleText":"Brand"},
+                "channelHandle":{"simpleText":"@brand"},"isSelected":false,
+                "serviceEndpoint":{"browseEndpoint":{"browseId":"UCbrandchannel000000000"}},
+                "selectActiveIdentityEndpoint":{"supportedTokens":[
+                  {"pageIdToken":{"pageId":"333"}}]}}},
+              {"accountItem":{"accountName":{"simpleText":"NoToken"},
+                "serviceEndpoint":{"browseEndpoint":{"browseId":"UCnotoken0000000000000"}}}}
+            ]}
+            """.trimIndent(),
+        )
+        val identities = Account.parseIdentities(menu)
+        assertEquals(2, identities.size)
+        assertEquals("111||222", identities[0].pageId)
+        assertEquals("333", identities[1].pageId)
+    }
+
+    @Test fun innertubeHttpErrorKeepsServerReason() {
+        val msg = innertubeHttpError(
+            400,
+            "{\"error\":{\"code\":400,\"message\":\"Invalid target\",\"status\":\"INVALID_ARGUMENT\"}}",
+        )
+        assertTrue(msg!!.contains("400"))
+        assertTrue(msg.contains("INVALID_ARGUMENT"))
+        assertTrue(msg.contains("Invalid target"))
+        assertNull(innertubeHttpError(500, "not json"))
+    }
+
     @Test fun innertubeErrorPayloadDetected() {
         assertNull(innertubeErrorMessage(JSONObject("{}")))
         assertNull(innertubeErrorMessage(JSONObject("{\"actions\":[]}")))
@@ -238,13 +301,13 @@ class PostLikeTest {
             likeParams = "like-p", dislikeParams = "dislike-p", removeLikeParams = "remove-p",
         )
         val bodies = postLikeAttemptBodies(post, LikeStatus.Like)
-        // renderer target == postId target, so duplicates collapse:
-        // {postId}+like-p, {postId}, {postId}+dislike-p, {postId}+remove-p
-        assertEquals(4, bodies.size)
+        // renderer target == postId target, so duplicates collapse to
+        // {postId}+like-p and {postId}. Other statuses' params are never
+        // retried on the like endpoint — they can encode that other vote
+        // and undo the press.
+        assertEquals(2, bodies.size)
         assertEquals("like-p", bodies[0].optString("params"))
         assertEquals("Ugkx1", bodies[0].getJSONObject("target").optString("postId"))
         assertFalse(bodies[1].has("params"))
-        assertEquals("dislike-p", bodies[2].optString("params"))
-        assertEquals("remove-p", bodies[3].optString("params"))
     }
 }

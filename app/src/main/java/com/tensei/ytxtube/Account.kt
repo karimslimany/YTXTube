@@ -289,7 +289,13 @@ object Account {
 
     /** Delegated page id of the chosen identity, or null for the default one. */
     val activePageId: String?
+        // Legacy builds stored the channel browse id (UC…) here and sent it
+        // as onBehalfOfUser/X-Goog-PageId. A UC id is NOT a delegated page
+        // id — writes (post like, comment posting) were rejected/no-oped
+        // under it. Ignore such values; only server-issued datasync/page
+        // tokens (see parseIdentities) are valid delegation.
         get() = entries.firstOrNull { it.id == activeAccountId }?.pageId
+            ?.takeUnless { it.startsWith("UC") }
 
     suspend fun refreshIdentities() = withContext(Dispatchers.IO) {
         if (!signedIn) { identities = emptyList(); return@withContext }
@@ -303,10 +309,19 @@ object Account {
         menu.walk { key, obj ->
             if (key != "accountItem") return@walk
             val name = obj.text("accountName") ?: return@walk
+            // Delegation token only: datasyncIdToken (preferred, full
+            // "<pageId>||<manager>" form) or pageIdToken.pageId from the
+            // supportedTokens of selectActiveIdentityEndpoint. Never derive
+            // it from the UC… browse id — that is a channel id, and sending
+            // it as onBehalfOfUser breaks authenticated writes.
             var pageId: String? = null
             obj.walk { k, o ->
-                if (pageId == null && k == "browseEndpoint") {
-                    o.optString("browseId").takeIf { it.startsWith("UC") }?.let { pageId = it }
+                when (k) {
+                    "datasyncIdToken" -> o.optString("datasyncIdToken").ifBlank { null }
+                        ?.let { pageId = it }
+                    "pageIdToken" -> if (pageId == null) {
+                        o.optString("pageId").ifBlank { null }?.let { pageId = it }
+                    }
                 }
             }
             val pid = pageId ?: return@walk
@@ -849,7 +864,7 @@ object InnerTube {
             .put("racyCheckOk", true),
     )
 
-    internal fun post(endpoint: String, body: JSONObject, anonymous: Boolean = false): JSONObject {
+    internal fun post(endpoint: String, body: JSONObject, anonymous: Boolean = false, clickTrackingParams: String? = null): JSONObject {
         // A 401/403 usually means the stored session rotted (rotated cookies,
         // retired client version, aged visitor data). Refresh the web config
         // once and retry before giving up — this self-heals the "comments and
@@ -872,6 +887,9 @@ object InnerTube {
                     // Brand-channel identity (#36): act on behalf of the channel
                     // the user picked for this Google account.
                     if (!anonymous) Account.activePageId?.let { put("user", JSONObject().put("onBehalfOfUser", it)) }
+                    clickTrackingParams?.takeIf { it.isNotBlank() }?.let {
+                        put("clickTracking", JSONObject().put("clickTrackingParams", it))
+                    }
                 },
             )
             val langCode = LanguageSettings.effectiveLanguageCode()
@@ -892,7 +910,14 @@ object InnerTube {
                 .header("X-Youtube-Client-Name", "1")
                 .header("X-Youtube-Client-Version", Account.clientVersion())
                 .apply { Account.visitorData()?.let { header("X-Goog-Visitor-Id", it) } }
-                .apply { if (auth != null) Account.activePageId?.let { header("X-Goog-PageId", it) } }
+                .apply {
+                    // X-Goog-PageId is the page-id half of the datasync
+                    // token ("<pageId>||<manager>"); onBehalfOfUser above
+                    // carries the full token.
+                    if (auth != null) Account.activePageId?.let {
+                        header("X-Goog-PageId", it.substringBefore("||"))
+                    }
+                }
                 .build()
             val result = Net.client.newCall(request).execute().use { r ->
                 if (auth != null) Account.absorbSetCookies(r.headers("Set-Cookie"))
@@ -900,9 +925,17 @@ object InnerTube {
                 when {
                     r.code == 401 || r.code == 403 -> {
                         if (!anonymous && !refreshed) null
-                        else throw SessionRejectedException("YouTube rejected the session (${r.code}). Try signing in again.")
+                        else throw SessionRejectedException(
+                            "YouTube rejected the session (${r.code}). " +
+                                (innertubeHttpError(r.code, text) ?: "Try signing in again."),
+                        )
                     }
-                    !r.isSuccessful -> throw IOException("YouTube returned ${r.code}")
+                    // Keep the server's own error message/status: discarding
+                    // the body turned every write failure into an opaque
+                    // "YouTube returned 400" with no diagnosable reason.
+                    !r.isSuccessful -> throw IOException(
+                        innertubeHttpError(r.code, text) ?: "YouTube returned ${r.code}",
+                    )
                     else -> JSONObject(text)
                 }
             }
@@ -2182,10 +2215,32 @@ object InnerTube {
         // writing by re-reading the post's server voteStatus, and retry
         // with alternative body shapes (set-state, so idempotent) before
         // giving up and letting the UI roll back with a real error.
+        // Re-read the post first so target/params/clickTracking are bound
+        // to the current session and surface, not a stale feed copy.
+        val fresh = runCatching { fetchFreshPost(post) }.getOrNull()
+        val effective = if (fresh != null && (fresh.likeTarget != null || fresh.likeParams != null)) {
+            post.copy(
+                likeTarget = fresh.likeTarget ?: post.likeTarget,
+                likeParams = fresh.likeParams ?: post.likeParams,
+                dislikeParams = fresh.dislikeParams ?: post.dislikeParams,
+                removeLikeParams = fresh.removeLikeParams ?: post.removeLikeParams,
+                likeClickTracking = fresh.likeClickTracking ?: post.likeClickTracking,
+                dislikeClickTracking = fresh.dislikeClickTracking ?: post.dislikeClickTracking,
+                removeClickTracking = fresh.removeClickTracking ?: post.removeClickTracking,
+                detailId = fresh.detailId ?: post.detailId,
+                detailParams = fresh.detailParams ?: post.detailParams,
+                channelId = fresh.channelId ?: post.channelId,
+            )
+        } else post
+        val clickTracking = when (status) {
+            LikeStatus.Like -> effective.likeClickTracking
+            LikeStatus.Dislike -> effective.dislikeClickTracking
+            LikeStatus.None -> effective.removeClickTracking
+        }
         var lastError: Throwable? = null
-        for (body in postLikeAttemptBodies(post, status)) {
+        for (body in postLikeAttemptBodies(effective, status)) {
             try {
-                val response = post(postLikeEndpoint(status), body)
+                val response = post(postLikeEndpoint(status), body, clickTrackingParams = clickTracking)
                 // InnerTube can answer 200 with an error payload; that is
                 // a refusal, not a success.
                 innertubeErrorMessage(response)?.let { throw IOException(it) }
@@ -2194,7 +2249,7 @@ object InnerTube {
                 continue
             }
             kotlinx.coroutines.delay(600)
-            val verified = runCatching { fetchPostVoteStatus(post) }.getOrNull()
+            val verified = runCatching { fetchPostVoteStatus(effective) }.getOrNull()
             // Null = post not re-readable (not on the channel's first
             // community page and no detail endpoint): inconclusive, so
             // accept the write rather than rolling back a good like.
@@ -2203,26 +2258,31 @@ object InnerTube {
         }
         // One last re-read: browse responses can lag the write briefly.
         kotlinx.coroutines.delay(1200)
-        if (runCatching { fetchPostVoteStatus(post) }.getOrNull() == status) return@withContext
+        if (runCatching { fetchPostVoteStatus(effective) }.getOrNull() == status) return@withContext
         throw lastError ?: IOException("Couldn't update like. Try again.")
     }
 
-    /** Server voteStatus for [post] re-read from detail/channel surface. */
-    private suspend fun fetchPostVoteStatus(post: CommunityPost): LikeStatus? {
+    /** Fresh copy of [post] from channel surface first, then detail page. */
+    private suspend fun fetchFreshPost(post: CommunityPost): CommunityPost? {
+        post.channelId?.let { channelId ->
+            val found = runCatching { channelCommunity(channelId).posts }
+                .getOrNull()?.firstOrNull { it.id == post.id }
+            if (found != null) return found
+        }
         post.detailId?.let { detailId ->
             val body = JSONObject().put("browseId", detailId)
             post.detailParams?.let { body.put("params", it) }
             val found = runCatching { parseCommunity(post("browse", body)).posts }
                 .getOrNull()?.firstOrNull { it.id == post.id }
-            if (found != null) return found.voteStatus
-        }
-        post.channelId?.let { channelId ->
-            val found = runCatching { channelCommunity(channelId).posts }
-                .getOrNull()?.firstOrNull { it.id == post.id }
-            if (found != null) return found.voteStatus
+            if (found != null) return found
         }
         return null
     }
+
+    /** Server voteStatus for [post], channel surface first (same surface
+     *  the user pressed on), detail page as fallback. */
+    private suspend fun fetchPostVoteStatus(post: CommunityPost): LikeStatus? =
+        fetchFreshPost(post)?.voteStatus
 
     suspend fun setSubscribed(channelId: String, subscribed: Boolean) = withContext(Dispatchers.IO) {
         post(
@@ -2730,10 +2790,24 @@ object InnerTube {
                     // just the two toggles: some surfaces nest the
                     // likeEndpoint elsewhere, and missing it meant a
                     // params-less fallback write the server ignored.
-                    for (toggle in listOfNotNull(obj, original)) {
-                        toggle.walk { key, endpoint ->
-                            if (key == "likeEndpoint") {
-                                endpoint.optJSONObject("target")?.let { likeTarget = it.toString() }
+                    var likeClickTracking: String? = null
+                    var dislikeClickTracking: String? = null
+                    var removeClickTracking: String? = null
+                    // Recursive scan keeping the serviceEndpoint wrapper, so
+                    // its clickTrackingParams (sent as context.clickTracking
+                    // by the web client) are not lost.
+                    fun scanEndpoints(node: Any?) {
+                        when (node) {
+                            is JSONObject -> {
+                                val endpoint = node.optJSONObject("likeEndpoint")
+                                if (endpoint != null) {
+                                    val ct = node.optString("clickTrackingParams").ifBlank { null }
+                                    when (endpoint.optString("status")) {
+                                        "LIKE" -> if (ct != null) likeClickTracking = ct
+                                        "DISLIKE" -> if (ct != null) dislikeClickTracking = ct
+                                        "INDIFFERENT" -> if (ct != null) removeClickTracking = ct
+                                    }
+                                    endpoint.optJSONObject("target")?.let { likeTarget = it.toString() }
                                 // One likeEndpoint can carry all three
                                 // params fields (like/dislike/remove), but
                                 // toggle endpoints also reuse the
@@ -2743,15 +2817,21 @@ object InnerTube {
                                 // authoritative and other named fields
                                 // only fill empty slots — otherwise a
                                 // remove endpoint overwrites likeParams.
-                                val merged = mergeLikeEndpointParams(
-                                    likeParams, dislikeParams, removeLikeParams, endpoint,
-                                )
-                                likeParams = merged.first
-                                dislikeParams = merged.second
-                                removeLikeParams = merged.third
+                                    val merged = mergeLikeEndpointParams(
+                                        likeParams, dislikeParams, removeLikeParams, endpoint,
+                                    )
+                                    likeParams = merged.first
+                                    dislikeParams = merged.second
+                                    removeLikeParams = merged.third
+                                }
+                                val keys = node.keys()
+                                while (keys.hasNext()) scanEndpoints(node.opt(keys.next()))
                             }
+                            is JSONArray -> for (i in 0 until node.length()) scanEndpoints(node.opt(i))
                         }
                     }
+                    scanEndpoints(obj)
+                    if (original != null) scanEndpoints(original)
                     // If the renderer had no postId, the like target's
                     // postId is the real id (the trackingParams fallback
                     // above is not a valid like target / post URL).
@@ -2770,7 +2850,7 @@ object InnerTube {
                                 detail?.optString("browseId")?.ifBlank { null },
                                 detail?.optString("params")?.ifBlank { null },
                                 voteStatus, likeTarget, likeParams, dislikeParams, removeLikeParams,
-                                authorChannelId,
+                                authorChannelId, likeClickTracking, dislikeClickTracking, removeClickTracking,
                             ),
                         )
                     }
@@ -3020,8 +3100,8 @@ internal fun mergeLikeEndpointParams(
 /**
  * Ordered, de-duplicated request bodies for a post vote: renderer
  * target+params first (YouTube.js LikeEndpoint shape), then plain
- * postId target, then params-less variants, then the other params
- * fields as a last resort. Verify-after-write decides which landed.
+ * postId target, then params-less variants. Verify-after-write
+ * decides which landed.
  */
 internal fun postLikeAttemptBodies(post: CommunityPost, status: LikeStatus): List<JSONObject> {
     val rendererTarget = post.likeTarget?.let { runCatching { JSONObject(it) }.getOrNull() }
@@ -3040,9 +3120,8 @@ internal fun postLikeAttemptBodies(post: CommunityPost, status: LikeStatus): Lis
     add(null, params)
     add(rendererTarget, null)
     add(null, null)
-    for (alt in listOf(post.likeParams, post.dislikeParams, post.removeLikeParams)) {
-        alt?.takeIf { it.isNotBlank() && it != params }?.let { add(null, it) }
-    }
+    // Never retry with another status's params: dislike/remove params on
+    // the like endpoint can encode that other vote and undo the press.
     return bodies.values.toList()
 }
 
@@ -3067,6 +3146,13 @@ internal fun innertubeErrorMessage(root: JSONObject): String? {
     val code = error.optInt("code", 0).takeIf { it != 0 }
     if (message == null && status == null && code == null) return null
     return listOfNotNull("YouTube error", code?.toString(), status, message).joinToString(": ")
+}
+
+/** Server error detail from a non-2xx InnerTube body, with HTTP code. */
+internal fun innertubeHttpError(code: Int, body: String): String? {
+    val parsed = runCatching { JSONObject(body) }.getOrNull()
+        ?.let { innertubeErrorMessage(it) }
+    return parsed?.let { "YouTube $code: ${it.removePrefix("YouTube error: ")}" }
 }
 
 @Immutable

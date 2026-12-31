@@ -49,11 +49,20 @@ object CommentFeed {
 
     /** Post comments live on the post detail page, not the video comments path. */
     suspend fun postFirst(post: CommunityPost): CommentsPage = withContext(Dispatchers.IO) {
-        val detailId = post.detailId
-            ?: throw IOException("Couldn't load post comments.")
+        // Some surfaces omit the reply button's detail endpoint; recover it
+        // from the channel's community tab copy of the same post.
+        var effective = post
+        if (effective.detailId == null && effective.channelId != null) {
+            runCatching { InnerTube.channelCommunity(effective.channelId!!).posts }
+                .getOrNull()?.firstOrNull { it.id == post.id && it.detailId != null }
+                ?.let { effective = it }
+        }
+        val detailId = effective.detailId
+            ?: throw IOException("Couldn't load post comments (no post detail endpoint).")
         val body = JSONObject().put("browseId", detailId)
-        post.detailParams?.let { body.put("params", it) }
+        effective.detailParams?.let { body.put("params", it) }
         val root = InnerTube.postAny("browse", body)
+        innertubeErrorMessage(root)?.let { throw IOException(it) }
         // The detail page may already carry the first comment threads.
         val inline = parsePage(root)
         if (inline.comments.isNotEmpty()) {
@@ -73,8 +82,12 @@ object CommentFeed {
                 }
             }
         }
-        val start = token ?: throw IOException("Couldn't load post comments.")
+        val start = token ?: throw IOException("Couldn't load post comments (no comment section).")
         val page = InnerTube.postAny("browse", JSONObject().put("continuation", start))
+        innertubeErrorMessage(page)?.let { throw IOException(it) }
+        // Seed posting params from both responses: createCommentParams can
+        // live in the detail header or the continuation header.
+        CommentPosting.seed(post.id, root)
         CommentPosting.seed(post.id, page)
         parsePage(page)
     }
