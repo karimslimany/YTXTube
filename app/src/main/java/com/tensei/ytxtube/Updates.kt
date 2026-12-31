@@ -439,8 +439,17 @@ class UpdateState(private val scope: CoroutineScope) {
             .url(url)
             .header("User-Agent", "Tubo/${BuildConfig.VERSION_NAME}")
             .build()
+        // The shared client caps a whole call at 45 s and caches to disk:
+        // a multi-MB APK on a slow link would die mid-download (the same
+        // trap Downloads avoids), and APK bytes must not evict the HTTP
+        // metadata cache. Derive a client without either.
+        val downloadClient = Net.client.newBuilder()
+            .callTimeout(0, java.util.concurrent.TimeUnit.MILLISECONDS)
+            .cache(null)
+            .build()
+        var actualSha256 = ""
         try {
-            var response = Net.client.newCall(requestFor(update.apkUrl)).execute()
+            var response = downloadClient.newCall(requestFor(update.apkUrl)).execute()
             if (!response.isSuccessful) {
                 // Asset renamed YTXTube.apk -> Tubo.apk: Atom fallback guesses
                 // the old name, so retry the other name on failure.
@@ -453,13 +462,24 @@ class UpdateState(private val scope: CoroutineScope) {
                 }
                 if (alt != null) {
                     response.close()
-                    response = Net.client.newCall(requestFor(alt)).execute()
+                    response = downloadClient.newCall(requestFor(alt)).execute()
                 }
             }
             response.use { response ->
                 if (!response.isSuccessful) error("HTTP ${response.code}")
                 val body = response.body ?: error("Empty download")
-                val total = body.contentLength().takeIf { it > 0 } ?: update.sizeBytes
+                // Reject a wrong/oversize asset from its declared length
+                // before writing a byte; chunked responses (length -1)
+                // still get the in-loop caps below.
+                val declared = body.contentLength()
+                if (declared > maxBytes) error("Update file is too large")
+                if (declared > 0 && update.sizeBytes > 0L && declared != update.sizeBytes) {
+                    error("Download size mismatch")
+                }
+                val total = declared.takeIf { it > 0 } ?: update.sizeBytes
+                // Hash while downloading instead of re-reading the whole
+                // APK from disk afterwards just to verify it.
+                val digest = java.security.MessageDigest.getInstance("SHA-256")
                 body.byteStream().use { input ->
                     target.outputStream().use { output ->
                         val buffer = ByteArray(64 * 1024)
@@ -468,6 +488,7 @@ class UpdateState(private val scope: CoroutineScope) {
                         var lastTick = 0L
                         while (input.read(buffer).also { read = it } > 0) {
                             output.write(buffer, 0, read)
+                            digest.update(buffer, 0, read)
                             done += read
                             if (done > maxBytes) error("Update file is too large")
                             if (total > 0) {
@@ -481,6 +502,7 @@ class UpdateState(private val scope: CoroutineScope) {
                         }
                     }
                 }
+                actualSha256 = digest.digest().joinToString("") { "%02x".format(it) }
             }
             if (target.length() <= 0L) error("Empty download")
             if (update.sizeBytes > 0L && target.length() != update.sizeBytes) {
@@ -488,20 +510,10 @@ class UpdateState(private val scope: CoroutineScope) {
                 error("Download size mismatch")
             }
             // Verify SHA-256 against the published digest before the APK
-            // ever reaches the installer.
-            run {
-                val actual = java.security.MessageDigest.getInstance("SHA-256").let { md ->
-                    target.inputStream().use { input ->
-                        val buf = ByteArray(64 * 1024)
-                        var n: Int
-                        while (input.read(buf).also { n = it } > 0) md.update(buf, 0, n)
-                    }
-                    md.digest().joinToString("") { "%02x".format(it) }
-                }
-                if (!actual.equals(update.sha256, ignoreCase = true)) {
-                    target.delete()
-                    error("Download checksum mismatch")
-                }
+            // ever reaches the installer (hashed during the download above).
+            if (!actualSha256.equals(update.sha256, ignoreCase = true)) {
+                target.delete()
+                error("Download checksum mismatch")
             }
         } catch (t: Throwable) {
             target.delete()

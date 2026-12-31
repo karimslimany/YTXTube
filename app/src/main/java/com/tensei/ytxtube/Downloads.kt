@@ -28,6 +28,8 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
@@ -228,11 +230,12 @@ object Downloads {
             .connectTimeout(30, TimeUnit.SECONDS)
             .readTimeout(60, TimeUnit.SECONDS)
             .writeTimeout(60, TimeUnit.SECONDS)
-            // The shared client's dispatcher caps at 5 requests per host,
-            // which strangled the parallel chunk lanes. Downloads get their
-            // own dispatcher so all lanes really run at once — the video
-            // server throttles per connection, so lanes are what make
-            // downloads fast.
+            // Media bytes must never land in the shared 32 MB HTTP cache:
+            // they would evict the metadata responses it exists for.
+            .cache(null)
+            // Downloads get their own dispatcher so the parallel chunk
+            // lanes really run at once — the video server throttles per
+            // connection, so lanes are what make downloads fast.
             .dispatcher(
                 okhttp3.Dispatcher().apply {
                     maxRequests = 32
@@ -953,24 +956,32 @@ object Downloads {
 
         val pending = (0 until chunkCount).filter { it !in done }
         coroutineScope {
-            // All chunks in flight at once (bounded by the download
-            // dispatcher's per-host limit) — batching them in groups meant
-            // one throttled lane held up every lane behind it.
+            // Bounded lanes, not one coroutine per chunk: a large download
+            // has hundreds of 2 MB chunks, and launching all of them at
+            // once allocated a 128 KiB buffer (plus a queued OkHttp call)
+            // for every chunk before the dispatcher let any run. Eight
+            // lanes keep the per-connection-throttled server saturated —
+            // the dispatcher's per-host cap is 12 — while a finished lane
+            // immediately takes the next chunk, so no lane waits behind a
+            // throttled batch-mate the way fixed grouping did.
+            val lanes = Semaphore(MAX_CHUNK_LANES)
             pending.map { index ->
                 async {
-                    val startBytes = synchronized(partials) { partials[index] } ?: 0L
-                    downloadChunk(url, file, index, chunkSize, total, initialBytes = startBytes,
-                        onPartial = { b ->
-                            synchronized(partials) { partials[index] = b }
-                            persistChunks()
-                        },
-                    ) { n ->
-                        counter.addAndGet(n)
-                        onProgress(n)
+                    lanes.withPermit {
+                        val startBytes = synchronized(partials) { partials[index] } ?: 0L
+                        downloadChunk(url, file, index, chunkSize, total, initialBytes = startBytes,
+                            onPartial = { b ->
+                                synchronized(partials) { partials[index] = b }
+                                persistChunks()
+                            },
+                        ) { n ->
+                            counter.addAndGet(n)
+                            onProgress(n)
+                        }
+                        synchronized(done) { done.add(index) }
+                        synchronized(partials) { partials.remove(index) }
+                        persistChunks()
                     }
-                    synchronized(done) { done.add(index) }
-                    synchronized(partials) { partials.remove(index) }
-                    persistChunks()
                 }
             }.awaitAll()
         }
@@ -1042,6 +1053,9 @@ object Downloads {
     }
 
     private const val CHUNK_BYTES = 2L * 1024 * 1024
+
+    /** Parallel chunk lanes per transfer; see transferChunked. */
+    private const val MAX_CHUNK_LANES = 8
 
     private fun withRange(url: String, start: Long, end: Long): String {
         val parsed = url.toHttpUrlOrNull() ?: return url

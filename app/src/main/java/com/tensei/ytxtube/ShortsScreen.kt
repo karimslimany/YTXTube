@@ -100,6 +100,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import org.schabi.newpipe.extractor.stream.Stream
 import androidx.media3.common.MediaItem
@@ -407,6 +408,9 @@ fun ShortsScreen(
     // preloaded source's first frame is still decoding.
     var renderedId by remember { mutableStateOf<String?>(null) }
     var playing by remember { mutableStateOf(true) }
+    // Actual rendering state (isPlaying), distinct from playWhenReady above:
+    // the progress poll below only runs while frames are really advancing.
+    var actuallyPlaying by remember { mutableStateOf(false) }
     var buffering by remember { mutableStateOf(false) }
     var loading by remember { mutableStateOf(false) }
     var muted by remember { mutableStateOf(false) }
@@ -460,7 +464,21 @@ fun ShortsScreen(
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
+                actuallyPlaying = isPlaying
                 if (isPlaying) playing = true
+                position = exo.currentPosition.coerceAtLeast(0L)
+                duration = exo.duration.takeIf { it > 0 } ?: 0L
+            }
+
+            override fun onPositionDiscontinuity(
+                oldPosition: Player.PositionInfo,
+                newPosition: Player.PositionInfo,
+                reason: Int,
+            ) {
+                // Seeks and the repeat-one loop wrap land here; keep the
+                // progress bar exact without waiting for the next poll tick.
+                position = newPosition.positionMs.coerceAtLeast(0L)
+                duration = exo.duration.takeIf { it > 0 } ?: 0L
             }
 
             override fun onRenderedFirstFrame() {
@@ -469,6 +487,8 @@ fun ShortsScreen(
 
             override fun onPlaybackStateChanged(state: Int) {
                 buffering = state == Player.STATE_BUFFERING
+                position = exo.currentPosition.coerceAtLeast(0L)
+                duration = exo.duration.takeIf { it > 0 } ?: 0L
                 if (state == Player.STATE_READY) {
                     loading = false
                     playError = null
@@ -519,11 +539,19 @@ fun ShortsScreen(
         exo.addListener(listener)
         onDispose { exo.removeListener(listener) }
     }
-    LaunchedEffect(exo) {
+    // Progress updates: Player.Listener events do not fire continuously
+    // during playback, so a poll is still needed while frames advance —
+    // but only then. Paused, buffering, ended or off-screen (inactive)
+    // states get exact values from the listener callbacks above and cost
+    // zero wakeups; PowerSaver halves the tick rate like the main player.
+    LaunchedEffect(exo, active, actuallyPlaying, PowerSaver.active) {
+        position = exo.currentPosition.coerceAtLeast(0L)
+        duration = exo.duration.takeIf { it > 0 } ?: 0L
+        if (!active || !actuallyPlaying) return@LaunchedEffect
         while (true) {
+            delay(if (PowerSaver.active) 500 else 200)
             position = exo.currentPosition.coerceAtLeast(0L)
             duration = exo.duration.takeIf { it > 0 } ?: 0L
-            delay(200)
         }
     }
 
@@ -631,7 +659,10 @@ fun ShortsScreen(
     // every byte belongs to the Short on screen. Keyed on the pager's
     // TARGET page so the incoming Short is already buffered when the
     // snap lands, not started after it.
-    LaunchedEffect(feed.videos, targetPage) {
+    LaunchedEffect(feed.videos, targetPage, active) {
+        // Off-screen (another tab/overlay): no preload work or wait-loop
+        // wakeups at all; becoming active again re-runs this effect.
+        if (!active) return@LaunchedEffect
         val sustainable = NetworkSpeed.sustainableKbps()
         val onMobile = NetworkSpeed.isOnMobileData()
         val preloadCount = when {
@@ -660,17 +691,24 @@ fun ShortsScreen(
         // swiping cancels this effect and the next page re-evaluates.
         val currentTargetId = feed.videos.getOrNull(targetPage)?.id
         var waitedMs = 0
+        var settled = false
         while (waitedMs < 20_000) {
             val aheadMs = exo.bufferedPosition - exo.currentPosition
             val fullyBuffered = exo.duration > 0 && exo.bufferedPosition >= exo.duration - 500
             if (exo.currentMediaItem?.mediaId == currentTargetId &&
                 exo.playbackState == Player.STATE_READY &&
                 (aheadMs >= 3_000 || fullyBuffered)
-            ) break
+            ) {
+                settled = true
+                break
+            }
             delay(250)
             waitedMs += 250
         }
-        if (exo.playbackState != Player.STATE_READY) return@LaunchedEffect
+        // Timed out without settling (thin buffer or mismatched item):
+        // skip the head start instead of competing with playback, as the
+        // comment above intends. The next swipe/page change re-evaluates.
+        if (!settled) return@LaunchedEffect
 
         withContext(Dispatchers.IO) { upcoming.forEach { StreamCache.prefetch(it.id) } }
         upcoming.forEachIndexed { index, item ->
@@ -1954,7 +1992,18 @@ private class ShortsPreloader(context: Context) {
                             .setExceedRendererCapabilitiesIfNecessary(false),
                     )
                 },
-            ),
+            )
+            // Same audio-focus contract as the main player: without it,
+            // other apps' audio overlaps Shorts and unplugging headphones
+            // keeps blasting through the speaker.
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(C.USAGE_MEDIA)
+                    .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+                    .build(),
+                true,
+            )
+            .setHandleAudioBecomingNoisy(true),
     ).apply {
         videoScalingMode = C.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING
         repeatMode = Player.REPEAT_MODE_ONE

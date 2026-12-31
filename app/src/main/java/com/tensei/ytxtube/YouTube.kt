@@ -172,6 +172,7 @@ data class CommentsPage(val comments: List<Comment>, val total: Int, val disable
 
 
 /** YouTube search filters, encoded into the Innertube `sp` parameter. */
+@Immutable
 data class SearchFilters(
     val sort: Int = 0,      // 0 relevance, 1 rating, 2 upload date, 3 view count
     val uploadDate: Int = 0, // 0 any, 1 hour, 2 today, 3 week, 4 month, 5 year
@@ -1202,6 +1203,13 @@ object StreamSelection {
 
 private val YT_VIDEO_ID_IN_THUMB = Regex("""i\.ytimg\.com/vi/([\w-]{11})/""")
 
+// Thumbnail URL helpers run inside Compose remember on the main thread for
+// every card/avatar: compile these once instead of per call.
+private val THUMB_WIDTH_PARAM = Regex("=w(\\d+)")
+private val AVATAR_EDGE_PARAM = Regex("=s(\\d+)")
+private val AVATAR_EDGE_REPLACE = Regex("=s\\d+")
+private val THUMB_SIZE_REPLACE = Regex("=w\\d+-h\\d+")
+
 fun ytVideoIdFromThumbUrl(url: String): String? = YT_VIDEO_ID_IN_THUMB.find(url)?.groupValues?.getOrNull(1)
 
 fun isLowRungYtimgUrl(url: String): Boolean {
@@ -1210,7 +1218,7 @@ fun isLowRungYtimgUrl(url: String): Boolean {
 }
 
 fun ytimgThumbnailWidth(url: String): Int {
-    Regex("=w(\\d+)").find(url)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { return it }
+    THUMB_WIDTH_PARAM.find(url)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { return it }
     return when {
         "maxresdefault" in url -> 1280
         "sddefault" in url -> 640
@@ -1237,7 +1245,7 @@ fun sharpenFeedThumbnail(apiUrl: String?, videoId: String): String {
 
 
 fun channelAvatarEdgePx(url: String): Int =
-    Regex("=s(\\d+)").find(url)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+    AVATAR_EDGE_PARAM.find(url)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
 
 
 fun normalizeChannelAvatarUrl(url: String): String {
@@ -1249,18 +1257,18 @@ fun normalizeChannelAvatarUrl(url: String): String {
 
 fun sharpenChannelAvatarUrl(url: String, minEdgePx: Int): String {
     val normalized = normalizeChannelAvatarUrl(url)
-    val m = Regex("=s(\\d+)").find(normalized) ?: return normalized
+    val m = AVATAR_EDGE_PARAM.find(normalized) ?: return normalized
     val current = m.groupValues[1].toIntOrNull() ?: return normalized
     // ytc avatars are small sources: always serve the 96px variant,
     // never upscale beyond it (blur) nor leave a tiny =s6/=s88.
     if ("/ytc/" in normalized) {
-        return normalized.replace(Regex("=s\\d+"), "=s96")
+        return normalized.replace(AVATAR_EDGE_REPLACE, "=s96")
     }
     if (current >= minEdgePx) return normalized
 
     val ceiling = if ("/ytc/" in normalized) 96 else 800
     val edge = minOf(minEdgePx, ceiling).coerceAtLeast(current)
-    return normalized.replace(Regex("=s\\d+"), "=s$edge")
+    return normalized.replace(AVATAR_EDGE_REPLACE, "=s$edge")
 }
 
 internal fun upscaleGgphtThumbnail(url: String, targetWidth: Int): String {
@@ -1268,7 +1276,7 @@ internal fun upscaleGgphtThumbnail(url: String, targetWidth: Int): String {
     if (current >= targetWidth) return url
     val height = targetWidth * 9 / 16
     return if ("=w" in url) {
-        url.replace(Regex("=w\\d+-h\\d+"), "=w$targetWidth-h$height")
+        url.replace(THUMB_SIZE_REPLACE, "=w$targetWidth-h$height")
     } else {
         "$url=w$targetWidth-h$height"
     }

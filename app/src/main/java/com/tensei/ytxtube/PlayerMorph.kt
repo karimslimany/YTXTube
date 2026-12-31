@@ -3,6 +3,7 @@ package com.tensei.ytxtube
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -29,6 +30,7 @@ import kotlinx.coroutines.launch
 
 
 
+@Immutable
 data class MorphGeometry(
     val screen: Size,
     val miniCard: Rect,

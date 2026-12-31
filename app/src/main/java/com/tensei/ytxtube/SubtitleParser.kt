@@ -1,9 +1,11 @@
 package com.tensei.ytxtube
 
 import android.util.Log
+import androidx.compose.runtime.Immutable
 import okhttp3.Request
 import java.util.regex.Pattern
 
+@Immutable
 data class ParsedCue(val startMs: Long, val endMs: Long, val text: String)
 
 object SubtitleParser {

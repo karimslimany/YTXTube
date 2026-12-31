@@ -71,9 +71,12 @@ object Net {
     }
 
     val imageClient: OkHttpClient by lazy {
+        // Thumbnails mostly share one host (i.ytimg.com): 24 parallel
+        // fetches meant 24 simultaneous decodes competing for CPU/memory
+        // during a fast scroll. 16 per host still saturates the feed.
         val dispatcher = okhttp3.Dispatcher().apply {
-            maxRequests = 64
-            maxRequestsPerHost = 24
+            maxRequests = 48
+            maxRequestsPerHost = 16
         }
         OkHttpClient.Builder()
             .dispatcher(dispatcher)
