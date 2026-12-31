@@ -2,6 +2,7 @@ package com.tensei.ytxtube
 
 import android.content.Context
 import android.content.SharedPreferences
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
@@ -305,6 +306,7 @@ object QueueStore {
     }
 }
 
+@Immutable
 data class Chapter(val title: String, val startMs: Long)
 
 /** Chapters from description timestamps; empty when the video has none. */

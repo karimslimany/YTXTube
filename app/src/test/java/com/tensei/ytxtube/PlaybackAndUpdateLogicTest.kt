@@ -195,4 +195,18 @@ class PlaybackAndUpdateLogicTest {
         assertEquals("", extractUpdateSha256("no digest here"))
         assertEquals("", extractUpdateSha256("SHA-256 (Tubo.apk): `xyz`"))
     }
+
+    // ---- Stream recovery backoff ----
+
+    @Test fun recoveryBackoffGrowsAndCaps() {
+        assertEquals(500L, streamRecoveryDelayMs(1, decoderError = false))
+        assertEquals(1_000L, streamRecoveryDelayMs(2, decoderError = false))
+        assertEquals(2_000L, streamRecoveryDelayMs(3, decoderError = false))
+        assertEquals(4_000L, streamRecoveryDelayMs(9, decoderError = false))
+    }
+
+    @Test fun decoderRecoveryIsImmediate() {
+        assertEquals(0L, streamRecoveryDelayMs(1, decoderError = true))
+        assertEquals(0L, streamRecoveryDelayMs(0, decoderError = false))
+    }
 }

@@ -388,6 +388,16 @@ object StreamRecovery {
 
 
 
+/**
+ * Delay before recovery attempt [attempt] (1-based). Decoder errors rebuild
+ * immediately; network/HTTP failures back off 0.5 s, 1 s, 2 s (capped 4 s)
+ * so a refusing server or dead link is not retried in a tight loop.
+ */
+internal fun streamRecoveryDelayMs(attempt: Int, decoderError: Boolean): Long {
+    if (decoderError || attempt <= 0) return 0L
+    return minOf(500L shl (attempt - 1).coerceAtMost(3), 4_000L)
+}
+
 @OptIn(UnstableApi::class)
 private class StreamRecoverer(
     private val player: ExoPlayer,
@@ -450,22 +460,33 @@ private class StreamRecoverer(
         // For decoder errors the extracted streams are fine — the rendition /
         // decoder choice was not — so keep the cache and just rebuild.
         if (!isDecoderError) StreamCache.invalidate(id)
-        resolver.execute {
-            val result = runCatching { StreamCache.getOrLoad(id) }
-            main.post {
-                if (released) return@post
-                StreamRecovery.recovering = null
-
-                if (player.currentMediaItem?.mediaId != id || player.playerError == null) return@post
-                result
-                    .onSuccess { resume(item, position, isDecoderError) }
-                    .onFailure {
-                        Log.w("YTXTube", "re-extracting $id failed", it)
-                        StreamRecovery.failed = id to YouTube.friendlyError(it)
-                        skipToNextQueued()
-                    }
+        // Back off before re-extracting after network/HTTP failures: an
+        // immediate retry against a refusing server or a dead link just
+        // burns radio and battery three times in a row. Decoder rebuilds
+        // stay immediate — the streams are fine, only the rendition was not.
+        main.postDelayed({
+            if (released) return@postDelayed
+            if (player.currentMediaItem?.mediaId != id || player.playerError == null) {
+                if (StreamRecovery.recovering == id) StreamRecovery.recovering = null
+                return@postDelayed
             }
-        }
+            resolver.execute {
+                val result = runCatching { StreamCache.getOrLoad(id) }
+                main.post {
+                    if (released) return@post
+                    StreamRecovery.recovering = null
+
+                    if (player.currentMediaItem?.mediaId != id || player.playerError == null) return@post
+                    result
+                        .onSuccess { resume(item, position, isDecoderError) }
+                        .onFailure {
+                            Log.w("YTXTube", "re-extracting $id failed", it)
+                            StreamRecovery.failed = id to YouTube.friendlyError(it)
+                            skipToNextQueued()
+                        }
+                }
+            }
+        }, streamRecoveryDelayMs(attempts, isDecoderError))
     }
 
     
@@ -657,7 +678,8 @@ private class YouTubeMediaSourceFactory(context: Context) : MediaSource.Factory 
         // track, so using it for normal videos silently ignored both the picked language and the
         // picked quality. VOD goes through the generated DASH/progressive path below.
         if (isLive && !hlsUrl.isNullOrBlank()) {
-            Log.i("YTXTube", "media source ${mediaItem.mediaId}: playing live HLS stream from $hlsUrl")
+            // Never log the signed stream URL itself.
+            Log.i("YTXTube", "media source ${mediaItem.mediaId}: playing live HLS stream")
             return HlsMediaSource.Factory(dataSourceFactory).createMediaSource(
                 MediaItem.Builder()
                     .setUri(hlsUrl)

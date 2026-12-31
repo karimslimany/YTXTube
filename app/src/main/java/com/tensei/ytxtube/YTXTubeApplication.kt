@@ -121,7 +121,10 @@ class YTXTubeApplication : Application(), ImageLoaderFactory {
     }
 
     override fun newImageLoader(): ImageLoader = ImageLoader.Builder(this)
-        .crossfade(120)
+        // Crossfade is pure animation work per thumbnail; skip it when the
+        // device is low-RAM or already in a battery/thermal saver state.
+        // (Loader is built once, so this reads the state at first use.)
+        .crossfade(if (DeviceMemory.isLowRam || PowerSaver.active) 0 else 120)
         .respectCacheHeaders(false)
         .okHttpClient { Net.imageClient }
         .memoryCache {
@@ -132,7 +135,7 @@ class YTXTubeApplication : Application(), ImageLoaderFactory {
         .diskCache {
             DiskCache.Builder()
                 .directory(cacheDir.resolve("image_cache"))
-                .maxSizeBytes(50L * 1024 * 1024)
+                .maxSizeBytes(if (DeviceMemory.isLowRam) 25L * 1024 * 1024 else 50L * 1024 * 1024)
                 .build()
         }
         .build()

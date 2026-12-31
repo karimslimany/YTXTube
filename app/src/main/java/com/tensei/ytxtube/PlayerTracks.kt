@@ -120,7 +120,11 @@ object VideoGestureSettings {
  */
 @UnstableApi
 object MediaCache {
-    private const val MAX_BYTES = 320L * 1024L * 1024L
+    // Disk cache (LRU-evicted), not RAM. Low-RAM devices usually also have
+    // tight storage, so they get a smaller cap; everyone else keeps the
+    // replay-friendly 320 MB.
+    private val maxBytes: Long
+        get() = if (DeviceMemory.isLowRam) 128L * 1024L * 1024L else 320L * 1024L * 1024L
 
     @Volatile private var cache: SimpleCache? = null
     @Volatile private var factory: DataSource.Factory? = null
@@ -131,7 +135,7 @@ object MediaCache {
         return runCatching {
             SimpleCache(
                 File(context.cacheDir, "media"),
-                LeastRecentlyUsedCacheEvictor(MAX_BYTES),
+                LeastRecentlyUsedCacheEvictor(maxBytes),
                 StandaloneDatabaseProvider(context.applicationContext),
             ).also { cache = it }
         }.getOrNull()

@@ -2,6 +2,7 @@ package com.tensei.ytxtube
 
 import android.util.Log
 import android.util.LruCache
+import androidx.compose.runtime.Immutable
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.stream.SubtitlesStream
@@ -15,6 +16,7 @@ import java.util.Locale
  * "captions unavailable" on videos that do have captions. Flow reads the InnerTube caption
  * tracklist and plays VTT, so we do the same here.
  */
+@Immutable
 data class CaptionTrack(
     val languageTag: String,
     val label: String,

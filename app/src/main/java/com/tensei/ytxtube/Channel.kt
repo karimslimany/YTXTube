@@ -334,7 +334,7 @@ fun ChannelScreen(
                 CircularProgressIndicator(color = c.primary, strokeWidth = 4.dp, modifier = Modifier.size(36.dp))
             }
             else -> LazyColumn(state = list, contentPadding = contentPadding.withTop(top)) {
-                item(key = "header") {
+                item(key = "header", contentType = "channel-header") {
                     AnimatedVisibility(
                         visible = true,
                         enter = fadeIn(tween(260, easing = Motion.Emphasized)) +
@@ -370,12 +370,12 @@ fun ChannelScreen(
                     }
                     }
                 }
-                item(key = "tabs") {
+                item(key = "tabs", contentType = "channel-tabs") {
                     ChannelTabStrip(selected = state.activeTab, onSelect = { state.selectTab(it) })
                 }
                 when (state.activeTab) {
                     ChannelTab.Videos -> {
-                        items(state.videos, key = { it.id }) { video ->
+                        items(state.videos, key = { it.id }, contentType = { "video" }) { video ->
                             VideoCard(video, onClick = { onOpen(video) }, modifier = Modifier.animateItem())
                         }
                         if (state.loading || state.hasMore) item {
@@ -400,7 +400,7 @@ fun ChannelScreen(
                                 )
                             }
                         } else {
-                            items(state.shorts.chunked(3), key = { row -> row.first().id }) { row ->
+                            items(state.shorts.chunked(3), key = { row -> row.first().id }, contentType = { "shorts-row" }) { row ->
                                 ShortsRow(row, onOpenShort, Modifier.animateItem())
                             }
                             if (state.shortsLoading) item {
@@ -426,7 +426,7 @@ fun ChannelScreen(
                                 )
                             }
                         } else {
-                            items(state.liveVideos, key = { it.id }) { video ->
+                            items(state.liveVideos, key = { it.id }, contentType = { "video" }) { video ->
                                 VideoCard(video, onClick = { onOpen(video) }, modifier = Modifier.animateItem())
                             }
                         }
@@ -447,7 +447,7 @@ fun ChannelScreen(
                                 )
                             }
                         } else {
-                            items(state.communityPosts, key = { it.id }) { post -> CommunityCard(post) }
+                            items(state.communityPosts, key = { it.id }, contentType = { "community-post" }) { post -> CommunityCard(post) }
                         }
                     }
                 }

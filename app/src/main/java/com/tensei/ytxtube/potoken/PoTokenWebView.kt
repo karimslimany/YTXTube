@@ -88,7 +88,7 @@ private constructor(
 
 
   private fun loadHtmlAndObtainBotguard() {
-    Log.d(TAG, "loadHtmlAndObtainBotguard() called")
+    if (com.tensei.ytxtube.BuildConfig.DEBUG) Log.d(TAG, "loadHtmlAndObtainBotguard() called")
 
     scope.launch(exceptionHandler) {
       val html =
@@ -108,7 +108,7 @@ private constructor(
 
   @JavascriptInterface
   fun downloadAndRunBotguard() {
-    Log.d(TAG, "downloadAndRunBotguard() called")
+    if (com.tensei.ytxtube.BuildConfig.DEBUG) Log.d(TAG, "downloadAndRunBotguard() called")
 
     makeBotguardServiceRequest(
       "https://www.youtube.com/api/jnn/v1/Create",
@@ -156,14 +156,14 @@ private constructor(
     ) { responseBody ->
       try {
         val (integrityToken, expirationTimeInSeconds) = parseIntegrityTokenData(responseBody)
-        Log.d(TAG, "Parsed integrity token, expires in $expirationTimeInSeconds sec")
+        if (com.tensei.ytxtube.BuildConfig.DEBUG) Log.d(TAG, "Parsed integrity token, expires in $expirationTimeInSeconds sec")
 
 
         expirationInstant =
           Instant.now().plusSeconds(expirationTimeInSeconds).minus(10, ChronoUnit.MINUTES)
 
 
-        Log.d(TAG, "Evaluating createPoTokenMinter JavaScript...")
+        if (com.tensei.ytxtube.BuildConfig.DEBUG) Log.d(TAG, "Evaluating createPoTokenMinter JavaScript...")
         webView.evaluateJavascript(
           """try {
                         console.log('[JS] Setting integrityToken and calling createPoTokenMinter...');
@@ -194,7 +194,7 @@ private constructor(
 
   @JavascriptInterface
   fun onMinterCreated() {
-    Log.d(TAG, "poToken minter created successfully, initialization complete")
+    if (com.tensei.ytxtube.BuildConfig.DEBUG) Log.d(TAG, "poToken minter created successfully, initialization complete")
     continuation.resume(this)
   }
 
@@ -252,7 +252,7 @@ private constructor(
         return
       }
 
-    Log.d(TAG, "Generated poToken")
+    if (com.tensei.ytxtube.BuildConfig.DEBUG) Log.d(TAG, "Generated poToken")
     popPoTokenContinuation(identifier)?.resume(poToken)
   }
 

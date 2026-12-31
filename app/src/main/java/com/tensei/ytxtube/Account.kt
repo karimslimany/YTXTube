@@ -29,16 +29,21 @@ data class Profile(val name: String, val handle: String?, val avatar: String?)
  * Brand channels share the account's cookies; YouTube tells them apart
  * through the delegated page id, sent as X-Goog-PageId / onBehalfOfUser.
  */
+@Immutable
 data class ChannelIdentity(val pageId: String, val name: String, val handle: String?, val avatar: String?, val selected: Boolean = false)
 
+@Immutable
 data class PlaylistRef(val id: String, val title: String, val thumbnail: String?, val subtitle: String?)
+
+private val MUSIC_THUMB_SIZE = Regex("=w\\d+-h\\d+[^&?]*")
+private val MUSIC_THUMB_EDGE = Regex("=s\\d+[^&?]*")
 
 fun highResMusicThumbnail(url: String?): String? {
     if (url.isNullOrBlank()) return null
     var u = url
     if (u.contains("googleusercontent.com")) {
-        u = u.replace(Regex("=w\\d+-h\\d+[^&?]*"), "=w800-h800-l90-rj")
-             .replace(Regex("=s\\d+[^&?]*"), "=s800-c")
+        u = u.replace(MUSIC_THUMB_SIZE, "=w800-h800-l90-rj")
+             .replace(MUSIC_THUMB_EDGE, "=s800-c")
     } else if (u.contains("ytimg.com/vi/")) {
         u = u.replace("/default.jpg", "/maxresdefault.jpg")
              .replace("/mqdefault.jpg", "/maxresdefault.jpg")
