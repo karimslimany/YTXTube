@@ -422,7 +422,7 @@ fun CommentsCard(state: CommentsState, onOpen: () -> Unit, live: Boolean = false
                 first != null -> Row(verticalAlignment = Alignment.CenterVertically) {
                     ChannelAvatar(first.avatar, first.author, size = 22)
                     Spacer(Modifier.width(8.dp))
-                    Text(
+                    ContentText(
                         text = first.text,
                         color = c.onSurfaceVariant,
                         fontSize = 12.sp,
@@ -730,7 +730,7 @@ private fun CommentRow(
                 if (comment.pinned) Icon(Icons.Rounded.PushPin, "Pinned", tint = c.onSurfaceVariant, modifier = Modifier.size(14.dp))
                 // Name takes the remaining width; time and menu stay fixed, so
                 // every row lines up the same and names truncate only when long.
-                Text(displayName, fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                ContentText(displayName, fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f), alignToContent = false)
                 comment.ago?.let { Text(it, color = c.onSurfaceVariant, fontSize = 12.sp, maxLines = 1) }
                 Box(Modifier.size(20.dp), contentAlignment = Alignment.Center) {
                     Icon(

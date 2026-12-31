@@ -2020,7 +2020,7 @@ private fun VideoDetailsBlock(
 ) {
     Column(Modifier.padding(horizontal = 20.dp)) {
         Spacer(Modifier.height(18.dp))
-        Text(
+        ContentText(
             item.title,
             fontFamily = RoundedHeavy,
             fontWeight = FontWeight.ExtraBold,
@@ -2113,7 +2113,7 @@ private fun VideoDetailsBlock(
                 ChannelAvatar(details?.item?.avatar ?: item.avatar, item.channel, size = 46)
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(item.channel, fontWeight = FontWeight.ExtraBold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    ContentText(item.channel, fontWeight = FontWeight.ExtraBold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, alignToContent = false)
                     details?.subscribers?.takeIf { it > 0 }?.let {
                         Text("${formatCount(it)} subscribers", color = c.onSurfaceVariant, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     }

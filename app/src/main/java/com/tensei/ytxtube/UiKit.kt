@@ -423,7 +423,7 @@ fun VideoCard(video: VideoItem, onClick: () -> Unit, modifier: Modifier = Modifi
             }
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                Text(
+                ContentText(
                     video.title,
                     fontWeight = FontWeight.Bold,
                     fontSize = 16.sp,
@@ -464,7 +464,7 @@ fun VideoRow(video: VideoItem, onClick: () -> Unit, trailing: (@Composable () ->
         }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Text(video.title, fontWeight = FontWeight.Bold, fontSize = 14.sp, lineHeight = 18.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            ContentText(video.title, fontWeight = FontWeight.Bold, fontSize = 14.sp, lineHeight = 18.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Spacer(Modifier.height(4.dp))
             val viewsLabel = if (video.isLive) {
                 video.views.takeIf { it >= 0 }?.let { "${formatCount(it)} watching" } ?: "Live"
@@ -594,9 +594,10 @@ fun ChannelNameWithBadge(
     val c = MaterialTheme.colorScheme
     val badge = if (fontSize >= 22.sp) 18.dp else 16.dp
     Row(modifier, verticalAlignment = Alignment.CenterVertically) {
-        Text(
+        ContentText(
             name,
             modifier = Modifier.weight(1f, fill = false),
+            alignToContent = false,
             fontFamily = RoundedHeavy,
             fontWeight = FontWeight.ExtraBold,
             fontSize = fontSize,
@@ -668,8 +669,9 @@ fun CommunityCard(post: CommunityPost, modifier: Modifier = Modifier) {
             ChannelAvatar(post.avatar, post.author, size = 38)
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                Text(
+                ContentText(
                     post.author,
+                    alignToContent = false,
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 14.sp,
                     color = c.onSurface,
@@ -743,7 +745,8 @@ fun CommunityCard(post: CommunityPost, modifier: Modifier = Modifier) {
                         color = c.onSurfaceVariant,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Medium,
-                        modifier = Modifier.clickable { expanded = !expanded },
+                        textAlign = if (contentIsRtl(post.text)) TextAlign.Right else TextAlign.Left,
+                        modifier = Modifier.fillMaxWidth().clickable { expanded = !expanded },
                     )
                 }
             }

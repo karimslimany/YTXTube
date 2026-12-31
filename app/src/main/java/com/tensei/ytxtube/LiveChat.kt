@@ -643,15 +643,16 @@ private fun LiveChatRow(message: LiveChatMessage) {
         ChannelAvatar(message.avatar, message.author, size = 26)
         Spacer(Modifier.width(9.dp))
         Column(Modifier.weight(1f)) {
-            Text(
+            ContentText(
                 message.author,
+                alignToContent = false,
                 color = c.onSurfaceVariant,
                 fontSize = 11.5.sp,
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            Text(message.text, color = c.onSurface, fontSize = 13.5.sp, lineHeight = 18.sp)
+            ContentText(message.text, color = c.onSurface, fontSize = 13.5.sp, lineHeight = 18.sp)
         }
     }
 }
