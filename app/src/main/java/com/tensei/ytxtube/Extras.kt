@@ -311,9 +311,11 @@ data class Chapter(val title: String, val startMs: Long)
 
 /** Chapters from description timestamps; empty when the video has none. */
 object Chapters {
+    private val CHAPTER_REGEX = Regex("""(?m)^\s*(\d+:\d{2}(?::\d{2})?)\s*[-–—]?\s*(.+)$""")
+
     fun parse(description: String?): List<Chapter> {
         if (description.isNullOrBlank()) return emptyList()
-        val regex = Regex("""(?m)^\s*(\d+:\d{2}(?::\d{2})?)\s*[-–—]?\s*(.+)$""")
+        val regex = CHAPTER_REGEX
         val list = description.lineSequence().mapNotNull { line ->
             val m = regex.find(line) ?: return@mapNotNull null
             val parts = m.groupValues[1].split(':').mapNotNull { it.toLongOrNull() }

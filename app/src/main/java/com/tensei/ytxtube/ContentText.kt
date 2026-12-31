@@ -120,7 +120,10 @@ fun ContentText(
     overflow: TextOverflow = TextOverflow.Clip,
     alignToContent: Boolean = true,
 ) {
-    val rtl = contentIsRtl(text, fallbackRtl = LocalLayoutDirection.current == LayoutDirection.Rtl)
+    val fallbackRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val rtl = androidx.compose.runtime.remember(text, fallbackRtl) {
+        contentIsRtl(text, fallbackRtl = fallbackRtl)
+    }
     Text(
         text = text,
         modifier = if (alignToContent) modifier.fillMaxWidth() else modifier,

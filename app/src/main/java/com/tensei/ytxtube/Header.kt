@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -37,8 +36,6 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
-import com.kyant.backdrop.backdrops.layerBackdrop
-import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import kotlinx.coroutines.launch
 
 
@@ -92,9 +89,13 @@ fun CollapsingHeaderLayout(
     }
 
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    val headerBackdrop = rememberLayerBackdrop()
     Box(Modifier.fillMaxSize().nestedScroll(connection)) {
-        Box(Modifier.fillMaxSize().layerBackdrop(headerBackdrop)) {
+        // No layerBackdrop here: none of this layout's headers consume
+        // LocalGlassBackdrop (the only consumer, AccountAction, lives in
+        // the Music header which has its own backdrop), and the header is
+        // opaque — recording the full scrolling content every frame was
+        // pure overhead.
+        Box(Modifier.fillMaxSize()) {
             content(with(density) { headerPx.toDp() })
         }
 
@@ -119,7 +120,7 @@ fun CollapsingHeaderLayout(
                 }
                 .background(c.surface),
         ) {
-            CompositionLocalProvider(LocalGlassBackdrop provides headerBackdrop) { header() }
+            header()
         }
     }
 }

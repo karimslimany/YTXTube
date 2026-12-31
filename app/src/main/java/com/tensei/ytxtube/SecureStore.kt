@@ -18,20 +18,24 @@ import javax.crypto.spec.GCMParameterSpec
 class SecureStore(context: Context, name: String) {
     private val prefs = context.getSharedPreferences(name, Context.MODE_PRIVATE)
 
-    fun put(key: String, value: String?) {
+    fun put(key: String, value: String?, commit: Boolean = false) {
         if (value == null) {
-            prefs.edit().remove(key).apply()
+            prefs.edit().remove(key).also { if (commit) it.commit() else it.apply() }
             return
         }
-        val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.ENCRYPT_MODE, secretKey())
-        val sealed = cipher.iv + cipher.doFinal(value.toByteArray(Charsets.UTF_8))
-        prefs.edit().putString(key, Base64.encodeToString(sealed, Base64.NO_WRAP)).apply()
+        // A KeyStore failure must not crash sign-in/out on the main thread.
+        runCatching {
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            cipher.init(Cipher.ENCRYPT_MODE, secretKey())
+            val sealed = cipher.iv + cipher.doFinal(value.toByteArray(Charsets.UTF_8))
+            prefs.edit().putString(key, Base64.encodeToString(sealed, Base64.NO_WRAP))
+                .also { if (commit) it.commit() else it.apply() }
+        }
     }
 
 
     fun get(key: String): String? {
-        val stored = prefs.getString(key, null) ?: return null
+        val stored = runCatching { prefs.getString(key, null) }.getOrNull() ?: return null
         return try {
             val sealed = Base64.decode(stored, Base64.NO_WRAP)
             if (sealed.size <= IV_BYTES) {
@@ -52,14 +56,22 @@ class SecureStore(context: Context, name: String) {
         }
     }
 
-    fun remove(key: String) = prefs.edit().remove(key).apply()
+    fun remove(key: String, commit: Boolean = false) {
+        prefs.edit().remove(key).also { if (commit) it.commit() else it.apply() }
+    }
 
     fun clear() = prefs.edit().clear().apply()
 
+    @Volatile private var cachedKey: SecretKey? = null
+
     @Synchronized
     private fun secretKey(): SecretKey {
+        cachedKey?.let { return it }
         val keyStore = KeyStore.getInstance(KEYSTORE).apply { load(null) }
-        (keyStore.getEntry(ALIAS, null) as? KeyStore.SecretKeyEntry)?.let { return it.secretKey }
+        (keyStore.getEntry(ALIAS, null) as? KeyStore.SecretKeyEntry)?.let {
+            cachedKey = it.secretKey
+            return it.secretKey
+        }
         return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE).apply {
             init(
                 KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
@@ -68,7 +80,7 @@ class SecureStore(context: Context, name: String) {
                     .setKeySize(256)
                     .build(),
             )
-        }.generateKey()
+        }.generateKey().also { cachedKey = it }
     }
 
     private companion object {

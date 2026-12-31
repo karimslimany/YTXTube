@@ -42,8 +42,10 @@ object CommentPosting {
     /** Seeds posting/like/reply params from an already-fetched comments page (posts). */
     fun seed(id: String, page: JSONObject) {
         val parsed = parsePage(page)
-        synchronized(cache) {
-            val vp = cache.getOrPut(id) { VideoParams() }
+        val vp = synchronized(cache) { cache.getOrPut(id) { VideoParams() } }
+        // Same monitor loadPage uses: seed runs outside the global mutex
+        // and must not mutate the HashMaps concurrently with it.
+        synchronized(vp) {
             vp.started = true
             if (vp.createComment == null) vp.createComment = parsed.createComment
             vp.reply.putAll(parsed.replyParams)
@@ -119,13 +121,13 @@ object CommentPosting {
             val (likeAction, unlikeAction) = vp.like[commentId] ?: (null to null)
             if (liked) likeAction else unlikeAction
         } ?: throw IOException("Couldn't find like action for this comment. Scroll comments and try again.")
-        InnerTube.post("comment/perform_comment_action", JSONObject().put("actions", JSONArray().put(action)))
+        checkAction(InnerTube.post("comment/perform_comment_action", JSONObject().put("actions", JSONArray().put(action))))
         Unit
     }
 
     suspend fun deleteComment(commentId: String) = withContext(Dispatchers.IO) {
         val params = JSONObject().put("commentId", commentId)
-        InnerTube.post(
+        checkAction(InnerTube.post(
             "comment/perform_comment_action",
             JSONObject().put(
                 "actions",
@@ -136,19 +138,19 @@ object CommentPosting {
                     ),
                 ),
             ),
-        )
+        ))
         Unit
     }
 
     suspend fun editComment(videoId: String, commentId: String, newText: String) = withContext(Dispatchers.IO) {
         val clean = newText.trim()
         if (clean.isEmpty()) throw IOException("Comment text cannot be empty.")
-        InnerTube.post(
+        checkAction(InnerTube.post(
             "comment/update_comment",
             JSONObject()
                 .put("commentText", clean)
                 .put("updateCommentParams", commentId),
-        )
+        ))
         Unit
     }
 
@@ -171,10 +173,12 @@ object CommentPosting {
 
     private fun loadPage(vp: VideoParams, token: String) {
         val parsed = parsePage(InnerTube.post("next", JSONObject().put("continuation", token)))
-        if (vp.createComment == null) vp.createComment = parsed.createComment
-        vp.reply.putAll(parsed.replyParams)
-        vp.like.putAll(parsed.likeActions)
-        vp.next = parsed.next
+        synchronized(vp) {
+            if (vp.createComment == null) vp.createComment = parsed.createComment
+            vp.reply.putAll(parsed.replyParams)
+            vp.like.putAll(parsed.likeActions)
+            vp.next = parsed.next
+        }
     }
 
     internal class ParsedPage(
@@ -249,6 +253,19 @@ object CommentPosting {
     }
 
     private fun JSONArray.hasThreads() = (0 until length()).any { optJSONObject(it)?.has("commentThreadRenderer") == true }
+
+    /** A 200 carrying an error payload is a refusal, not a success. */
+    private fun checkAction(response: JSONObject) {
+        val error = response.optJSONObject("error")
+        if (error != null) {
+            throw IOException(
+                error.optString("message").ifBlank { "YouTube didn't accept that." },
+            )
+        }
+        if ("STATUS_FAILED" in response.toString()) {
+            throw IOException("YouTube didn't accept that.")
+        }
+    }
 
     private fun checkPosted(response: JSONObject) {
         val text = response.toString()

@@ -33,6 +33,11 @@ object PlayerFallback {
 
     private val cache = android.util.LruCache<String, Cached>(MAX_CACHE_ENTRIES)
 
+    // Negative cache: a blocked/unplayable video otherwise re-runs up to
+    // five sequential client requests on every blocked player request.
+    private val failures = android.util.LruCache<String, Long>(MAX_CACHE_ENTRIES)
+    private const val FAILURE_CACHE_MS = 60_000L
+
     fun handles(url: String) = "/youtubei/v1/reel/reel_item_watch" in url ||
         "/youtubei/v1/player" in url ||
         "/watch" in url
@@ -77,6 +82,8 @@ object PlayerFallback {
     }
 
     private fun fetchFallback(videoId: String): JSONObject? {
+        val failedAt = failures.get(videoId)
+        if (failedAt != null && System.currentTimeMillis() - failedAt < FAILURE_CACHE_MS) return null
 
 
         if (Account.signedIn) {
@@ -153,6 +160,7 @@ object PlayerFallback {
             Log.w(TAG, "Fallback ${cfg.name} had no streams for $videoId " +
                 "(status=${answer.optJSONObject("playabilityStatus")?.optString("status")})")
         }
+        failures.put(videoId, System.currentTimeMillis())
         return null
     }
 

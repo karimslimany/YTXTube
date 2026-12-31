@@ -1291,71 +1291,24 @@ fun ShortsScreen(
                         )
 
 
-                        if (duration > 0) {
-                            val shownPosition = if (scrubbing) scrubPosition else position
-                            val fraction = (shownPosition.toFloat() / duration).coerceIn(0f, 1f)
-                            Canvas(
-                                Modifier
-                                    .align(Alignment.BottomStart)
-                                    .fillMaxWidth()
-                                    .padding(bottom = bottomPad + 4.dp)
-                                    .height(20.dp)
-                                    .pointerInput(duration) {
-                                        awaitEachGesture {
-                                            val down = awaitFirstDown(requireUnconsumed = false)
-                                            var target = (down.position.x / size.width * duration)
-                                                .toLong().coerceIn(0L, duration)
-                                            var moved = false
-                                            scrubbing = true
-                                            scrubPosition = target
-                                            try {
-                                                while (true) {
-                                                    val event = awaitPointerEvent()
-                                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                                    if (!change.pressed) break
-                                                    if (kotlin.math.abs(change.position.x - down.position.x) > 4f) moved = true
-                                                    if (moved) {
-                                                        target = (change.position.x / size.width * duration)
-                                                            .toLong().coerceIn(0L, duration)
-                                                        scrubPosition = target
-                                                        exo.seekTo(target)
-                                                        change.consume()
-                                                    }
-                                                }
-                                                if (!moved) exo.seekTo(target)
-                                                position = target
-                                            } finally {
-                                                scrubbing = false
-                                            }
-                                        }
-                                    },
-                            ) {
-                                val y = size.height / 2f
-                                val stroke = 2.dp.toPx()
-                                drawLine(
-                                    Color.White.copy(alpha = 0.24f),
-                                    Offset(0f, y),
-                                    Offset(size.width, y),
-                                    strokeWidth = stroke,
-                                    cap = StrokeCap.Round,
-                                )
-                                drawLine(
-                                    Color(0xFFFF0033),
-                                    Offset(0f, y),
-                                    Offset(size.width * fraction, y),
-                                    strokeWidth = stroke,
-                                    cap = StrokeCap.Round,
-                                )
-                                drawCircle(
-                                    Color(0xFFFF0033),
-                                    radius = if (scrubbing) 5.5.dp.toPx() else 3.5.dp.toPx(),
-                                    center = Offset(size.width * fraction, y),
-                                )
-                            }
-                        }
-                    }
-                }
-            }
+                        ShortsProgressBar(
+                            position = { position },
+                            duration = { duration },
+                            scrubbing = { scrubbing },
+                            scrubPosition = { scrubPosition },
+                            bottomPad = bottomPad,
+                            onScrubStart = { target ->
+                                scrubbing = true
+                                scrubPosition = target
+                            },
+                            onScrubMove = { target -> scrubPosition = target },
+                            onScrubEnd = { target ->
+                                exo.seekTo(target)
+                                position = target
+                                scrubbing = false
+                            },
+                            onSeek = { target -> exo.seekTo(target) },
+                        )
         }
 
         AnimatedVisibility(
@@ -2209,3 +2162,90 @@ private fun shortsSource(context: Context, info: StreamInfo, mediaId: String): M
     return fallback?.let { createStreamSource(context, it, mediaId) }
 }
 
+
+
+/**
+ * Extracted so the 200 ms progress tick recomposes only this bar, not the
+ * whole page overlay (rail, details, glyphs). State is read through
+ * lambdas inside this composable's own restart scope.
+ */
+@Composable
+private fun androidx.compose.foundation.layout.BoxScope.ShortsProgressBar(
+    position: () -> Long,
+    duration: () -> Long,
+    scrubbing: () -> Boolean,
+    scrubPosition: () -> Long,
+    bottomPad: androidx.compose.ui.unit.Dp,
+    onScrubStart: (Long) -> Unit,
+    onScrubMove: (Long) -> Unit,
+    onScrubEnd: (Long) -> Unit,
+    onSeek: (Long) -> Unit,
+) {
+    val durationMs = duration()
+    if (durationMs <= 0) return
+    val isScrubbing = scrubbing()
+    val shownPosition = if (isScrubbing) scrubPosition() else position()
+    val fraction = (shownPosition.toFloat() / durationMs).coerceIn(0f, 1f)
+    Canvas(
+        Modifier
+            .align(Alignment.BottomStart)
+            .fillMaxWidth()
+            .padding(bottom = bottomPad + 4.dp)
+            .height(20.dp)
+            .pointerInput(durationMs) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    var target = (down.position.x / size.width * durationMs)
+                        .toLong().coerceIn(0L, durationMs)
+                    var moved = false
+                    var lastSeekAt = 0L
+                    onScrubStart(target)
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) break
+                            if (kotlin.math.abs(change.position.x - down.position.x) > 4f) moved = true
+                            if (moved) {
+                                target = (change.position.x / size.width * durationMs)
+                                    .toLong().coerceIn(0L, durationMs)
+                                onScrubMove(target)
+                                // Throttle decoder seeks while dragging; the
+                                // final seek lands on release.
+                                val now = android.os.SystemClock.uptimeMillis()
+                                if (now - lastSeekAt >= 120L) {
+                                    lastSeekAt = now
+                                    onSeek(target)
+                                }
+                                change.consume()
+                            }
+                        }
+                    } finally {
+                        onScrubEnd(target)
+                    }
+                }
+            },
+    ) {
+        val y = size.height / 2f
+        val stroke = 2.dp.toPx()
+        drawLine(
+            Color.White.copy(alpha = 0.24f),
+            Offset(0f, y),
+            Offset(size.width, y),
+            strokeWidth = stroke,
+            cap = StrokeCap.Round,
+        )
+        drawLine(
+            Color(0xFFFF0033),
+            Offset(0f, y),
+            Offset(size.width * fraction, y),
+            strokeWidth = stroke,
+            cap = StrokeCap.Round,
+        )
+        drawCircle(
+            Color(0xFFFF0033),
+            radius = if (isScrubbing) 5.5.dp.toPx() else 3.5.dp.toPx(),
+            center = Offset(size.width * fraction, y),
+        )
+    }
+}

@@ -49,7 +49,20 @@ class PlayerState(private val scope: CoroutineScope) {
         private set
     var details by mutableStateOf<VideoDetails?>(null)
         private set
-    val chapters: List<Chapter> get() = Chapters.parse(details?.description)
+    private var chaptersCacheFor: String? = null
+    private var chaptersCache: List<Chapter> = emptyList()
+
+    /** Cached: parsing compiles a regex and scans the whole description;
+     *  this is read on every recomposition (2x/s while playing). */
+    val chapters: List<Chapter>
+        get() {
+            val description = details?.description
+            if (description !== chaptersCacheFor) {
+                chaptersCacheFor = description
+                chaptersCache = Chapters.parse(description)
+            }
+            return chaptersCache
+        }
     var loading by mutableStateOf(false)
         private set
     var error by mutableStateOf<String?>(null)
@@ -684,6 +697,7 @@ class PlayerState(private val scope: CoroutineScope) {
             scope.launch {
                 runCatching { YouTube.details(currId) }
                     .onSuccess { d ->
+                        if (current?.id != currId) return@onSuccess
                         val list = d.related.filter { it.id != currId }
                         val rel = if (isMusicMode) {
                             list.firstOrNull { isMusicTrack(it) } ?: list.firstOrNull()
@@ -811,7 +825,10 @@ class PlayerState(private val scope: CoroutineScope) {
         accountState = before.copy(subscribed = subscribe, channelId = channelId)
         scope.launch {
             runCatching { InnerTube.setSubscribed(channelId, subscribe) }
-                .onFailure { accountState = before; actionMessage = "Couldn't update your subscription." }
+                .onFailure {
+                    if (accountState?.channelId == channelId) accountState = before
+                    actionMessage = "Couldn't update your subscription."
+                }
         }
     }
 
@@ -822,7 +839,10 @@ class PlayerState(private val scope: CoroutineScope) {
         scope.launch {
             runCatching { InnerTube.setInWatchLater(id, add) }
                 .onSuccess { actionMessage = if (add) "Saved to Watch later" else "Removed from Watch later" }
-                .onFailure { inWatchLater = !add; actionMessage = "Couldn't update Watch later."; Log.w(TAG, "watch later $id", it) }
+                .onFailure {
+                    if (current?.id == id) inWatchLater = !add
+                    actionMessage = "Couldn't update Watch later."; Log.w(TAG, "watch later $id", it)
+                }
         }
     }
 
@@ -915,6 +935,7 @@ class PlayerState(private val scope: CoroutineScope) {
 
     private var activeCues by mutableStateOf<List<ParsedCue>>(emptyList())
     private var subtitleFetchJob: kotlinx.coroutines.Job? = null
+    private var loadedSubtitleUrl: String? = null
 
     fun setSubtitleLanguage(code: String?, trackUrl: String? = null) {
         selectedSubtitleLanguage = code
@@ -927,6 +948,7 @@ class PlayerState(private val scope: CoroutineScope) {
                     ?.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
                     ?.build() ?: return
                 activeCues = emptyList()
+                loadedSubtitleUrl = null
                 captionText = null
                 actionMessage = "Captions off"
                 return
@@ -949,10 +971,14 @@ class PlayerState(private val scope: CoroutineScope) {
                 ?: CaptionTracks.get(videoId)?.firstOrNull { it.languageTag == code }?.url
         }
 
-        if (url != null) {
+        // Skip re-fetching the same VTT: this is called from several paths
+        // per video open, and cancellation doesn't stop the blocking fetch.
+        if (url != null && !(url == loadedSubtitleUrl && activeCues.isNotEmpty())) {
             subtitleFetchJob = scope.launch(Dispatchers.IO) {
                 val cues = SubtitleParser.fetchAndParse(url)
                 withContext(Dispatchers.Main) {
+                    if (current?.id != videoId) return@withContext
+                    loadedSubtitleUrl = url
                     activeCues = cues
                     val pos = controller?.currentPosition ?: 0L
                     captionText = cues.firstOrNull { pos in it.startMs..it.endMs }?.text
@@ -1125,6 +1151,8 @@ class PlayerState(private val scope: CoroutineScope) {
     fun close() {
         SessionStore.clearPlayer()
         loadJob?.cancel()
+        subtitleFetchJob?.cancel()
+        pendingStart = null
         controller?.run { stop(); clearMediaItems() }
         queue = emptyList()
         expanded = false
@@ -1291,13 +1319,18 @@ class PlayerState(private val scope: CoroutineScope) {
         override fun onRenderedFirstFrame() {
             Log.i("YTXTubeTime", "first frame +${android.os.SystemClock.elapsedRealtime() - openedAt}ms")
             firstFrameRendered = true
+            error = null
         }
 
         override fun onPlayerError(e: PlaybackException) {
             val status = (e.cause as? androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException)?.responseCode
             Log.w(TAG, "playback error ${e.errorCodeName}${status?.let { " (HTTP $it)" } ?: ""} for ${current?.id}", e)
 
-            if (e.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS && StreamRecovery.recovering == current?.id) return
+            // StreamRecoverer also recovers network/timeout/parsing/decoder
+            // errors; stamping the error panel for those left it stuck over
+            // successfully recovered playback.
+            if (StreamRecovery.recovering == current?.id) return
+            if (controller?.currentMediaItem?.mediaId?.let { it != current?.id } == true) return
             error = when (e.errorCode) {
                 PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
                 PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT -> "Lost the connection. Check your network and try again."
@@ -1380,8 +1413,27 @@ fun rememberPlayerState(): PlayerState {
         }
     }
 
-    LaunchedEffect(state.isPlaying, PowerSaver.active) {
-        while (isActive && state.isPlaying) {
+    // Position poll only while the UI is started: in background/screen-off
+    // playback nothing reads positionMs, and the service-side ResumeSaver
+    // already persists progress. Polling there just woke the main looper
+    // twice a second (plus a session JSON write every few seconds).
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    var uiStarted by remember {
+        mutableStateOf(lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED))
+    }
+    DisposableEffect(lifecycle) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            when (event) {
+                androidx.lifecycle.Lifecycle.Event.ON_START -> uiStarted = true
+                androidx.lifecycle.Lifecycle.Event.ON_STOP -> uiStarted = false
+                else -> Unit
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+    LaunchedEffect(state.isPlaying, PowerSaver.active, uiStarted) {
+        while (isActive && state.isPlaying && uiStarted) {
             state.syncFromPlayer()
             // Battery/heat saver: poll position half as often.
             delay(if (PowerSaver.active) 1_000 else 500)

@@ -31,7 +31,7 @@ object LocalPlaylists {
     @Synchronized
     fun load() {
         if (loaded) return
-        val raw = prefs.getString(KEY, null)
+        val raw = runCatching { prefs.getString(KEY, null) }.getOrNull()
         if (raw == null) {
             loaded = true
             return
@@ -69,11 +69,13 @@ object LocalPlaylists {
         }
         if (parsed.isSuccess) {
             playlists = parsed.getOrThrow()
-            loaded = true
         } else {
-            // Keep loaded = false so a transient read error never triggers overwriting saved playlists.
-            loaded = false
+            // Back up the unreadable original, then allow writes: keeping
+            // loaded=false forever meant the next create/add persisted an
+            // empty list over the stored playlists anyway.
+            runCatching { prefs.edit().putString("$KEY.corrupt", raw).apply() }
         }
+        loaded = true
     }
 
     @Synchronized

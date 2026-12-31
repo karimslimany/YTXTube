@@ -20,12 +20,14 @@ object SearchHistory {
     var queries by mutableStateOf<List<String>>(emptyList())
         private set
 
+    private var initialized = false
+
     @Synchronized
     fun init(context: Context) {
-        if (prefs == null) {
-            prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            secure = SecureStore(context.applicationContext, PREFS_NAME)
-        }
+        if (initialized) return
+        initialized = true
+        prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        secure = SecureStore(context.applicationContext, PREFS_NAME)
         load()
     }
 
@@ -34,7 +36,7 @@ object SearchHistory {
         // Encrypted store first; fall back to the legacy plaintext key once
         // and migrate it, so existing history survives the switch.
         val enc = secure?.get(KEY_HISTORY_ENC)
-        val raw = enc ?: prefs?.getString(KEY_HISTORY, null) ?: return
+        val raw = enc ?: runCatching { prefs?.getString(KEY_HISTORY, null) }.getOrNull() ?: return
         queries = raw.split("\n").map { it.trim() }.filter { it.isNotBlank() }
         if (enc == null) persist()
     }

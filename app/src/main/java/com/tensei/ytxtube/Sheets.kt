@@ -383,9 +383,20 @@ fun SubtitlesSheet(
     val videoId = player.current?.id
     var info by remember(videoId) { mutableStateOf(videoId?.let { StreamCache.get(it) }) }
 
+    // Caption fallback does blocking network work; it must never run in
+    // composition on the main thread (no-caption videos hit it every time
+    // because empty track lists are not cached).
+    var fallbackTracks by remember(videoId) {
+        mutableStateOf(videoId?.let { CaptionTracks.get(it) }.orEmpty())
+    }
     LaunchedEffect(videoId) {
         if (info == null && videoId != null) {
             info = withContext(Dispatchers.IO) { runCatching { StreamCache.getOrLoad(videoId) }.getOrNull() }
+        }
+        if (videoId != null && fallbackTracks.isEmpty()) {
+            fallbackTracks = withContext(Dispatchers.IO) {
+                runCatching { CaptionTracks.load(videoId) }.getOrNull().orEmpty()
+            }
         }
     }
 
@@ -395,7 +406,7 @@ fun SubtitlesSheet(
         val url: String?,
     )
 
-    val subtitleTracks = remember(info, videoId) {
+    val subtitleTracks = remember(info, videoId, fallbackTracks) {
         val streamTracks = info?.subtitles.orEmpty().filter { it.isUrl && it.content.isNotBlank() }
         if (streamTracks.isNotEmpty()) {
             streamTracks.map { sub ->
@@ -405,7 +416,6 @@ fun SubtitlesSheet(
                 SubtitleOption(code = code, label = label, url = sub.content)
             }
         } else {
-            val fallbackTracks = videoId?.let { CaptionTracks.get(it) ?: runCatching { CaptionTracks.load(it) }.getOrNull() }.orEmpty()
             fallbackTracks.map { track ->
                 SubtitleOption(code = track.languageTag, label = track.label, url = track.url)
             }

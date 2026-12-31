@@ -222,7 +222,8 @@ fun PlayerScreen(
         }
     }
     val ambientColor by animateColorAsState(dominantColor, tween(600), label = "ambient")
-    val ambientDrift = if (GlassQuality.effectsSupported) {
+    // No infinite redraw while paused.
+    val ambientDrift = if (GlassQuality.effectsSupported && state.isPlaying) {
         val ambientMotion = androidx.compose.animation.core.rememberInfiniteTransition(label = "ambientDrift")
         val drift by ambientMotion.animateFloat(
             initialValue = 0f,

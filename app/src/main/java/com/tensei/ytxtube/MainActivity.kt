@@ -173,7 +173,11 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
-            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+            val prefs = getSharedPreferences("app_flags", MODE_PRIVATE)
+            if (!prefs.getBoolean("notif_asked", false)) {
+                prefs.edit().putBoolean("notif_asked", true).apply()
+                notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
         }
         // ContextCompat: the 3-arg Context.registerReceiver needs API 33
         // and crashed launch on Android 7-12 (minSdk 24).
@@ -465,18 +469,27 @@ fun YtxTubeApp() {
 
     fun handleIntent(inIntent: Intent?) {
         val target = parseIncomingIntent(inIntent) ?: return
+        // A deep link must win over whatever overlay is up: otherwise the
+        // target opens behind Shorts/sign-in, or Shorts keep playing audio
+        // underneath the linked video.
+        signingIn = false
+        openSettings = false
+        openSearch = false
         if (target.playlistId != null) {
+            shortsEntry = null
             player.expanded = false
             openPlaylist = PlaylistRef(target.playlistId, "Playlist", null, null)
             return
         }
         if (target.channelUrl != null) {
+            shortsEntry = null
             player.expanded = false
             if (channelState?.url != target.channelUrl) channelState = ChannelState(target.channelUrl, scope)
             openChannel = target.channelUrl
             return
         }
         if (target.isShort) {
+            player.expanded = false
             shortsEntry = VideoItem(
                 id = target.videoId,
                 title = "",
@@ -489,6 +502,7 @@ fun YtxTubeApp() {
                 uploaded = null,
             )
         } else {
+            shortsEntry = null
             player.open(
                 VideoItem(
                     id = target.videoId,
@@ -509,6 +523,9 @@ fun YtxTubeApp() {
     DisposableEffect(mainActivity) {
         mainActivity?.intentHandler = { handleIntent(it) }
         handleIntent(mainActivity?.intent)
+        // Consume it: activity recreation / process-death restore must not
+        // replay the original deep link and restart playback.
+        mainActivity?.intent = Intent(Intent.ACTION_MAIN)
         onDispose { mainActivity?.intentHandler = null }
     }
 
@@ -571,7 +588,7 @@ fun YtxTubeApp() {
     BackHandler(enabled = !showFullscreen && player.expanded) { player.expanded = false }
     BackHandler(enabled = !player.expanded && openSettings) { openSettings = false }
     BackHandler(enabled = !player.expanded && openAllSubscriptions && openChannel == null) { openAllSubscriptions = false }
-    BackHandler(enabled = !player.expanded && tab != Tab.Home && openPlaylist == null && openChannel == null && !openAllSubscriptions) {
+    BackHandler(enabled = !player.expanded && tab != Tab.Home && openPlaylist == null && openChannel == null && !openAllSubscriptions && !openSettings && !openSearch && !signingIn && shortsEntry == null) {
         if (tab == Tab.Shorts && isShortsPlaying && pip.supported) {
             val entered = pip.enter(9f / 16f)
             if (!entered) tab = Tab.Home
@@ -584,8 +601,7 @@ fun YtxTubeApp() {
     BackHandler(enabled = signingIn) { signingIn = false }
     BackHandler(enabled = !player.expanded && openChannel != null) { openChannel = null }
 
-    BackHandler(enabled = showFullscreen) { exitFullscreen() }
-    BackHandler(enabled = shortsEntry != null) {
+    BackHandler(enabled = shortsEntry != null && !signingIn) {
         mainActivity?.shortsPlayerHolder?.pause()
         shortsEntry = null
     }
@@ -690,6 +706,9 @@ fun YtxTubeApp() {
             },
         ) {
         var navHiddenByScroll by remember { mutableStateOf(false) }
+        LaunchedEffect(tab, openSettings, openSearch, openChannel, openPlaylist, shortsEntry) {
+            navHiddenByScroll = false
+        }
         val navScrollConnection = remember {
             object : androidx.compose.ui.input.nestedscroll.NestedScrollConnection {
                 override fun onPreScroll(
@@ -751,7 +770,7 @@ fun YtxTubeApp() {
                     onSignIn = { signingIn = true },
                     onSearch = { openSearch = true },
                     bottomInset = 0.dp,
-                    active = openChannel == null && !openSearch && !openSettings,
+                    active = openChannel == null && !openSearch && !openSettings && !player.expanded && !signingIn && shortsEntry == null,
                     onOpenChannel = { url ->
                         player.expanded = false
                         if (channelState?.url != url) channelState = ChannelState(url, scope)
@@ -1076,7 +1095,7 @@ fun YtxTubeApp() {
                     onSearch = { openSearch = true },
                     bottomInset = 0.dp,
                     startItem = entry,
-                    active = openChannel == null && !openSearch,
+                    active = openChannel == null && !openSearch && !player.expanded && !signingIn,
                     onOpenChannel = { url ->
                         shortsEntry = null
                         player.expanded = false

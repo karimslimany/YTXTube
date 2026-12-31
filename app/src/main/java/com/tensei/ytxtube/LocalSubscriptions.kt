@@ -38,12 +38,12 @@ object LocalSubscriptions {
     @Synchronized
     fun load() {
         if (loaded) return
-        val raw = prefs.getString(KEY, null)
+        val raw = runCatching { prefs.getString(KEY, null) }.getOrNull()
         if (raw == null) {
             loaded = true
             return
         }
-        runCatching {
+        val parsed = runCatching {
             val array = JSONArray(raw)
             val out = ArrayList<ChannelRef>(array.length())
             for (i in 0 until array.length()) {
@@ -54,6 +54,9 @@ object LocalSubscriptions {
             }
             channels = out
         }
+        if (parsed.isFailure) {
+            runCatching { prefs.edit().putString("$KEY.corrupt", raw).apply() }
+        }
         loaded = true
     }
 
@@ -61,7 +64,7 @@ object LocalSubscriptions {
     fun add(channel: ChannelRef) {
         load()
         if (channels.any { it.id == channel.id }) return
-        channels = (channels + channel).take(MAX_CHANNELS)
+        channels = (channels + channel).takeLast(MAX_CHANNELS)
         persist()
     }
 
@@ -87,7 +90,7 @@ object LocalSubscriptions {
         load()
         val before = channels.size
         val found = LinkedHashMap<String, ChannelRef>()
-        for (rawLine in text.lineSequence()) {
+        for (rawLine in text.lineSequence().take(5000)) {
             val line = rawLine.trim()
             if (line.isEmpty() || line.startsWith("Channel ID", ignoreCase = true)) continue
             val id = CHANNEL_ID_REGEX.find(line)?.value ?: continue

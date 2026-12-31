@@ -601,6 +601,11 @@ private class SponsorSkipper(private val player: ExoPlayer) : Player.Listener {
             main.post {
                 if (released) return@post
                 SponsorBlock.forUi[id] = segments
+                // forUi is UI state, not a cache: keep it bounded.
+                if (SponsorBlock.forUi.size > 20) {
+                    SponsorBlock.forUi.keys.filter { it != id }.take(10)
+                        .forEach { SponsorBlock.forUi.remove(it) }
+                }
 
                 if (player.currentMediaItem?.mediaId != id) return@post
                 val index = player.currentMediaItemIndex
@@ -621,6 +626,11 @@ private class SponsorSkipper(private val player: ExoPlayer) : Player.Listener {
         Log.i("YTXTube", "SponsorBlock: skipping ${segment.category.key} ${segment.startMs}-${segment.endMs} in $videoId")
         ramp(from = 1f, to = 0f, durationMs = 300) {
             if (released) return@ramp
+            // User may have moved to another video during the ramp.
+            if (player.currentMediaItem?.mediaId != videoId) {
+                player.volume = 1f
+                return@ramp
+            }
             player.seekTo(segment.endMs)
             SponsorBlock.lastSkip = SponsorBlock.Skip(videoId, segment)
             ramp(from = 0f, to = 1f, durationMs = 450) {}
@@ -763,7 +773,9 @@ private class YouTubeMediaSourceFactory(context: Context) : MediaSource.Factory 
             }.getOrNull()
         }
         if (manifests.size < 2) return null
-        val representations = manifests.map { it.getPeriod(0).adaptationSets[0].representations[0] }
+        val representations = runCatching {
+            manifests.map { it.getPeriod(0).adaptationSets[0].representations[0] }
+        }.getOrNull() ?: return null
         val base = manifests.first()
         val manifest = DashManifest(
             base.availabilityStartTimeMs, base.durationMs, base.minBufferTimeMs, false,

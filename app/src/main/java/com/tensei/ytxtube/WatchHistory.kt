@@ -37,15 +37,20 @@ object WatchHistory {
     @Synchronized
     fun load() {
         if (loaded) return
-        val stored = prefs.getString(KEY, null)
+        val stored = runCatching { prefs.getString(KEY, null) }.getOrNull()
         if (stored == null) { loaded = true; return }
         // Legacy plaintext starts with '['; anything else is SecureStore
         // ciphertext. Read legacy first, then persist() rewrites it
         // encrypted below, so no history is lost in migration.
         val legacy = stored.trimStart().startsWith("[")
         val raw = if (legacy) stored else secure.get(KEY)
-        if (raw == null) { loaded = true; return }
-        runCatching {
+        if (raw == null) {
+            // Ciphertext existed but could not be decrypted: back it up
+            // before any later persist overwrites it.
+            runCatching { prefs.edit().putString("$KEY.corrupt", stored).apply() }
+            loaded = true; return
+        }
+        val parsed = runCatching {
             val array = JSONArray(raw)
             val out = ArrayList<VideoItem>(array.length())
             for (i in 0 until array.length()) {
@@ -68,6 +73,9 @@ object WatchHistory {
             }
             videos = out
         }
+        if (parsed.isFailure) {
+            runCatching { prefs.edit().putString("$KEY.corrupt", raw).apply() }
+        }
         loaded = true
         if (legacy && videos.isNotEmpty()) persist()
     }
@@ -88,7 +96,9 @@ object WatchHistory {
     fun clear() {
         load()
         videos = emptyList()
-        secure.remove(KEY)
+        // Through the same queue as persist(): a queued pre-clear snapshot
+        // must not resurrect cleared history after the remove.
+        io.execute { runCatching { secure.remove(KEY) } }
     }
 
     private fun persist() {

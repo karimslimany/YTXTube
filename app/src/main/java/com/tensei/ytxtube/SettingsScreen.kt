@@ -1280,28 +1280,51 @@ private fun GeneralModificationContent(context: Context, onCheckUpdate: () -> Un
     }
 
     var backupMessage by remember { mutableStateOf<String?>(null) }
+    val backupScope = rememberCoroutineScope()
     val exportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json"),
     ) { uri: Uri? ->
         if (uri != null) {
-            val ok = runCatching {
-                context.contentResolver.openOutputStream(uri)?.use {
-                    it.write(SettingsBackup.export(context).toByteArray())
+            // File IO off the main thread (activity-result callbacks are main).
+            backupScope.launch {
+                val ok = withContext(Dispatchers.IO) {
+                    runCatching {
+                        context.contentResolver.openOutputStream(uri)?.use {
+                            it.write(SettingsBackup.export(context).toByteArray())
+                        } ?: error("no stream")
+                    }.isSuccess
                 }
-            }.isSuccess
-            backupMessage = if (ok) "Settings exported" else "Export failed"
+                backupMessage = if (ok) "Settings exported" else "Export failed"
+            }
         }
     }
     val importLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri: Uri? ->
         if (uri != null) {
-            val text = runCatching {
-                context.contentResolver.openInputStream(uri)?.bufferedReader()?.readText()
-            }.getOrNull()
-            backupMessage = if (text != null && SettingsBackup.import(context, text)) {
-                "Settings imported. Restart the app to apply."
-            } else "Import failed"
+            backupScope.launch {
+                val text = withContext(Dispatchers.IO) {
+                    runCatching {
+                        // Bounded read: a huge/wrong file must not OOM/ANR.
+                        context.contentResolver.openInputStream(uri)?.use { input ->
+                            val out = java.io.ByteArrayOutputStream()
+                            val buffer = ByteArray(32 * 1024)
+                            var total = 0
+                            while (true) {
+                                val read = input.read(buffer)
+                                if (read <= 0) break
+                                total += read
+                                if (total > 2 * 1024 * 1024) return@use null
+                                out.write(buffer, 0, read)
+                            }
+                            String(out.toByteArray(), Charsets.UTF_8)
+                        }
+                    }.getOrNull()
+                }
+                backupMessage = if (text != null && SettingsBackup.import(context, text)) {
+                    "Settings imported. Restart the app to apply."
+                } else "Import failed"
+            }
         }
     }
 

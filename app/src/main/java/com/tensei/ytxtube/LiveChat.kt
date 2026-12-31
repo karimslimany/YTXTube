@@ -135,8 +135,22 @@ class LiveChatState(private val scope: CoroutineScope) {
                 if (sendParams == null) sendParams = start.sendParams
                 var cursor = start.continuation
                 var stalePolls = 0
+                var failures = 0
                 while (isActive) {
-                    val page = withContext(Dispatchers.IO) { LiveChatFeed.page(cursor) }
+                    val page = try {
+                        withContext(Dispatchers.IO) { LiveChatFeed.page(cursor) }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (t: Throwable) {
+                        // Transient failures must not kill chat permanently:
+                        // retry with capped backoff.
+                        failures++
+                        if (failures >= 3) error = YouTube.friendlyError(t)
+                        delay(minOf(30_000L, 2_500L shl minOf(failures, 4)))
+                        continue
+                    }
+                    failures = 0
+                    error = null
                     if (page.messages.isNotEmpty()) {
                         val seen = messages.mapTo(HashSet()) { it.id }
                         messages = (messages + page.messages.filter { seen.add(it.id) }).takeLast(220)
@@ -208,7 +222,8 @@ class LiveChatState(private val scope: CoroutineScope) {
             } catch (t: Throwable) {
                 sendError = YouTube.friendlyError(t)
             } finally {
-                sending = false
+                // An old send job must not re-enable the button for a newer one.
+                if (sendJob == coroutineContext[Job]) sending = false
             }
         }
     }

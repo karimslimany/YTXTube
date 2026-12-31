@@ -127,9 +127,7 @@ fun SignInScreen(onDone: () -> Unit, onCancel: () -> Unit) {
                 modifier = Modifier.fillMaxSize(),
                 factory = { context ->
                     val cookies = CookieManager.getInstance()
-                    cookies.removeAllCookies(null)
                     cookies.removeSessionCookies(null)
-                    cookies.flush()
                     runCatching { android.webkit.WebStorage.getInstance().deleteAllData() }
 
                     WebView(context).apply {
@@ -223,7 +221,11 @@ fun SignInScreen(onDone: () -> Unit, onCancel: () -> Unit) {
                             // with an overlay and made the challenge impossible
                             // to complete, which looked like a permanent hang.
                         }
-                        loadUrl(SIGN_IN_URL)
+                        // removeAllCookies is async: loading immediately
+                        // could finish sign-in as the PREVIOUS account if
+                        // its cookies were still present on first page load.
+                        cookies.removeAllCookies { loadUrl(SIGN_IN_URL) }
+                        cookies.flush()
                     }
                 },
                 onRelease = { view ->

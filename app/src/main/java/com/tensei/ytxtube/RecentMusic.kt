@@ -29,8 +29,8 @@ object RecentMusic {
     fun load() {
         if (loaded) return
         loaded = true
-        val raw = prefs.getString(KEY, null) ?: return
-        runCatching {
+        val raw = runCatching { prefs.getString(KEY, null) }.getOrNull() ?: return
+        val parsed = runCatching {
             val array = JSONArray(raw)
             val out = ArrayList<VideoItem>(array.length())
             for (i in 0 until array.length()) {
@@ -51,6 +51,10 @@ object RecentMusic {
                 )
             }
             items = out
+        }
+        if (parsed.isFailure) {
+            // Preserve the unreadable original before record() overwrites it.
+            runCatching { prefs.edit().putString("$KEY.corrupt", raw).apply() }
         }
     }
 

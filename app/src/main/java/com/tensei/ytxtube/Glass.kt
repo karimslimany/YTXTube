@@ -111,7 +111,9 @@ fun glassFill(alpha: Float = 1f): Color {
         // Solid Material surface: no translucency, no blur, no backdrop.
         return MaterialTheme.colorScheme.surfaceContainerHigh
     }
-    val dark = isSystemInDarkTheme()
+    // App theme, not system: forced dark on a light system (and vice
+    // versa) must get the matching glass tint.
+    val dark = isDarkTheme()
     return if (dark) Color(0xFF121212).copy(alpha = 0.38f * alpha) else
         Color(0xFFFAFAFA).copy(alpha = 0.34f * alpha)
 }

@@ -74,9 +74,18 @@ object LanguageSettings {
         LanguageItem("ms", "Malay", "Bahasa Melayu"),
     )
 
+    // Captured before applyLocale mutates Locale.setDefault, so choosing
+    // "Auto" after a manual language returns to the real system locale
+    // instead of staying in the previously chosen one until restart.
+    private var systemLocale: Locale? = null
+
     fun init(context: Context) {
+        if (systemLocale == null) systemLocale = Locale.getDefault()
         val p = context.getSharedPreferences("language_settings", Context.MODE_PRIVATE).also { prefs = it }
-        currentCode = p.getString("language_code", "auto") ?: "auto"
+        val stored = runCatching { p.getString("language_code", "auto") }.getOrNull() ?: "auto"
+        currentCode = if (stored == "auto" ||
+            ALL_LANGUAGES.any { it.code.equals(stored, ignoreCase = true) }
+        ) stored else "auto"
         applyLocale(context, currentCode)
     }
 
@@ -136,7 +145,7 @@ object LanguageSettings {
     private fun applyLocale(context: Context, code: String) {
         runCatching {
             val targetLocale = if (code == "auto") {
-                Locale.getDefault()
+                systemLocale ?: Locale.getDefault()
             } else {
                 Locale.forLanguageTag(code)
             }
@@ -357,9 +366,12 @@ object I18n {
         }
     }
 
+    private val TIME_AGO_REGEX =
+        Regex("^(\\d+)\\s+(second|minute|hour|day|week|month|year)s?\\s+ago", RegexOption.IGNORE_CASE)
+
     fun translateTimeAgo(textual: String): String {
         if (textual.equals("just now", ignoreCase = true)) return t("just_now", "just now")
-        val match = Regex("^(\\d+)\\s+(second|minute|hour|day|week|month|year)s?\\s+ago", RegexOption.IGNORE_CASE).find(textual)
+        val match = TIME_AGO_REGEX.find(textual)
         if (match != null) {
             val (numStr, unit) = match.destructured
             val num = numStr.toLongOrNull() ?: return textual

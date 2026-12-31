@@ -1034,27 +1034,34 @@ class SearchState(private val scope: CoroutineScope) {
         loadingMore = true
         val q = submitted
         val f = filters
-        scope.launch {
-            runCatching { YouTube.searchEntries(q, f, continuation = token) }
-                .onSuccess { page ->
-                    // Ignore stale pages if the query/filters changed.
-                    if (submitted == q && filters == f) {
-                        val seen = results.mapTo(HashSet()) { it.key }
-                        results = results + page.entries.filter { it.key !in seen }
-                        nextPage = page.next
-                    }
+        loadMoreJob = scope.launch {
+            try {
+                val page = YouTube.searchEntries(q, f, continuation = token)
+                // Ignore stale pages if the query/filters changed.
+                if (submitted == q && filters == f) {
+                    val seen = results.mapTo(HashSet()) { it.key }
+                    results = results + page.entries.filter { it.key !in seen }
+                    nextPage = page.next
                 }
-                .onFailure { if (submitted == q && filters == f) nextPage = null }
-            loadingMore = false
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                if (submitted == q && filters == f) nextPage = null
+            } finally {
+                if (loadMoreJob == coroutineContext[Job]) loadingMore = false
+            }
         }
     }
 
     private var job: Job? = null
     private var suggestJob: Job? = null
+    private var loadMoreJob: Job? = null
 
     fun reset() {
         job?.cancel()
         suggestJob?.cancel()
+        loadMoreJob?.cancel()
+        loadingMore = false
         query = ""
         submitted = ""
         results = emptyList()
@@ -1084,10 +1091,15 @@ class SearchState(private val scope: CoroutineScope) {
         suggestJob = scope.launch {
             delay(220)
             suggestionsLoading = true
-            runCatching { YouTube.searchSuggestions(text) }
-                .onSuccess { suggestions = it }
-                .onFailure { suggestions = emptyList() }
-            suggestionsLoading = false
+            try {
+                suggestions = YouTube.searchSuggestions(text)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                suggestions = emptyList()
+            } finally {
+                if (suggestJob == coroutineContext[Job]) suggestionsLoading = false
+            }
         }
     }
 
@@ -1102,11 +1114,21 @@ class SearchState(private val scope: CoroutineScope) {
         loading = true
         error = null
         job?.cancel()
+        loadMoreJob?.cancel()
+        loadingMore = false
         job = scope.launch {
-            runCatching { YouTube.searchEntries(q, filters) }
-                .onSuccess { results = it.entries; nextPage = it.next; generation++ }
-                .onFailure { error = YouTube.friendlyError(it) }
-            loading = false
+            try {
+                val page = YouTube.searchEntries(q, filters)
+                results = page.entries; nextPage = page.next; generation++
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                // A cancelled search must not stamp an error / clear the
+                // loading flag of the search that replaced it.
+                throw e
+            } catch (t: Throwable) {
+                error = YouTube.friendlyError(t)
+            } finally {
+                if (job == coroutineContext[Job]) loading = false
+            }
         }
     }
 }

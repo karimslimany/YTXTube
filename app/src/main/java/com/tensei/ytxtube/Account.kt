@@ -380,7 +380,15 @@ object Account {
         return "SAPISID" in names || "__Secure-3PAPISID" in names || "SID" in names
     }
 
+    // While a sign-in is in flight the live cookie map already holds the
+    // NEW account's cookies but activeAccountId still points at the old
+    // entry; persistCookies must not write the new session into the old
+    // account's stored entry (that silently turned account A into B).
+    @Volatile private var suppressEntryPersist = false
+
     suspend fun completeSignIn(cookieHeader: String, explicitEmail: String? = null) = withContext(Dispatchers.IO) {
+        suppressEntryPersist = true
+        try {
         saveActive()
         synchronized(cookies) {
             cookies.clear()
@@ -422,6 +430,9 @@ object Account {
             }
             persistAccounts()
             publish()
+        }
+        } finally {
+            suppressEntryPersist = false
         }
     }
 
@@ -596,9 +607,12 @@ object Account {
             clientVersion = FALLBACK_CLIENT_VERSION
             visitorData = null
         }
+        // commit(): killing the process right after sign-out must not
+        // resurrect the encrypted session on next launch.
         store?.apply {
-            put(KEY_COOKIES, null); put(KEY_CLIENT_VERSION, null); put(KEY_VISITOR, null)
-            put(KEY_NAME, null); put(KEY_HANDLE, null); put(KEY_AVATAR, null)
+            put(KEY_COOKIES, null, commit = true); put(KEY_CLIENT_VERSION, null)
+            put(KEY_VISITOR, null); put(KEY_NAME, null)
+            put(KEY_HANDLE, null); put(KEY_AVATAR, null)
         }
         persistAccounts()
         publish()
@@ -722,7 +736,11 @@ object Account {
         return map["SAPISID"] ?: map["__Secure-3PAPISID"] ?: map["SID"]
     }
 
+    private val refreshLock = Any()
+    @Volatile private var lastRefreshAttemptAt = 0L
+
     private fun refreshClientConfig() {
+        var refreshedOk = false
         runCatching {
             val request = Request.Builder().url("https://www.youtube.com/?hl=en")
                 .header("User-Agent", Net.USER_AGENT)
@@ -730,7 +748,9 @@ object Account {
                 .build()
             Net.client.newCall(request).execute().use { r ->
                 absorbSetCookies(r.headers("Set-Cookie"))
-                val html = r.body?.string().orEmpty()
+                if (!r.isSuccessful) return@use
+                refreshedOk = true
+                val html = readBodyCapped(r.body, 4L * 1024 * 1024)
                 Regex("\"INNERTUBE_CLIENT_VERSION\":\"([^\"]+)\"").find(html)?.groupValues?.get(1)?.let { clientVersion = it }
                 Regex("\"VISITOR_DATA\":\"([^\"]+)\"").find(html)?.groupValues?.get(1)?.let { visitorData = it }
                 // Homepage ytcfg carries STS (e.g. 20802001); the /player
@@ -744,7 +764,9 @@ object Account {
             store?.put(KEY_CLIENT_VERSION, clientVersion)
             store?.put(KEY_VISITOR, visitorData)
             signatureTimestamp?.let { store?.put(KEY_STS, it.toString()) }
-            store?.put(KEY_CONFIG_AT, System.currentTimeMillis().toString())
+            // Only a successful homepage load marks the config fresh; an
+            // error/consent page must not suppress refresh for 6 hours.
+            if (refreshedOk) store?.put(KEY_CONFIG_AT, System.currentTimeMillis().toString())
         }
     }
 
@@ -760,12 +782,30 @@ object Account {
      */
     internal fun refreshConfigIfStale(force: Boolean = false) {
         if (cookieHeader().isBlank()) return
-        val last = store?.get(KEY_CONFIG_AT)?.toLongOrNull() ?: 0L
-        val stale = System.currentTimeMillis() - last > CONFIG_FRESH_MS
-        if (force || stale) refreshClientConfig()
+        // Singleflight: parallel loads hitting 401/403 together must not
+        // each fetch the full homepage and retry. Callers queue on the
+        // lock, then re-check freshness / recent attempt and skip.
+        synchronized(refreshLock) {
+            val now = System.currentTimeMillis()
+            val last = store?.get(KEY_CONFIG_AT)?.toLongOrNull() ?: 0L
+            val stale = now - last > CONFIG_FRESH_MS
+            if (!force && !stale) return
+            if (now - lastRefreshAttemptAt < 10_000L && now - last < CONFIG_FRESH_MS) return
+            lastRefreshAttemptAt = now
+            refreshClientConfig()
+        }
     }
 
     private const val CONFIG_FRESH_MS = 6 * 60 * 60 * 1000L
+
+    /** Reads a response body with a hard size cap (chunked bodies included). */
+    internal fun readBodyCapped(body: okhttp3.ResponseBody?, capBytes: Long): String {
+        if (body == null) return ""
+        val source = body.source()
+        source.request(capBytes + 1)
+        if (source.buffer.size > capBytes) throw IOException("Response too large")
+        return source.buffer.readUtf8()
+    }
 
     internal fun clientVersion() = clientVersion
     internal fun visitorData() = visitorData
@@ -827,6 +867,7 @@ object Account {
     private fun persistCookies() {
         val header = cookieHeader()
         store?.put(KEY_COOKIES, header)
+        if (suppressEntryPersist) return
         val activeId = activeAccountId ?: return
         synchronized(entries) {
             val idx = entries.indexOfFirst { it.id == activeId }
@@ -992,7 +1033,7 @@ object InnerTube {
                 .build()
             val result = Net.client.newCall(request).execute().use { r ->
                 if (auth != null) Account.absorbSetCookies(r.headers("Set-Cookie"))
-                val text = r.body?.string().orEmpty()
+                val text = Account.readBodyCapped(r.body, 16L * 1024 * 1024)
                 when {
                     r.code == 401 || r.code == 403 -> {
                         if (!anonymous && !refreshed) null
@@ -1004,10 +1045,14 @@ object InnerTube {
                     // Keep the server's own error message/status: discarding
                     // the body turned every write failure into an opaque
                     // "YouTube returned 400" with no diagnosable reason.
+                    r.code == 429 -> throw IOException("YouTube is rate-limiting requests. Wait a bit and try again.")
                     !r.isSuccessful -> throw IOException(
                         innertubeHttpError(r.code, text) ?: "YouTube returned ${r.code}",
                     )
-                    else -> JSONObject(text)
+                    // A 200 with an empty/HTML body (consent page) is a
+                    // network-shaped failure, not a JSON crash for callers.
+                    else -> runCatching { JSONObject(text) }
+                        .getOrElse { throw IOException("Unexpected response from YouTube") }
                 }
             }
             if (result != null) return result
@@ -3202,22 +3247,26 @@ object InnerTube {
     }
 
 
+    private val CR_REGEX = Regex("\\bcr\\b")
+    private val NUMBER_REGEX = Regex("([\\d.]+)")
+    private val VIEWS_REGEX = Regex("([\\d.]+)\\s*([kmb]?)")
+
     internal fun parseViews(text: String?): Long {
         val t = text?.lowercase()?.replace(",", "")?.trim() ?: return -1
         if (t.startsWith("no ") || t.startsWith("कोई ") || t.startsWith("sin ")) return 0
-        if ("करोड़" in t || Regex("\\bcr\\b").containsMatchIn(t)) {
-            val num = Regex("([\\d.]+)").find(t)?.groupValues?.get(1)?.toDoubleOrNull() ?: return -1
+        if ("करोड़" in t || CR_REGEX.containsMatchIn(t)) {
+            val num = NUMBER_REGEX.find(t)?.groupValues?.get(1)?.toDoubleOrNull() ?: return -1
             return (num * 10_000_000).toLong()
         }
         if ("लाख" in t || "lakh" in t) {
-            val num = Regex("([\\d.]+)").find(t)?.groupValues?.get(1)?.toDoubleOrNull() ?: return -1
+            val num = NUMBER_REGEX.find(t)?.groupValues?.get(1)?.toDoubleOrNull() ?: return -1
             return (num * 100_000).toLong()
         }
         if ("हज़ार" in t) {
-            val num = Regex("([\\d.]+)").find(t)?.groupValues?.get(1)?.toDoubleOrNull() ?: return -1
+            val num = NUMBER_REGEX.find(t)?.groupValues?.get(1)?.toDoubleOrNull() ?: return -1
             return (num * 1_000).toLong()
         }
-        val m = Regex("([\\d.]+)\\s*([kmb]?)").find(t) ?: return -1
+        val m = VIEWS_REGEX.find(t) ?: return -1
         val n = m.groupValues[1].toDoubleOrNull() ?: return -1
         val mult = when (m.groupValues[2]) { "k" -> 1e3; "m" -> 1e6; "b" -> 1e9; else -> 1.0 }
         return (n * mult).toLong()

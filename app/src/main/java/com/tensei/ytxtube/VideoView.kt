@@ -344,6 +344,7 @@ fun VideoContent(
                 val downY = down.position.y
                 var isDraggingGesture = false
                 var lastY = downY
+                var volumeRemainder = 0f
 
                 var verticalSwipeHandled = false
                 val upEarly = withTimeoutOrNull(holdSpeedMs) {
@@ -382,8 +383,13 @@ fun VideoContent(
                                         val maxV = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
                                         val curV = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
 
-                                        val deltaV = ((dy / size.height) * maxV * 1.0f).toInt()
+                                        // Accumulate fractional steps: per-event
+                                        // dy is a few px, truncating each event
+                                        // made slow swipes do nothing.
+                                        volumeRemainder += (dy / size.height) * maxV
+                                        val deltaV = volumeRemainder.toInt()
                                         if (deltaV != 0) {
+                                            volumeRemainder -= deltaV
                                             val newV = (curV + deltaV).coerceIn(0, maxV)
                                             audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, newV, 0)
                                             val icon = if (newV == 0) Icons.AutoMirrored.Rounded.VolumeMute else Icons.AutoMirrored.Rounded.VolumeUp

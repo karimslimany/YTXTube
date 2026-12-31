@@ -1427,6 +1427,9 @@ object SeenShorts {
         }
     }
 
+    private var marksSincePersist = 0
+    private var lastPersistAt = 0L
+
     fun markSeen(context: Context, videoId: String) {
         if (videoId.isBlank()) return
         init(context)
@@ -1437,9 +1440,18 @@ object SeenShorts {
                 val oldest = memorySeen.firstOrNull() ?: break
                 memorySeen.remove(oldest)
             }
-            runCatching {
-                val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                prefs.edit().putString(KEY_SEEN, memorySeen.joinToString(",")).apply()
+            // Debounced: joining up to 5000 ids + a prefs write on the main
+            // thread for every Short was pure write amplification; the
+            // in-memory set is authoritative for this session.
+            marksSincePersist++
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (marksSincePersist >= 20 || now - lastPersistAt >= 30_000L) {
+                marksSincePersist = 0
+                lastPersistAt = now
+                runCatching {
+                    val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    prefs.edit().putString(KEY_SEEN, memorySeen.joinToString(",")).apply()
+                }
             }
         }
     }

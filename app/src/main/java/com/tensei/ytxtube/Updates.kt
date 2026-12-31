@@ -64,6 +64,7 @@ import androidx.core.content.FileProvider
 import com.kyant.backdrop.Backdrop
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -157,6 +158,7 @@ class UpdateState(private val scope: CoroutineScope) {
     var messageIsError by mutableStateOf(false)
 
     private var downloadJob: Job? = null
+    private var downloadedVersion: String? = null
 
     fun check(manual: Boolean = false) {
         if (checking) return
@@ -172,6 +174,12 @@ class UpdateState(private val scope: CoroutineScope) {
                 return@launch
             }
             if (isNewer(latest.version, BuildConfig.VERSION_NAME)) {
+                // A previously downloaded APK for an older version must not
+                // install under this newer version's dialog.
+                if (downloadedVersion != latest.version) {
+                    downloaded = null
+                    downloadedVersion = null
+                }
                 info = latest
                 error = null
                 visible = true
@@ -203,6 +211,7 @@ class UpdateState(private val scope: CoroutineScope) {
             downloadJob = null
             if (file != null) {
                 downloaded = file
+                downloadedVersion = update.version
                 install(context)
             } else {
                 error = "Download failed. Check your connection and try again."
@@ -219,6 +228,12 @@ class UpdateState(private val scope: CoroutineScope) {
 
     fun install(context: Context) {
         val file = downloaded ?: return
+        if (!file.exists() || file.length() <= 0L || downloadedVersion != info?.version) {
+            downloaded = null
+            downloadedVersion = null
+            error = "Download the update again."
+            return
+        }
         if (Build.VERSION.SDK_INT >= 26 && !context.packageManager.canRequestPackageInstalls()) {
             error = "Allow installs from Tubo, then tap Install again."
             runCatching {
@@ -509,6 +524,10 @@ class UpdateState(private val scope: CoroutineScope) {
                         var done = 0L
                         var lastTick = 0L
                         while (input.read(buffer).also { read = it } > 0) {
+                            // Cancel must work even when total is unknown
+                            // (no progress ticks to surface it).
+                            kotlinx.coroutines.currentCoroutineContext()
+                                .ensureActive()
                             output.write(buffer, 0, read)
                             digest.update(buffer, 0, read)
                             done += read

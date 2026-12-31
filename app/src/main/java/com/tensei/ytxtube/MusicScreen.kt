@@ -122,9 +122,7 @@ class MusicFeedState(private val scope: CoroutineScope) {
                     val signedIn = Account.signedIn
 
 
-                    val homeDeferred = async {
-                        runCatching { InnerTube.musicHome() }.getOrDefault(emptyList())
-                    }
+                    val homeDeferred = async { InnerTube.musicHome() }
 
 
 
@@ -160,10 +158,12 @@ class MusicFeedState(private val scope: CoroutineScope) {
                     recentPlays = fetchedHistory
                     likedTracks = fetchedLiked
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (t: Throwable) {
                 error = t.message ?: "Failed to load YouTube Music"
             } finally {
-                loading = false
+                if (job == coroutineContext[Job]) loading = false
             }
         }
     }
@@ -195,8 +195,12 @@ fun MusicScreen(
     }
 
 
-    LaunchedEffect(state.loading, state.recentPlays.size, state.likedTracks.size, state.shelves.size) {
-        if (!state.loading) listState.scrollToItem(0, 0)
+    var scrolledToTopOnce by remember { mutableStateOf(false) }
+    LaunchedEffect(state.loading) {
+        if (!state.loading && !scrolledToTopOnce) {
+            scrolledToTopOnce = true
+            listState.scrollToItem(0, 0)
+        }
     }
     val context = LocalContext.current
 
@@ -208,6 +212,8 @@ fun MusicScreen(
     var searchResults by remember { mutableStateOf<List<VideoItem>>(emptyList()) }
     var searchLoading by remember { mutableStateOf(false) }
     var searchSuggestions by remember { mutableStateOf<List<String>>(emptyList()) }
+    var suggestJob by remember { mutableStateOf<Job?>(null) }
+    var searchJob by remember { mutableStateOf<Job?>(null) }
 
 
     var mix by remember { mutableStateOf<MusicShelfItem?>(null) }
@@ -287,25 +293,38 @@ fun MusicScreen(
                 query = searchQuery,
                 onQueryChange = { q ->
                     searchQuery = q
+                    suggestJob?.cancel()
                     if (q.isBlank()) {
                         searchSuggestions = emptyList()
                         searchResults = emptyList()
                     } else {
-                        scope.launch {
-                            runCatching {
-                                searchSuggestions = YouTube.searchSuggestions("$q music").take(6)
-                            }
+                        // Debounced + cancellable: one request per pause in
+                        // typing, and a slow earlier response can never
+                        // overwrite suggestions for the current text.
+                        suggestJob = scope.launch {
+                            kotlinx.coroutines.delay(220)
+                            runCatching { YouTube.searchSuggestions("$q music").take(6) }
+                                .onSuccess { if (searchQuery == q) searchSuggestions = it }
                         }
                     }
                 },
                 onSearchSubmit = { q ->
                     searchQuery = q
                     searchLoading = true
-                    scope.launch {
-                        runCatching {
-                            searchResults = YouTube.searchMusic(q)
+                    searchJob?.cancel()
+                    searchJob = scope.launch {
+                        try {
+                            val results = YouTube.searchMusic(q)
+                            if (searchQuery == q) searchResults = results
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (t: Throwable) {
+                            if (searchQuery == q) {
+                                Toast.makeText(context, YouTube.friendlyError(t), Toast.LENGTH_SHORT).show()
+                            }
+                        } finally {
+                            if (searchJob == coroutineContext[Job]) searchLoading = false
                         }
-                        searchLoading = false
                     }
                 },
                 onClose = {
@@ -376,7 +395,7 @@ fun MusicScreen(
                                         horizontalArrangement = Arrangement.spacedBy(14.dp),
                                         modifier = Modifier.padding(top = 10.dp),
                                     ) {
-                                        itemsIndexed(state.recentPlays, key = { _, video -> "recent_" + video.id }) { index, video ->
+                                        itemsIndexed(state.recentPlays, key = { index, video -> "recent_${index}_" + video.id }) { index, video ->
                                             MusicTrackSquareCard(
                                                 video = video,
                                                 onClick = { onOpenQueue(state.recentPlays, index) },
@@ -400,7 +419,7 @@ fun MusicScreen(
                                         horizontalArrangement = Arrangement.spacedBy(14.dp),
                                         modifier = Modifier.padding(top = 10.dp),
                                     ) {
-                                        itemsIndexed(state.likedTracks, key = { _, video -> "liked_" + video.id }) { index, video ->
+                                        itemsIndexed(state.likedTracks, key = { index, video -> "liked_${index}_" + video.id }) { index, video ->
                                             MusicTrackSquareCard(
                                                 video = video,
                                                 onClick = { onOpenQueue(state.likedTracks, index) },
@@ -412,7 +431,7 @@ fun MusicScreen(
                             }
 
 
-                            items(state.shelves, key = { "shelf_" + it.title }) { shelf ->
+                            itemsIndexed(state.shelves, key = { index, shelf -> "shelf_${index}_" + shelf.title }) { _, shelf ->
                                 val directTracks = remember(shelf) {
                                     shelf.items
                                         .filter { it.videoId != null && it.browseId.isNullOrEmpty() && it.playlistId.isNullOrEmpty() }
@@ -429,7 +448,7 @@ fun MusicScreen(
                                         horizontalArrangement = Arrangement.spacedBy(14.dp),
                                         modifier = Modifier.padding(top = 10.dp),
                                     ) {
-                                        items(shelf.items, key = { "item_" + (it.videoId ?: it.browseId ?: it.title) }) { item ->
+                                        itemsIndexed(shelf.items, key = { index, item -> "item_${index}_" + (item.videoId ?: item.browseId ?: item.title) }) { _, item ->
                                             MusicShelfCard(
                                                 item = item,
                                                 onClick = {
@@ -1041,7 +1060,7 @@ private fun DedicatedMusicSearchView(
                             color = c.onSurfaceVariant,
                         )
                     }
-                    itemsIndexed(results, key = { _, video -> "sr_" + video.id }) { index, video ->
+                    itemsIndexed(results, key = { index, video -> "sr_${index}_" + video.id }) { index, video ->
                         MusicSearchResultRow(
                             video = video,
                             onClick = { onOpenTrack(video, index) },
@@ -1342,7 +1361,7 @@ private fun MusicMixScreen(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = contentPadding,
                 ) {
-                    itemsIndexed(songs, key = { _, song -> "mix_" + song.id }) { index, song ->
+                    itemsIndexed(songs, key = { index, song -> "mix_${index}_" + song.id }) { index, song ->
                         MusicMixSongRow(
                             index = index,
                             song = song,
