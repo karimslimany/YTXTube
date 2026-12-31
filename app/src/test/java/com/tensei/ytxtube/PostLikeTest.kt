@@ -3,6 +3,8 @@ package com.tensei.ytxtube
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assert.assertFalse
 import org.junit.Test
 
 class PostLikeTest {
@@ -101,5 +103,81 @@ class PostLikeTest {
         assertEquals(LikeStatus.None, post.voteStatus)
         assertNull(post.likeTarget)
         assertNull(post.likeParams)
+    }
+
+    @Test fun postVotesStoreSurvivesStalePost() {
+        PostVotes.clearForTest()
+        val post = CommunityPost("UgkxStore", "Ch", null, "hi", null, null, "3")
+        // Seeds from server state on the post.
+        assertEquals(PostVoteState(LikeStatus.None, "3"), PostVotes.stateFor(post))
+        // A press updates the store; the stale post object (voteStatus
+        // None, as in the feed list after card disposal) must not win.
+        PostVotes.update(post.id, PostVoteState(LikeStatus.Like, "4"))
+        assertEquals(PostVoteState(LikeStatus.Like, "4"), PostVotes.stateFor(post))
+        // Rollback restores only when the optimistic state is still current.
+        val optimistic = PostVoteState(LikeStatus.Like, "4")
+        val before = PostVoteState(LikeStatus.None, "3")
+        assertTrue(PostVotes.rollbackIfCurrent(post.id, optimistic, before))
+        assertEquals(before, PostVotes.stateFor(post))
+        PostVotes.update(post.id, PostVoteState(LikeStatus.Dislike, "3"))
+        assertFalse(PostVotes.rollbackIfCurrent(post.id, optimistic, before))
+        assertEquals(LikeStatus.Dislike, PostVotes.stateFor(post).vote)
+        PostVotes.clearForTest()
+    }
+
+    @Test fun postLikeRequestBodyShape() {
+        val post = CommunityPost(
+            "UgkxBody", "Ch", null, "hi", null, null, "3",
+            likeTarget = "{\"postId\":\"UgkxBody\"}",
+            likeParams = "like-p", dislikeParams = "dislike-p", removeLikeParams = "remove-p",
+        )
+        val like = postLikeRequestBody(post, LikeStatus.Like)
+        assertEquals("UgkxBody", like.getJSONObject("target").optString("postId"))
+        assertEquals("like-p", like.optString("params"))
+        assertEquals("dislike-p", postLikeRequestBody(post, LikeStatus.Dislike).optString("params"))
+        assertEquals("remove-p", postLikeRequestBody(post, LikeStatus.None).optString("params"))
+        // No renderer target: fall back to postId target, no params field.
+        val bare = CommunityPost("UgkxBare", "Ch", null, "hi", null, null, null)
+        val body = postLikeRequestBody(bare, LikeStatus.Like)
+        assertEquals("UgkxBare", body.getJSONObject("target").optString("postId"))
+        assertFalse(body.has("params"))
+    }
+
+    @Test fun innertubeErrorPayloadDetected() {
+        assertNull(innertubeErrorMessage(JSONObject("{}")))
+        assertNull(innertubeErrorMessage(JSONObject("{\"actions\":[]}")))
+        val msg = innertubeErrorMessage(
+            JSONObject("{\"error\":{\"code\":400,\"message\":\"bad target\",\"status\":\"INVALID_ARGUMENT\"}}"),
+        )
+        assertTrue(msg!!.contains("bad target"))
+    }
+
+    @Test fun parseCommunityAllParamsOnOneEndpointAndIdFromTarget() {
+        // Real likeEndpoint objects can carry like/dislike/remove params
+        // together; renderer without postId takes the id from the target.
+        val root = JSONObject(
+            """
+            {"contents":[{"backstagePostRenderer":{
+              "authorText":{"simpleText":"Channel"},
+              "contentText":{"simpleText":"hello"},
+              "voteCount":{"simpleText":"3"},
+              "voteStatus":"INDIFFERENT",
+              "actionButtons":{"commentActionButtonsRenderer":{
+                "likeButton":{"toggleButtonRenderer":{
+                  "isToggled":false,
+                  "defaultServiceEndpoint":{"likeEndpoint":{
+                    "status":"LIKE","target":{"postId":"UgkxFromTarget"},
+                    "likeParams":"like-p","dislikeParams":"dislike-p","removeLikeParams":"remove-p"}}
+                }},
+                "dislikeButton":{"toggleButtonRenderer":{"isToggled":false}}
+              }}
+            }}]}
+            """.trimIndent(),
+        )
+        val post = InnerTube.parseCommunity(root).posts.single()
+        assertEquals("UgkxFromTarget", post.id)
+        assertEquals("like-p", post.likeParams)
+        assertEquals("dislike-p", post.dislikeParams)
+        assertEquals("remove-p", post.removeLikeParams)
     }
 }

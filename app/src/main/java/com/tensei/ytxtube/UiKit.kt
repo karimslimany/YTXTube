@@ -648,37 +648,29 @@ fun metaLine(channel: String, views: Long, uploaded: String?, isLive: Boolean = 
 fun CommunityCard(post: CommunityPost, modifier: Modifier = Modifier) {
     val c = MaterialTheme.colorScheme
     val context = LocalContext.current
-    // Vote state comes from the server (renderer voteStatus); pressing a
-    // vote applies it optimistically and rolls back if InnerTube refuses.
-    var vote by remember(post.id, post.voteStatus) { mutableStateOf(post.voteStatus) }
-    var likeCountText by remember(post.id, post.likes) { mutableStateOf(post.likes) }
+    // Vote state lives in the session-level PostVotes store, not in
+    // remember: lazy lists dispose off-screen cards, and remember state
+    // reverted to the stale renderer voteStatus on scroll-back. The store
+    // also owns the request scope so scrolling away cannot cancel it.
+    val voteState = PostVotes.stateFor(post)
+    val vote = voteState.vote
+    val likeCountText = voteState.likeCountText
     val liked = vote == LikeStatus.Like
     val disliked = vote == LikeStatus.Dislike
-    val voteScope = rememberCoroutineScope()
     fun pressVote(pressed: LikeStatus) {
         if (!Account.signedIn) {
             android.widget.Toast.makeText(context, "Sign in to like posts.", android.widget.Toast.LENGTH_SHORT).show()
             return
         }
-        val before = vote
-        val next = postVoteTransition(before, pressed)
-        val beforeCount = likeCountText
-        vote = next
-        val delta = (if (next == LikeStatus.Like) 1 else 0) - (if (before == LikeStatus.Like) 1 else 0)
-        if (delta != 0) likeCountText = adjustedPostLikeCount(beforeCount, delta)?.ifBlank { null }
-        voteScope.launch {
-            runCatching { InnerTube.setPostLike(post, next) }.onFailure { e ->
-                // Roll back only if the user hasn't pressed again meanwhile.
-                if (vote == next) {
-                    vote = before
-                    likeCountText = beforeCount
-                }
-                val message = when (e) {
-                    is SessionRejectedException -> "YouTube rejected the session. Sign out and sign in again."
-                    is NotSignedInException -> "Sign in to like posts."
-                    else -> "Couldn't update like. Try again."
-                }
-                android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_SHORT).show()
+        val appContext = context.applicationContext
+        PostVotes.press(post, pressed) { e ->
+            val message = when (e) {
+                is SessionRejectedException -> "YouTube rejected the session. Sign out and sign in again."
+                is NotSignedInException -> "Sign in to like posts."
+                else -> "Couldn't update like. Try again."
+            }
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                android.widget.Toast.makeText(appContext, message, android.widget.Toast.LENGTH_SHORT).show()
             }
         }
     }

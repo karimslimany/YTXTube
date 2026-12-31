@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.Dispatchers
@@ -2174,16 +2175,10 @@ object InnerTube {
      * postId target when the surface didn't carry endpoints.
      */
     suspend fun setPostLike(post: CommunityPost, status: LikeStatus) = withContext(Dispatchers.IO) {
-        val target = post.likeTarget?.let { runCatching { JSONObject(it) }.getOrNull() }
-            ?: JSONObject().put("postId", post.id)
-        val body = JSONObject().put("target", target)
-        val params = when (status) {
-            LikeStatus.Like -> post.likeParams
-            LikeStatus.Dislike -> post.dislikeParams
-            LikeStatus.None -> post.removeLikeParams
-        }
-        params?.takeIf { it.isNotBlank() }?.let { body.put("params", it) }
-        post(postLikeEndpoint(status), body)
+        val response = post(postLikeEndpoint(status), postLikeRequestBody(post, status))
+        // InnerTube can answer 200 with an error payload; that is a
+        // refusal, not a success — surface it so the UI rolls back.
+        innertubeErrorMessage(response)?.let { throw IOException(it) }
         Unit
     }
 
@@ -2679,24 +2674,31 @@ object InnerTube {
                         toggle.walk { key, endpoint ->
                             if (key == "likeEndpoint") {
                                 endpoint.optJSONObject("target")?.let { likeTarget = it.toString() }
-                                val p = endpoint.optString("likeParams").ifBlank { null }
-                                when (endpoint.optString("status")) {
-                                    "LIKE" -> likeParams = p
-                                    "DISLIKE" -> dislikeParams = p
-                                    "INDIFFERENT" -> removeLikeParams = p
-                                }
+                                // One likeEndpoint can carry all three
+                                // params fields (like/dislike/remove);
+                                // read each by name, not only likeParams
+                                // keyed by this endpoint's status.
+                                endpoint.optString("likeParams").ifBlank { null }?.let { likeParams = it }
+                                endpoint.optString("dislikeParams").ifBlank { null }?.let { dislikeParams = it }
+                                endpoint.optString("removeLikeParams").ifBlank { null }?.let { removeLikeParams = it }
                             }
                         }
                     }
+                    // If the renderer had no postId, the like target's
+                    // postId is the real id (the trackingParams fallback
+                    // above is not a valid like target / post URL).
+                    val targetPostId = likeTarget?.let { runCatching { JSONObject(it).optString("postId") }.getOrNull() }
+                        ?.ifBlank { null }
+                    val postId = targetPostId ?: id
                     val replyButton = obj.optJSONObject("actionButtons")
                         ?.optJSONObject("commentActionButtonsRenderer")
                         ?.optJSONObject("replyButton")?.optJSONObject("buttonRenderer")
                     val comments = replyButton?.text("text")
                     val detail = replyButton?.optJSONObject("navigationEndpoint")?.optJSONObject("browseEndpoint")
-                    if (id.isNotBlank() && seenIds.add(id) && (text.isNotBlank() || image != null)) {
+                    if (postId.isNotBlank() && seenIds.add(postId) && (text.isNotBlank() || image != null)) {
                         posts.add(
                             CommunityPost(
-                                id, author.orEmpty(), avatar, text, image, published, likes,
+                                postId, author.orEmpty(), avatar, text, image, published, likes,
                                 comments,
                                 detail?.optString("browseId")?.ifBlank { null },
                                 detail?.optString("params")?.ifBlank { null },
@@ -2908,6 +2910,86 @@ internal fun adjustedPostLikeCount(text: String?, delta: Int): String? {
     val n = digits.toLongOrNull() ?: return raw
     val adjusted = n + delta
     return if (adjusted > 0) adjusted.toString() else ""
+}
+
+/** Request body for a post vote: renderer target verbatim + status params. */
+internal fun postLikeRequestBody(post: CommunityPost, status: LikeStatus): JSONObject {
+    val target = post.likeTarget?.let { runCatching { JSONObject(it) }.getOrNull() }
+        ?: JSONObject().put("postId", post.id)
+    val body = JSONObject().put("target", target)
+    val params = when (status) {
+        LikeStatus.Like -> post.likeParams
+        LikeStatus.Dislike -> post.dislikeParams
+        LikeStatus.None -> post.removeLikeParams
+    }
+    params?.takeIf { it.isNotBlank() }?.let { body.put("params", it) }
+    return body
+}
+
+/** Error message from an InnerTube 200-with-error payload, if present. */
+internal fun innertubeErrorMessage(root: JSONObject): String? {
+    val error = root.optJSONObject("error") ?: return null
+    val message = error.optString("message").ifBlank { null }
+    val status = error.optString("status").ifBlank { null }
+    val code = error.optInt("code", 0).takeIf { it != 0 }
+    if (message == null && status == null && code == null) return null
+    return listOfNotNull("YouTube error", code?.toString(), status, message).joinToString(": ")
+}
+
+@Immutable
+data class PostVoteState(val vote: LikeStatus, val likeCountText: String?)
+
+/**
+ * Session-level post vote state. Lazy lists dispose off-screen cards, so
+ * vote state kept in `remember` reverted to the stale renderer voteStatus
+ * when scrolling back; this store survives disposal, tab switches and
+ * re-entering a channel. After an app restart the server voteStatus in
+ * the freshly parsed post is the source of truth again.
+ */
+object PostVotes {
+    private val entries = mutableStateMapOf<String, PostVoteState>()
+    // Own scope: a card-scoped coroutine is cancelled when the card leaves
+    // composition, which could abort the request itself on scroll-away.
+    private val scope = kotlinx.coroutines.CoroutineScope(
+        kotlinx.coroutines.SupervisorJob() + Dispatchers.IO,
+    )
+
+    /** Stored session state if present, else the server state on the post. */
+    fun stateFor(post: CommunityPost): PostVoteState =
+        entries[post.id] ?: PostVoteState(post.voteStatus, post.likes)
+
+    internal fun update(postId: String, state: PostVoteState) {
+        if (entries.size >= 500 && postId !in entries) entries.keys.firstOrNull()?.let { entries.remove(it) }
+        entries[postId] = state
+    }
+
+    /** Roll back only if no newer press has replaced [expected]. */
+    internal fun rollbackIfCurrent(postId: String, expected: PostVoteState, before: PostVoteState): Boolean {
+        if (entries[postId] != expected) return false
+        entries[postId] = before
+        return true
+    }
+
+    internal fun clearForTest() = entries.clear()
+
+    /** Optimistic press; rolls the store back and reports on failure. */
+    fun press(post: CommunityPost, pressed: LikeStatus, onError: (Throwable) -> Unit) {
+        val before = stateFor(post)
+        val next = postVoteTransition(before.vote, pressed)
+        val delta = (if (next == LikeStatus.Like) 1 else 0) - (if (before.vote == LikeStatus.Like) 1 else 0)
+        val optimistic = PostVoteState(
+            next,
+            if (delta != 0) adjustedPostLikeCount(before.likeCountText, delta)?.ifBlank { null }
+            else before.likeCountText,
+        )
+        update(post.id, optimistic)
+        scope.launch {
+            runCatching { InnerTube.setPostLike(post, next) }.onFailure { e ->
+                rollbackIfCurrent(post.id, optimistic, before)
+                onError(e)
+            }
+        }
+    }
 }
 
 internal fun JSONObject.walk(visit: (key: String, obj: JSONObject) -> Unit) {
