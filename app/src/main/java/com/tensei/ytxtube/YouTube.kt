@@ -92,6 +92,13 @@ data class CommunityPost(
     val comments: String? = null,
     val detailId: String? = null,
     val detailParams: String? = null,
+    /** Server-side vote state from the renderer (voteStatus / isToggled). */
+    val voteStatus: LikeStatus = LikeStatus.None,
+    /** Serialized likeEndpoint target from the renderer, when supplied. */
+    val likeTarget: String? = null,
+    val likeParams: String? = null,
+    val dislikeParams: String? = null,
+    val removeLikeParams: String? = null,
 )
 
 @Immutable

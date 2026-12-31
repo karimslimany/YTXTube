@@ -2167,6 +2167,26 @@ object InnerTube {
         Unit
     }
 
+    /**
+     * Rate a community post on the server. The renderer supplies a
+     * likeEndpoint (status + target + likeParams) on its toggle buttons
+     * when signed in; reuse that exact target/params, falling back to a
+     * postId target when the surface didn't carry endpoints.
+     */
+    suspend fun setPostLike(post: CommunityPost, status: LikeStatus) = withContext(Dispatchers.IO) {
+        val target = post.likeTarget?.let { runCatching { JSONObject(it) }.getOrNull() }
+            ?: JSONObject().put("postId", post.id)
+        val body = JSONObject().put("target", target)
+        val params = when (status) {
+            LikeStatus.Like -> post.likeParams
+            LikeStatus.Dislike -> post.dislikeParams
+            LikeStatus.None -> post.removeLikeParams
+        }
+        params?.takeIf { it.isNotBlank() }?.let { body.put("params", it) }
+        post(postLikeEndpoint(status), body)
+        Unit
+    }
+
     suspend fun setSubscribed(channelId: String, subscribed: Boolean) = withContext(Dispatchers.IO) {
         post(
             if (subscribed) "subscription/subscribe" else "subscription/unsubscribe",
@@ -2633,6 +2653,41 @@ object InnerTube {
                             ?.optJSONObject(0)?.optJSONObject("image")?.thumbnails()?.lastOrNull()
                     val image = rawImage?.let(::absoluteUrl)
                     val likes = obj.text("voteCount") ?: obj.text("likeCount")
+                    // Vote state + endpoints: outer renderer, or the
+                    // original post inside a sharedPostRenderer.
+                    val voteObj = if (obj.has("actionButtons") || obj.has("voteStatus")) obj
+                        else obj.optJSONObject("originalPost")?.optJSONObject("backstagePostRenderer") ?: obj
+                    val actionButtons = voteObj.optJSONObject("actionButtons")
+                        ?.optJSONObject("commentActionButtonsRenderer")
+                    val likeToggle = actionButtons?.optJSONObject("likeButton")
+                        ?.optJSONObject("toggleButtonRenderer")
+                    val dislikeToggle = actionButtons?.optJSONObject("dislikeButton")
+                        ?.optJSONObject("toggleButtonRenderer")
+                    val voteStatus = parsePostVoteStatus(
+                        voteObj.optString("voteStatus"),
+                        likeToggle?.optBoolean("isToggled") == true,
+                        dislikeToggle?.optBoolean("isToggled") == true,
+                    )
+                    // Signed-in renderers carry likeEndpoint objects on the
+                    // toggle buttons (default = apply, toggled = remove);
+                    // anonymous ones carry signInEndpoint instead.
+                    var likeTarget: String? = null
+                    var likeParams: String? = null
+                    var dislikeParams: String? = null
+                    var removeLikeParams: String? = null
+                    for (toggle in listOfNotNull(likeToggle, dislikeToggle)) {
+                        toggle.walk { key, endpoint ->
+                            if (key == "likeEndpoint") {
+                                endpoint.optJSONObject("target")?.let { likeTarget = it.toString() }
+                                val p = endpoint.optString("likeParams").ifBlank { null }
+                                when (endpoint.optString("status")) {
+                                    "LIKE" -> likeParams = p
+                                    "DISLIKE" -> dislikeParams = p
+                                    "INDIFFERENT" -> removeLikeParams = p
+                                }
+                            }
+                        }
+                    }
                     val replyButton = obj.optJSONObject("actionButtons")
                         ?.optJSONObject("commentActionButtonsRenderer")
                         ?.optJSONObject("replyButton")?.optJSONObject("buttonRenderer")
@@ -2645,6 +2700,7 @@ object InnerTube {
                                 comments,
                                 detail?.optString("browseId")?.ifBlank { null },
                                 detail?.optString("params")?.ifBlank { null },
+                                voteStatus, likeTarget, likeParams, dislikeParams, removeLikeParams,
                             ),
                         )
                     }
@@ -2816,6 +2872,43 @@ object InnerTube {
 
 
 
+
+/** Server vote state of a community post from its renderer fields. */
+internal fun parsePostVoteStatus(voteStatus: String?, likeToggled: Boolean, dislikeToggled: Boolean): LikeStatus =
+    when (voteStatus) {
+        "LIKE" -> LikeStatus.Like
+        "DISLIKE" -> LikeStatus.Dislike
+        "INDIFFERENT" -> LikeStatus.None
+        else -> when {
+            likeToggled -> LikeStatus.Like
+            dislikeToggled -> LikeStatus.Dislike
+            else -> LikeStatus.None
+        }
+    }
+
+internal fun postLikeEndpoint(status: LikeStatus): String = when (status) {
+    LikeStatus.Like -> "like/like"
+    LikeStatus.Dislike -> "like/dislike"
+    LikeStatus.None -> "like/removelike"
+}
+
+/** Pressing the active vote clears it; pressing the other switches. */
+internal fun postVoteTransition(current: LikeStatus, pressed: LikeStatus): LikeStatus =
+    if (current == pressed) LikeStatus.None else pressed
+
+/**
+ * Optimistically adjusted like count. Formatted counts ("1.2K") are
+ * returned unchanged rather than corrupted by +/-1; "" means hide the
+ * count (adjusted to zero), null means there was no count to show.
+ */
+internal fun adjustedPostLikeCount(text: String?, delta: Int): String? {
+    val raw = text?.trim()?.takeIf { it.isNotBlank() } ?: return if (delta > 0) "1" else null
+    val digits = raw.replace(",", "").replace("٬", "")
+        .map { ch -> if (ch in '٠'..'٩') '0' + (ch - '٠') else ch }.joinToString("")
+    val n = digits.toLongOrNull() ?: return raw
+    val adjusted = n + delta
+    return if (adjusted > 0) adjusted.toString() else ""
+}
 
 internal fun JSONObject.walk(visit: (key: String, obj: JSONObject) -> Unit) {
     val keys = keys()

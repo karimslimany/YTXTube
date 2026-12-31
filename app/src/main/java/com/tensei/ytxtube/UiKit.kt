@@ -65,6 +65,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -647,8 +648,40 @@ fun metaLine(channel: String, views: Long, uploaded: String?, isLive: Boolean = 
 fun CommunityCard(post: CommunityPost, modifier: Modifier = Modifier) {
     val c = MaterialTheme.colorScheme
     val context = LocalContext.current
-    var liked by remember(post.id) { mutableStateOf(false) }
-    var disliked by remember(post.id) { mutableStateOf(false) }
+    // Vote state comes from the server (renderer voteStatus); pressing a
+    // vote applies it optimistically and rolls back if InnerTube refuses.
+    var vote by remember(post.id, post.voteStatus) { mutableStateOf(post.voteStatus) }
+    var likeCountText by remember(post.id, post.likes) { mutableStateOf(post.likes) }
+    val liked = vote == LikeStatus.Like
+    val disliked = vote == LikeStatus.Dislike
+    val voteScope = rememberCoroutineScope()
+    fun pressVote(pressed: LikeStatus) {
+        if (!Account.signedIn) {
+            android.widget.Toast.makeText(context, "Sign in to like posts.", android.widget.Toast.LENGTH_SHORT).show()
+            return
+        }
+        val before = vote
+        val next = postVoteTransition(before, pressed)
+        val beforeCount = likeCountText
+        vote = next
+        val delta = (if (next == LikeStatus.Like) 1 else 0) - (if (before == LikeStatus.Like) 1 else 0)
+        if (delta != 0) likeCountText = adjustedPostLikeCount(beforeCount, delta)?.ifBlank { null }
+        voteScope.launch {
+            runCatching { InnerTube.setPostLike(post, next) }.onFailure { e ->
+                // Roll back only if the user hasn't pressed again meanwhile.
+                if (vote == next) {
+                    vote = before
+                    likeCountText = beforeCount
+                }
+                val message = when (e) {
+                    is SessionRejectedException -> "YouTube rejected the session. Sign out and sign in again."
+                    is NotSignedInException -> "Sign in to like posts."
+                    else -> "Couldn't update like. Try again."
+                }
+                android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
     var expanded by remember(post.id) { mutableStateOf(false) }
     var menuOpen by remember(post.id) { mutableStateOf(false) }
     var showComments by remember(post.id) { mutableStateOf(false) }
@@ -778,10 +811,7 @@ fun CommunityCard(post: CommunityPost, modifier: Modifier = Modifier) {
             Row(
                 modifier = Modifier
                     .clip(RoundedCornerShape(50))
-                    .pressable {
-                        liked = !liked
-                        if (liked) disliked = false
-                    }
+                    .pressable { pressVote(LikeStatus.Like) }
                     .padding(vertical = 4.dp, horizontal = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -793,7 +823,7 @@ fun CommunityCard(post: CommunityPost, modifier: Modifier = Modifier) {
                     tint = if (liked) c.primary else c.onSurface,
                     size = 24.dp,
                 )
-                val baseLikes = post.likes?.takeIf { it.isNotBlank() }
+                val baseLikes = likeCountText?.takeIf { it.isNotBlank() }
                 if (baseLikes != null || liked) {
                     Spacer(Modifier.width(10.dp))
                     Text(
@@ -808,10 +838,7 @@ fun CommunityCard(post: CommunityPost, modifier: Modifier = Modifier) {
             Spacer(Modifier.width(36.dp))
 
             Box(
-                Modifier.pressable {
-                    disliked = !disliked
-                    if (disliked) liked = false
-                },
+                Modifier.pressable { pressVote(LikeStatus.Dislike) },
             ) {
                 FlourishIcon(
                     if (disliked) Icons.Rounded.ThumbDown else Icons.Outlined.ThumbDown,
