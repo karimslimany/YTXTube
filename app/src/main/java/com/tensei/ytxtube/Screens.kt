@@ -9,6 +9,8 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.outlined.PlayCircle
+import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.ThumbUp
 import androidx.compose.material.icons.rounded.WatchLater
 import androidx.compose.material3.contentColorFor
@@ -266,16 +268,32 @@ fun SubFilterChips(
                     .padding(horizontal = 14.dp, vertical = 7.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(
-                    filter.label,
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    // Post icon = Shorts icon (PlayCircle), per user request.
+                    if (filter == SubFilter.Community) {
+                        Icon(
+                            if (isSelected) Icons.Rounded.PlayCircle else Icons.Outlined.PlayCircle,
+                            contentDescription = null,
+                            tint = when {
+                                isSelected -> if (isDark || isAmoled) Color.Black else Color.White
+                                isDark || isAmoled -> Color.White
+                                else -> Color(0xFF0F0F0F)
+                            },
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                    }
+                    Text(
+                        filter.label,
                     color = when {
                         isSelected -> if (isDark || isAmoled) Color.Black else Color.White
                         isDark || isAmoled -> Color.White
                         else -> Color(0xFF0F0F0F)
                     },
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 14.sp,
-                )
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp,
+                    )
+                }
             }
         }
     }

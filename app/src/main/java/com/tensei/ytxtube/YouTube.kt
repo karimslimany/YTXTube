@@ -99,6 +99,8 @@ data class CommunityPost(
     val likeParams: String? = null,
     val dislikeParams: String? = null,
     val removeLikeParams: String? = null,
+    /** Author channel id (UC…) from authorEndpoint, for opening the channel. */
+    val channelId: String? = null,
 )
 
 @Immutable

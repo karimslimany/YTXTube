@@ -32,8 +32,11 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CloudOff
+import androidx.compose.material.icons.outlined.PlayCircle
 import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -274,14 +277,26 @@ fun ChannelTabStrip(selected: ChannelTab, onSelect: (ChannelTab) -> Unit, modifi
                     .padding(horizontal = 14.dp, vertical = 7.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(
-                    tab.label,
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    // Post icon = Shorts icon (PlayCircle), per user request.
+                    if (tab == ChannelTab.Community) {
+                        Icon(
+                            if (isSelected) Icons.Rounded.PlayCircle else Icons.Outlined.PlayCircle,
+                            contentDescription = null,
+                            tint = foreground,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                    }
+                    Text(
+                        tab.label,
                     color = foreground,
                     fontWeight = FontWeight.Bold,
                     fontSize = 14.sp,
-                    maxLines = 1,
-                    softWrap = false,
-                )
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
             }
         }
     }

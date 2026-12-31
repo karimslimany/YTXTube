@@ -2175,11 +2175,53 @@ object InnerTube {
      * postId target when the surface didn't carry endpoints.
      */
     suspend fun setPostLike(post: CommunityPost, status: LikeStatus) = withContext(Dispatchers.IO) {
-        val response = post(postLikeEndpoint(status), postLikeRequestBody(post, status))
-        // InnerTube can answer 200 with an error payload; that is a
-        // refusal, not a success — surface it so the UI rolls back.
-        innertubeErrorMessage(response)?.let { throw IOException(it) }
-        Unit
+        // Third attempt at this bug: a 200 (even without an error payload)
+        // does not prove the vote landed — the home surface silently
+        // no-ops some body shapes, so the like vanished on app restart
+        // while the session store masked it in-session. Verify after
+        // writing by re-reading the post's server voteStatus, and retry
+        // with alternative body shapes (set-state, so idempotent) before
+        // giving up and letting the UI roll back with a real error.
+        var lastError: Throwable? = null
+        for (body in postLikeAttemptBodies(post, status)) {
+            try {
+                val response = post(postLikeEndpoint(status), body)
+                // InnerTube can answer 200 with an error payload; that is
+                // a refusal, not a success.
+                innertubeErrorMessage(response)?.let { throw IOException(it) }
+            } catch (e: IOException) {
+                lastError = e
+                continue
+            }
+            kotlinx.coroutines.delay(600)
+            val verified = runCatching { fetchPostVoteStatus(post) }.getOrNull()
+            // Null = post not re-readable (not on the channel's first
+            // community page and no detail endpoint): inconclusive, so
+            // accept the write rather than rolling back a good like.
+            if (verified == null || verified == status) return@withContext
+            lastError = IOException("YouTube did not save the post vote.")
+        }
+        // One last re-read: browse responses can lag the write briefly.
+        kotlinx.coroutines.delay(1200)
+        if (runCatching { fetchPostVoteStatus(post) }.getOrNull() == status) return@withContext
+        throw lastError ?: IOException("Couldn't update like. Try again.")
+    }
+
+    /** Server voteStatus for [post] re-read from detail/channel surface. */
+    private suspend fun fetchPostVoteStatus(post: CommunityPost): LikeStatus? {
+        post.detailId?.let { detailId ->
+            val body = JSONObject().put("browseId", detailId)
+            post.detailParams?.let { body.put("params", it) }
+            val found = runCatching { parseCommunity(post("browse", body)).posts }
+                .getOrNull()?.firstOrNull { it.id == post.id }
+            if (found != null) return found.voteStatus
+        }
+        post.channelId?.let { channelId ->
+            val found = runCatching { channelCommunity(channelId).posts }
+                .getOrNull()?.firstOrNull { it.id == post.id }
+            if (found != null) return found.voteStatus
+        }
+        return null
     }
 
     suspend fun setSubscribed(channelId: String, subscribed: Boolean) = withContext(Dispatchers.IO) {
@@ -2629,7 +2671,13 @@ object InnerTube {
                         }
                         .orEmpty()
                     val published = obj.text("publishedTimeText")
-                    val author = obj.text("authorText")
+                    val original = obj.optJSONObject("originalPost")
+                        ?.optJSONObject("backstagePostRenderer")
+                    val author = obj.text("authorText") ?: original?.text("authorText")
+                    val authorChannelId = listOfNotNull(obj, original).firstNotNullOfOrNull { o ->
+                        o.optJSONObject("authorEndpoint")?.optJSONObject("browseEndpoint")
+                            ?.optString("browseId")?.takeIf { it.startsWith("UC") }
+                    }
                     val avatar = (obj.optJSONObject("authorThumbnail")?.thumbnails()?.lastOrNull()
                         ?: obj.optJSONObject("authorThumbnail")?.optJSONArray("thumbnails")?.let { arr ->
                             if (arr.length() > 0) arr.optJSONObject(arr.length() - 1)?.optString("url") else null
@@ -2651,15 +2699,23 @@ object InnerTube {
                     // Vote state + endpoints: outer renderer, or the
                     // original post inside a sharedPostRenderer.
                     val voteObj = if (obj.has("actionButtons") || obj.has("voteStatus")) obj
-                        else obj.optJSONObject("originalPost")?.optJSONObject("backstagePostRenderer") ?: obj
-                    val actionButtons = voteObj.optJSONObject("actionButtons")
-                        ?.optJSONObject("commentActionButtonsRenderer")
+                        else original ?: obj
+                    // Surfaces differ: channel posts wrap the buttons in
+                    // commentActionButtonsRenderer, others carry them
+                    // directly under actionButtons. Accept both, and fall
+                    // back to the original post inside a shared renderer.
+                    fun actionButtonsOf(o: JSONObject?): JSONObject? {
+                        val ab = o?.optJSONObject("actionButtons") ?: return null
+                        return ab.optJSONObject("commentActionButtonsRenderer") ?: ab
+                    }
+                    val actionButtons = actionButtonsOf(voteObj) ?: actionButtonsOf(original)
+                        ?: actionButtonsOf(obj)
                     val likeToggle = actionButtons?.optJSONObject("likeButton")
                         ?.optJSONObject("toggleButtonRenderer")
                     val dislikeToggle = actionButtons?.optJSONObject("dislikeButton")
                         ?.optJSONObject("toggleButtonRenderer")
                     val voteStatus = parsePostVoteStatus(
-                        voteObj.optString("voteStatus"),
+                        voteObj.optString("voteStatus").ifBlank { original?.optString("voteStatus").orEmpty() },
                         likeToggle?.optBoolean("isToggled") == true,
                         dislikeToggle?.optBoolean("isToggled") == true,
                     )
@@ -2670,7 +2726,11 @@ object InnerTube {
                     var likeParams: String? = null
                     var dislikeParams: String? = null
                     var removeLikeParams: String? = null
-                    for (toggle in listOfNotNull(likeToggle, dislikeToggle)) {
+                    // Search the whole renderer (and shared original), not
+                    // just the two toggles: some surfaces nest the
+                    // likeEndpoint elsewhere, and missing it meant a
+                    // params-less fallback write the server ignored.
+                    for (toggle in listOfNotNull(obj, original)) {
                         toggle.walk { key, endpoint ->
                             if (key == "likeEndpoint") {
                                 endpoint.optJSONObject("target")?.let { likeTarget = it.toString() }
@@ -2698,8 +2758,7 @@ object InnerTube {
                     val targetPostId = likeTarget?.let { runCatching { JSONObject(it).optString("postId") }.getOrNull() }
                         ?.ifBlank { null }
                     val postId = targetPostId ?: id
-                    val replyButton = obj.optJSONObject("actionButtons")
-                        ?.optJSONObject("commentActionButtonsRenderer")
+                    val replyButton = actionButtons
                         ?.optJSONObject("replyButton")?.optJSONObject("buttonRenderer")
                     val comments = replyButton?.text("text")
                     val detail = replyButton?.optJSONObject("navigationEndpoint")?.optJSONObject("browseEndpoint")
@@ -2711,6 +2770,7 @@ object InnerTube {
                                 detail?.optString("browseId")?.ifBlank { null },
                                 detail?.optString("params")?.ifBlank { null },
                                 voteStatus, likeTarget, likeParams, dislikeParams, removeLikeParams,
+                                authorChannelId,
                             ),
                         )
                     }
@@ -2957,6 +3017,35 @@ internal fun mergeLikeEndpointParams(
 }
 
 /** Request body for a post vote: renderer target verbatim + status params. */
+/**
+ * Ordered, de-duplicated request bodies for a post vote: renderer
+ * target+params first (YouTube.js LikeEndpoint shape), then plain
+ * postId target, then params-less variants, then the other params
+ * fields as a last resort. Verify-after-write decides which landed.
+ */
+internal fun postLikeAttemptBodies(post: CommunityPost, status: LikeStatus): List<JSONObject> {
+    val rendererTarget = post.likeTarget?.let { runCatching { JSONObject(it) }.getOrNull() }
+    val params = when (status) {
+        LikeStatus.Like -> post.likeParams
+        LikeStatus.Dislike -> post.dislikeParams
+        LikeStatus.None -> post.removeLikeParams
+    }?.takeIf { it.isNotBlank() }
+    val bodies = LinkedHashMap<String, JSONObject>()
+    fun add(target: JSONObject?, p: String?) {
+        val body = JSONObject().put("target", target ?: JSONObject().put("postId", post.id))
+        p?.let { body.put("params", it) }
+        bodies.putIfAbsent(body.toString(), body)
+    }
+    add(rendererTarget, params)
+    add(null, params)
+    add(rendererTarget, null)
+    add(null, null)
+    for (alt in listOf(post.likeParams, post.dislikeParams, post.removeLikeParams)) {
+        alt?.takeIf { it.isNotBlank() && it != params }?.let { add(null, it) }
+    }
+    return bodies.values.toList()
+}
+
 internal fun postLikeRequestBody(post: CommunityPost, status: LikeStatus): JSONObject {
     val target = post.likeTarget?.let { runCatching { JSONObject(it) }.getOrNull() }
         ?: JSONObject().put("postId", post.id)

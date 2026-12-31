@@ -691,9 +691,16 @@ fun CommunityCard(post: CommunityPost, modifier: Modifier = Modifier) {
                 .padding(horizontal = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            ChannelAvatar(post.avatar, post.author, size = 38)
+            val openChannel = LocalChannelOpener.current
+            val channelUrl = post.channelId?.let { "https://www.youtube.com/channel/$it" }
+            Box(Modifier.pressable(enabled = channelUrl != null) { channelUrl?.let(openChannel) }) {
+                ChannelAvatar(post.avatar, post.author, size = 38)
+            }
             Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)) {
+            Column(
+                Modifier.weight(1f)
+                    .pressable(enabled = channelUrl != null) { channelUrl?.let(openChannel) },
+            ) {
                 ContentText(
                     post.author,
                     alignToContent = false,

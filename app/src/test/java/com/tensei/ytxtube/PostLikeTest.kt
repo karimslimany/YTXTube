@@ -195,4 +195,56 @@ class PostLikeTest {
         }
         assertEquals(Triple("like-p", "dislike-p", "remove-p"), slots)
     }
+
+    @Test fun parseCommunityAuthorChannelAndDirectActionButtons() {
+        // Home-style surface: buttons directly under actionButtons (no
+        // commentActionButtonsRenderer wrapper), authorEndpoint carries UC id.
+        val root = JSONObject(
+            """
+            {"contents":[{"backstagePostRenderer":{
+              "postId":"UgkxHomePost",
+              "authorText":{"simpleText":"Zain"},
+              "authorEndpoint":{"browseEndpoint":{"browseId":"UCQ35elKf2ndnqK_ge4BywFw"}},
+              "contentText":{"simpleText":"hello"},
+              "voteCount":{"simpleText":"3"},
+              "voteStatus":"INDIFFERENT",
+              "actionButtons":{
+                "likeButton":{"toggleButtonRenderer":{
+                  "isToggled":false,
+                  "defaultServiceEndpoint":{"likeEndpoint":{
+                    "status":"LIKE","target":{"postId":"UgkxHomePost"},"likeParams":"like-p","removeLikeParams":"remove-p"}},
+                  "toggledServiceEndpoint":{"likeEndpoint":{
+                    "status":"INDIFFERENT","target":{"postId":"UgkxHomePost"},"removeLikeParams":"remove-p"}}
+                }},
+                "replyButton":{"buttonRenderer":{"text":{"simpleText":"1"},
+                  "navigationEndpoint":{"browseEndpoint":{"browseId":"FEpost_detail","params":"detail-p"}}}}
+              }
+            }}]}
+            """.trimIndent(),
+        )
+        val post = InnerTube.parseCommunity(root).posts.single()
+        assertEquals("UCQ35elKf2ndnqK_ge4BywFw", post.channelId)
+        assertEquals("like-p", post.likeParams)
+        assertEquals("remove-p", post.removeLikeParams)
+        assertEquals("FEpost_detail", post.detailId)
+        assertEquals(LikeStatus.None, post.voteStatus)
+    }
+
+    @Test fun postLikeAttemptBodiesOrderAndDedupe() {
+        val post = CommunityPost(
+            id = "Ugkx1", author = "A", avatar = null, text = "t", image = null,
+            published = null, likes = "3",
+            likeTarget = """{"postId":"Ugkx1"}""",
+            likeParams = "like-p", dislikeParams = "dislike-p", removeLikeParams = "remove-p",
+        )
+        val bodies = postLikeAttemptBodies(post, LikeStatus.Like)
+        // renderer target == postId target, so duplicates collapse:
+        // {postId}+like-p, {postId}, {postId}+dislike-p, {postId}+remove-p
+        assertEquals(4, bodies.size)
+        assertEquals("like-p", bodies[0].optString("params"))
+        assertEquals("Ugkx1", bodies[0].getJSONObject("target").optString("postId"))
+        assertFalse(bodies[1].has("params"))
+        assertEquals("dislike-p", bodies[2].optString("params"))
+        assertEquals("remove-p", bodies[3].optString("params"))
+    }
 }
