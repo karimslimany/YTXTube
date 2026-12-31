@@ -9,6 +9,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.runtime.Immutable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -109,6 +110,7 @@ private fun hsl(h: Float, s: Float, l: Float): Color {
 }
 
 
+@Immutable
 data class ThemeChoice(val name: String, val hex: String, val isNew: Boolean = false)
 
 

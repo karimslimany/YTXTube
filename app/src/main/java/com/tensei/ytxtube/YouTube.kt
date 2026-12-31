@@ -172,6 +172,7 @@ data class CommentsPage(val comments: List<Comment>, val total: Int, val disable
 
 
 /** YouTube search filters, encoded into the Innertube `sp` parameter. */
+@Immutable
 data class SearchFilters(
     val sort: Int = 0,      // 0 relevance, 1 rating, 2 upload date, 3 view count
     val uploadDate: Int = 0, // 0 any, 1 hour, 2 today, 3 week, 4 month, 5 year

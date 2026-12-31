@@ -313,16 +313,16 @@ fun FeedList(
         val shelfAt = if (shortsShelf.isNotEmpty()) minOf(4, listVideos.size) else -1
         var postIndex = 0
         listVideos.chunked(6).forEachIndexed { chunkIndex, chunk ->
-            items(count = chunk.size, key = { chunk[it].id }) { index ->
+            items(count = chunk.size, key = { chunk[it].id }, contentType = { "video" }) { index ->
                 val video = chunk[index]
                 VideoCard(video, onClick = { onOpen(video) })
             }
             if (chunkIndex == 0 && shelfAt >= 0) {
-                item(key = "shorts_shelf", span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) { ShortsShelf(shortsShelf, onOpenShort) }
+                item(key = "shorts_shelf", contentType = "shorts-shelf", span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) { ShortsShelf(shortsShelf, onOpenShort) }
             }
             feed.posts.getOrNull(postIndex)?.let { post ->
                 postIndex++
-                item(key = "post-" + post.id, span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) { CommunityCard(post) }
+                item(key = "post-" + post.id, contentType = "community-post", span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) { CommunityCard(post) }
             }
         }
         when {

@@ -100,6 +100,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import org.schabi.newpipe.extractor.stream.Stream
 import androidx.media3.common.MediaItem
@@ -690,17 +691,24 @@ fun ShortsScreen(
         // swiping cancels this effect and the next page re-evaluates.
         val currentTargetId = feed.videos.getOrNull(targetPage)?.id
         var waitedMs = 0
+        var settled = false
         while (waitedMs < 20_000) {
             val aheadMs = exo.bufferedPosition - exo.currentPosition
             val fullyBuffered = exo.duration > 0 && exo.bufferedPosition >= exo.duration - 500
             if (exo.currentMediaItem?.mediaId == currentTargetId &&
                 exo.playbackState == Player.STATE_READY &&
                 (aheadMs >= 3_000 || fullyBuffered)
-            ) break
+            ) {
+                settled = true
+                break
+            }
             delay(250)
             waitedMs += 250
         }
-        if (exo.playbackState != Player.STATE_READY) return@LaunchedEffect
+        // Timed out without settling (thin buffer or mismatched item):
+        // skip the head start instead of competing with playback, as the
+        // comment above intends. The next swipe/page change re-evaluates.
+        if (!settled) return@LaunchedEffect
 
         withContext(Dispatchers.IO) { upcoming.forEach { StreamCache.prefetch(it.id) } }
         upcoming.forEachIndexed { index, item ->
@@ -1984,7 +1992,18 @@ private class ShortsPreloader(context: Context) {
                             .setExceedRendererCapabilitiesIfNecessary(false),
                     )
                 },
-            ),
+            )
+            // Same audio-focus contract as the main player: without it,
+            // other apps' audio overlaps Shorts and unplugging headphones
+            // keeps blasting through the speaker.
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(C.USAGE_MEDIA)
+                    .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+                    .build(),
+                true,
+            )
+            .setHandleAudioBecomingNoisy(true),
     ).apply {
         videoScalingMode = C.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING
         repeatMode = Player.REPEAT_MODE_ONE

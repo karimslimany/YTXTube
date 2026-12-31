@@ -362,10 +362,10 @@ fun PlayerScreen(
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(bottom = bottom + 32.dp),
                     ) {
-                        item(key = "wideMoreTitle") { SectionTitle("More videos") }
+                        item(key = "wideMoreTitle", contentType = "section-title") { SectionTitle("More videos") }
                         val related = details?.related.orEmpty()
                         if (related.isNotEmpty()) {
-                            items(related, key = { "wide-rel-" + it.id }) { video ->
+                            items(related, key = { "wide-rel-" + it.id }, contentType = { "video-row" }) { video ->
                                 Box(Modifier.padding(horizontal = 14.dp, vertical = 2.dp)) { VideoRow(video, onClick = { onOpen(video) }) }
                             }
                         } else if (state.loading) {
@@ -408,7 +408,7 @@ fun PlayerScreen(
                     },
                 contentPadding = PaddingValues(bottom = bottom + 32.dp),
             ) {
-                item(key = "info") { VideoDetailsBlock(state, item, details, c, descriptionOpen, { descriptionOpen = !descriptionOpen }, isLiveStream) }
+                item(key = "info", contentType = "video-info") { VideoDetailsBlock(state, item, details, c, descriptionOpen, { descriptionOpen = !descriptionOpen }, isLiveStream) }
                 val allRelated = details?.related.orEmpty()
                 val related = when {
                     relatedChip.startsWith("From ") -> allRelated.filter { it.channel.equals(item.channel, ignoreCase = true) }
@@ -416,10 +416,10 @@ fun PlayerScreen(
                     else -> allRelated
                 }
                 if (allRelated.isNotEmpty()) {
-                    item(key = "relatedChips") {
+                    item(key = "relatedChips", contentType = "related-chips") {
                         RelatedChips(item.channel, relatedChip) { relatedChip = it }
                     }
-                    items(related, key = { "rel-" + it.id }) { video ->
+                    items(related, key = { "rel-" + it.id }, contentType = { "video-row" }) { video ->
                         Box(Modifier.padding(horizontal = 20.dp)) { VideoRow(video, onClick = { onOpen(video) }) }
                     }
                 } else if (state.loading) {
@@ -1266,7 +1266,14 @@ fun BitChordMusicPlayer(
     ) {
 
         AsyncImage(
-            model = highResMusicThumbnail(item.thumbnail) ?: sharpenFeedThumbnail(null, item.id),
+            // Backdrop is blurred 72dp at 42% alpha: decoding the full
+            // 800px/maxres source for it is wasted memory and blur work.
+            model = remember(item.id, item.thumbnail) {
+                ImageRequest.Builder(context)
+                    .data(highResMusicThumbnail(item.thumbnail) ?: sharpenFeedThumbnail(null, item.id))
+                    .size(256)
+                    .build()
+            },
             contentDescription = null,
             contentScale = ContentScale.Crop,
             modifier = Modifier
