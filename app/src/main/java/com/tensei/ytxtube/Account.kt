@@ -103,6 +103,26 @@ data class FeedPage(
 )
 
 
+/** One search result: exactly one of [video]/[channel]/[playlist] is set. */
+@Immutable
+data class SearchEntry(
+    val video: VideoItem? = null,
+    val channel: ChannelRef? = null,
+    val playlist: PlaylistRef? = null,
+    /** Channel handle/subscribers or playlist owner/count line. */
+    val subtitle: String? = null,
+) {
+    val key: String
+        get() = when {
+            video != null -> "v-" + video.id
+            channel != null -> "c-" + channel.id
+            else -> "p-" + (playlist?.id ?: "")
+        }
+}
+
+@Immutable
+data class SearchPage(val entries: List<SearchEntry>, val next: String?)
+
 @Immutable
 data class LyricLine(val timeMs: Long, val text: String)
 
@@ -2725,6 +2745,116 @@ object InnerTube {
         return FeedPage(videos.values.toList(), next, posts = parseCommunity(root).posts)
     }
 
+
+    /**
+     * Parses an Innertube /search response (first page or continuation)
+     * into ordered entries. Shelf/card subtrees are skipped so only the
+     * primary result list shows, in YouTube's order; the continuation
+     * token already encodes query + filters, keeping them across pages.
+     */
+    internal fun parseSearch(root: JSONObject): SearchPage {
+        val entries = LinkedHashMap<String, SearchEntry>()
+        var next: String? = null
+        fun add(entry: SearchEntry?) {
+            if (entry != null) entries.putIfAbsent(entry.key, entry)
+        }
+        fun visit(node: Any?) {
+            when (node) {
+                is JSONObject -> {
+                    val keys = node.keys()
+                    while (keys.hasNext()) {
+                        val key = keys.next()
+                        val value = node.opt(key)
+                        when (key) {
+                            // Shelves, filter menu, promos: not results.
+                            "shelfRenderer", "reelShelfRenderer", "richShelfRenderer",
+                            "gridShelfViewModel", "searchFilterGroupRenderer",
+                            "chipCloudRenderer", "relatedChipCloudRenderer",
+                            "backgroundPromoRenderer", "horizontalCardListRenderer",
+                            "searchPyvRenderer", "promotedSparklesWebRenderer" -> Unit
+                            "videoRenderer", "gridVideoRenderer", "compactVideoRenderer" ->
+                                (value as? JSONObject)?.let { obj ->
+                                    if (!isMembersOnly(obj) && !isMovie(obj)) {
+                                        add(parseVideoRenderer(obj)?.let { SearchEntry(video = it) })
+                                    }
+                                }
+                            "channelRenderer" -> (value as? JSONObject)?.let { add(parseChannelRenderer(it)) }
+                            "playlistRenderer" -> (value as? JSONObject)?.let { add(parsePlaylistRenderer(it)) }
+                            "lockupViewModel" -> (value as? JSONObject)?.let { obj ->
+                                when (obj.optString("contentType")) {
+                                    "LOCKUP_CONTENT_TYPE_VIDEO" ->
+                                        if (!isMembersOnly(obj) && !isMovie(obj)) {
+                                            add(parseLockup(obj)?.let { SearchEntry(video = it) })
+                                        }
+                                    "LOCKUP_CONTENT_TYPE_PLAYLIST" -> add(parsePlaylistLockup(obj))
+                                    else -> Unit
+                                }
+                            }
+                            "continuationItemRenderer", "continuationItemViewModel" ->
+                                (value as? JSONObject)?.collectStrings("token")?.firstOrNull()?.let { next = it }
+                            else -> visit(value)
+                        }
+                    }
+                }
+                is JSONArray -> for (i in 0 until node.length()) visit(node.opt(i))
+                else -> Unit
+            }
+        }
+        visit(root)
+        return SearchPage(entries.values.toList(), next)
+    }
+
+    private fun parseChannelRenderer(o: JSONObject): SearchEntry? {
+        val id = o.optString("channelId").ifBlank { return null }
+        val name = o.text("title") ?: return null
+        val avatar = o.thumbnails()?.lastOrNull()
+            ?.let { sharpenChannelAvatarUrl(absoluteUrl(it), 176) }
+        val subtitle = listOfNotNull(
+            o.text("subscriberCountText"),
+            o.text("videoCountText"),
+        ).distinct().joinToString(" \u00B7 ").ifBlank { null }
+        return SearchEntry(channel = ChannelRef(id, name, avatar), subtitle = subtitle)
+    }
+
+    private fun parsePlaylistRenderer(o: JSONObject): SearchEntry? {
+        val id = o.optString("playlistId").ifBlank { return null }
+        val title = o.text("title") ?: return null
+        val subtitle = listOfNotNull(
+            o.text("shortBylineText") ?: o.text("longBylineText"),
+            o.text("videoCountText")?.let { "$it videos" },
+        ).joinToString(" \u00B7 ").ifBlank { null }
+        return SearchEntry(
+            playlist = PlaylistRef(id, title, o.thumbnails()?.lastOrNull()?.let(::absoluteUrl), subtitle),
+            subtitle = subtitle,
+        )
+    }
+
+    private fun parsePlaylistLockup(o: JSONObject): SearchEntry? {
+        val id = o.optString("contentId").ifBlank { return null }
+        val meta = o.optJSONObject("metadata")?.optJSONObject("lockupMetadataViewModel") ?: return null
+        val title = meta.optJSONObject("title")?.optString("content")?.ifBlank { null } ?: return null
+        val parts = mutableListOf<String>()
+        meta.optJSONObject("metadata")?.optJSONObject("contentMetadataViewModel")
+            ?.optJSONArray("metadataRows")?.let { rows ->
+                for (r in 0 until rows.length()) {
+                    val ps = rows.optJSONObject(r)?.optJSONArray("metadataParts") ?: continue
+                    for (i in 0 until ps.length()) {
+                        ps.optJSONObject(i)?.optJSONObject("text")?.optString("content")
+                            ?.ifBlank { null }?.let(parts::add)
+                    }
+                }
+            }
+        val count = o.optJSONObject("contentImage")?.collectStrings("text")
+            ?.firstOrNull { it.contains("video", ignoreCase = true) }
+        val subtitle = (parts + listOfNotNull(count)).distinct()
+            .joinToString(" \u00B7 ").ifBlank { null }
+        val thumb = o.optJSONObject("contentImage")?.collectStrings("url")
+            ?.lastOrNull { it.contains("ytimg") }?.let(::absoluteUrl)
+        return SearchEntry(
+            playlist = PlaylistRef(id, title, thumb, subtitle),
+            subtitle = subtitle,
+        )
+    }
 
     internal fun isMembersOnly(o: JSONObject): Boolean =
         o.collectStrings("badgeStyle").any { it.contains("MEMBERS_ONLY") } ||

@@ -95,6 +95,17 @@ import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.clickable
 import kotlinx.coroutines.launch
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.ui.window.Dialog
 
 
 
@@ -990,7 +1001,11 @@ class SearchState(private val scope: CoroutineScope) {
         private set
     var submitted by mutableStateOf("")
         private set
-    var results by mutableStateOf<List<VideoItem>>(emptyList())
+    var results by mutableStateOf<List<SearchEntry>>(emptyList())
+        private set
+    var nextPage by mutableStateOf<String?>(null)
+        private set
+    var loadingMore by mutableStateOf(false)
         private set
     var suggestions by mutableStateOf<List<String>>(emptyList())
         private set
@@ -1005,26 +1020,35 @@ class SearchState(private val scope: CoroutineScope) {
     var filters by mutableStateOf(SearchFilters())
         private set
 
-    fun cycleSort() {
-        val next = listOf(0, 2, 3, 1)
-        filters = filters.copy(sort = next[(next.indexOf(filters.sort) + 1) % next.size])
+    /** Applies dialog filters and re-runs the current query with them.
+     *  Filters stay applied for later queries, like YouTube. */
+    fun applyFilters(newFilters: SearchFilters) {
+        if (newFilters == filters) return
+        filters = newFilters
         if (submitted.isNotEmpty()) submit()
     }
 
-    fun cycleUploadDate() {
-        filters = filters.copy(uploadDate = (filters.uploadDate + 1) % 6)
-        if (submitted.isNotEmpty()) submit()
+    fun loadMore() {
+        val token = nextPage ?: return
+        if (loading || loadingMore) return
+        loadingMore = true
+        val q = submitted
+        val f = filters
+        scope.launch {
+            runCatching { YouTube.searchEntries(q, f, continuation = token) }
+                .onSuccess { page ->
+                    // Ignore stale pages if the query/filters changed.
+                    if (submitted == q && filters == f) {
+                        val seen = results.mapTo(HashSet()) { it.key }
+                        results = results + page.entries.filter { it.key !in seen }
+                        nextPage = page.next
+                    }
+                }
+                .onFailure { if (submitted == q && filters == f) nextPage = null }
+            loadingMore = false
+        }
     }
 
-    fun cycleDuration() {
-        filters = filters.copy(duration = (filters.duration + 1) % 4)
-        if (submitted.isNotEmpty()) submit()
-    }
-
-    fun toggleLiveOnly() {
-        filters = filters.copy(liveOnly = !filters.liveOnly)
-        if (submitted.isNotEmpty()) submit()
-    }
     private var job: Job? = null
     private var suggestJob: Job? = null
 
@@ -1034,6 +1058,7 @@ class SearchState(private val scope: CoroutineScope) {
         query = ""
         submitted = ""
         results = emptyList()
+        nextPage = null
         suggestions = emptyList()
         suggestionsLoading = false
         loading = false
@@ -1049,6 +1074,7 @@ class SearchState(private val scope: CoroutineScope) {
             if (submitted.isNotEmpty() || results.isNotEmpty() || error != null || loading) {
                 submitted = ""
                 results = emptyList()
+                nextPage = null
                 error = null
                 loading = false
                 job?.cancel()
@@ -1077,8 +1103,8 @@ class SearchState(private val scope: CoroutineScope) {
         error = null
         job?.cancel()
         job = scope.launch {
-            runCatching { YouTube.search(q, filters) }
-                .onSuccess { results = it; generation++ }
+            runCatching { YouTube.searchEntries(q, filters) }
+                .onSuccess { results = it.entries; nextPage = it.next; generation++ }
                 .onFailure { error = YouTube.friendlyError(it) }
             loading = false
         }
@@ -1092,6 +1118,7 @@ fun SearchScreen(
     onBack: () -> Unit,
     onOpen: (VideoItem) -> Unit,
     scrollToTop: Int = 0,
+    onOpenPlaylist: (PlaylistRef) -> Unit = {},
 ) {
     val c = MaterialTheme.colorScheme
     val keyboard = LocalSoftwareKeyboardController.current
@@ -1102,6 +1129,7 @@ fun SearchScreen(
     // it used to be cleared, leaving the remote dead on the results page.
     val resultsFocus = remember { FocusRequester() }
     var fieldFocused by remember { mutableStateOf(false) }
+    var showFilters by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
 
@@ -1145,6 +1173,13 @@ fun SearchScreen(
         }
     }
     Box(Modifier.fillMaxSize().background(c.surface).overlayTouchBlock()) {
+    if (showFilters) {
+        SearchFiltersDialog(
+            applied = state.filters,
+            onDismiss = { showFilters = false },
+            onApply = { state.applyFilters(it); showFilters = false },
+        )
+    }
 
     CollapsingHeaderLayout(
         resetKey = scrollToTop to state.generation,
@@ -1396,71 +1431,49 @@ fun SearchScreen(
                     )
                 }
             }
-            state.results.isEmpty() -> EmptyState(
-                icon = Icons.Rounded.History,
-                title = "Nothing found",
-                body = "No videos matched “${state.submitted}”.",
-            )
+            state.results.isEmpty() -> Column(Modifier.padding(top = top)) {
+                SearchFilterBar(state.filters, onOpenFilters = { showFilters = true },
+                    onClear = { state.applyFilters(SearchFilters()) })
+                EmptyState(
+                    icon = Icons.Rounded.History,
+                    title = "Nothing found",
+                    body = if (state.filters.isDefault) "No results matched \u201C${state.submitted}\u201D."
+                    else "No results matched \u201C${state.submitted}\u201D with these filters. Try clearing them.",
+                )
+            }
             else -> {
                 val list = rememberScrollToTop(scrollToTop)
+                val openChannel = LocalChannelOpener.current
                 LaunchedEffect(state.generation) { list.scrollToItem(0) }
                 LazyColumn(state = list, contentPadding = contentPadding.withTop(top)) {
                 item(key = "searchFilters") {
-                    LazyRow(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        item {
-                            PillButton(
-                                when (state.filters.sort) {
-                                    2 -> "Sort: Date"
-                                    3 -> "Sort: Views"
-                                    1 -> "Sort: Rating"
-                                    else -> "Sort: Relevance"
-                                },
-                                { state.cycleSort() },
-                            )
+                    SearchFilterBar(state.filters, onOpenFilters = { showFilters = true },
+                        onClear = { state.applyFilters(SearchFilters()) })
+                }
+                items(state.results, key = { it.key }) { entry ->
+                    when {
+                        entry.video != null -> VideoCard(entry.video, onClick = {
+                            val currentQuery = state.submitted.trim().ifEmpty { state.query.trim() }
+                            if (currentQuery.isNotEmpty()) {
+                                SearchHistory.add(currentQuery)
+                            }
+                            onOpen(entry.video)
+                        })
+                        entry.channel != null -> ChannelResultRow(entry.channel, entry.subtitle) {
+                            openChannel(entry.channel.url)
                         }
-                        item {
-                            PillButton(
-                                when (state.filters.uploadDate) {
-                                    1 -> "Last hour"
-                                    2 -> "Today"
-                                    3 -> "This week"
-                                    4 -> "This month"
-                                    5 -> "This year"
-                                    else -> "Any date"
-                                },
-                                { state.cycleUploadDate() },
-                            )
-                        }
-                        item {
-                            PillButton(
-                                when (state.filters.duration) {
-                                    1 -> "Under 4 min"
-                                    2 -> "Over 20 min"
-                                    3 -> "4-20 min"
-                                    else -> "Any duration"
-                                },
-                                { state.cycleDuration() },
-                            )
-                        }
-                        item {
-                            PillButton(
-                                if (state.filters.liveOnly) "Live only" else "All videos",
-                                { state.toggleLiveOnly() },
-                            )
+                        entry.playlist != null -> PlaylistResultRow(entry.playlist, entry.subtitle) {
+                            onOpenPlaylist(entry.playlist)
                         }
                     }
                 }
-                items(state.results, key = { it.id }) { video ->
-                    VideoCard(video, onClick = {
-                        val currentQuery = state.submitted.trim().ifEmpty { state.query.trim() }
-                        if (currentQuery.isNotEmpty()) {
-                            SearchHistory.add(currentQuery)
+                if (state.nextPage != null) {
+                    item(key = "searchMore") {
+                        LaunchedEffect(state.results.size, state.nextPage) { state.loadMore() }
+                        Box(Modifier.fillMaxWidth().padding(16.dp), Alignment.Center) {
+                            CircularProgressIndicator(color = c.primary, strokeWidth = 3.dp, modifier = Modifier.size(26.dp))
                         }
-                        onOpen(video)
-                    })
+                    }
                 }
             }
             }
@@ -1468,6 +1481,312 @@ fun SearchScreen(
         }
         }
     }
+    }
+}
+
+private fun searchTypeLabel(type: Int) = when (type) {
+    1 -> "Video"; 2 -> "Channel"; 3 -> "Playlist"; else -> "All"
+}
+
+private fun searchDurationLabel(duration: Int) = when (duration) {
+    1 -> "Under 4 minutes"; 3 -> "4\u201320 minutes"; 2 -> "Over 20 minutes"; else -> "Any"
+}
+
+private fun searchUploadLabel(uploadDate: Int) = when (uploadDate) {
+    1 -> "Last hour"; 2 -> "Today"; 3 -> "This week"; 4 -> "This month"; 5 -> "This year"; else -> "Anytime"
+}
+
+private fun searchSortLabel(sort: Int) = when (sort) {
+    2 -> "Upload date"; 3 -> "View count"; 1 -> "Rating"; else -> "Relevance"
+}
+
+private fun activeFilterLabels(filters: SearchFilters): List<String> = buildList {
+    if (filters.type != 0) add(searchTypeLabel(filters.type))
+    if (filters.duration != 0) add(searchDurationLabel(filters.duration))
+    if (filters.uploadDate != 0) add(searchUploadLabel(filters.uploadDate))
+    if (filters.sort != 0) add(searchSortLabel(filters.sort))
+    filters.features.forEach { add(it.label) }
+}
+
+@Composable
+private fun SearchFilterBar(filters: SearchFilters, onOpenFilters: () -> Unit, onClear: () -> Unit) {
+    val c = MaterialTheme.colorScheme
+    LazyRow(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        item {
+            Row(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(if (filters.isDefault) c.surfaceContainerHigh else c.primary)
+                    .pressable(onClick = onOpenFilters)
+                    .padding(horizontal = 14.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    Icons.Rounded.Tune, "Search filters",
+                    tint = if (filters.isDefault) c.onSurface else c.onPrimary,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    if (filters.isDefault) "Filters" else "Filters (${filters.activeCount})",
+                    color = if (filters.isDefault) c.onSurface else c.onPrimary,
+                    fontWeight = FontWeight.Bold, fontSize = 13.5.sp,
+                )
+            }
+        }
+        items(activeFilterLabels(filters)) { label ->
+            Box(
+                Modifier.clip(CircleShape).background(c.surfaceContainerHigh)
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+            ) {
+                Text(label, color = c.onSurface, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+            }
+        }
+        if (!filters.isDefault) {
+            item {
+                Row(
+                    modifier = Modifier.clip(CircleShape).pressable(onClick = onClear)
+                        .padding(horizontal = 10.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Rounded.Close, "Clear filters", tint = c.primary, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Clear", color = c.primary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChannelResultRow(channel: ChannelRef, subtitle: String?, onClick: () -> Unit) {
+    val c = MaterialTheme.colorScheme
+    Row(
+        modifier = Modifier.fillMaxWidth().pressable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        AsyncImage(
+            model = channel.avatar,
+            contentDescription = channel.name,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.size(72.dp).clip(CircleShape).background(c.surfaceContainerHigh),
+        )
+        Spacer(Modifier.width(16.dp))
+        Column(Modifier.weight(1f)) {
+            Text(channel.name, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = c.onSurface,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (!subtitle.isNullOrBlank()) {
+                Spacer(Modifier.height(3.dp))
+                Text(subtitle, fontSize = 13.sp, color = c.onSurfaceVariant,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            Spacer(Modifier.height(3.dp))
+            Text("Channel", fontSize = 12.sp, color = c.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+private fun PlaylistResultRow(playlist: PlaylistRef, subtitle: String?, onClick: () -> Unit) {
+    val c = MaterialTheme.colorScheme
+    Column(
+        modifier = Modifier.fillMaxWidth().pressable(onClick = onClick).padding(bottom = 16.dp),
+    ) {
+        Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).background(c.surfaceContainerHigh)) {
+            AsyncImage(
+                model = playlist.thumbnail,
+                contentDescription = playlist.title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+            Row(
+                modifier = Modifier.align(Alignment.BottomEnd).padding(8.dp)
+                    .clip(RoundedCornerShape(6.dp)).background(Color.Black.copy(alpha = 0.75f))
+                    .padding(horizontal = 7.dp, vertical = 3.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    Icons.AutoMirrored.Rounded.PlaylistPlay, null,
+                    tint = Color.White, modifier = Modifier.size(16.dp),
+                )
+                Spacer(Modifier.width(4.dp))
+                Text("Playlist", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+            }
+        }
+        Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+            Text(playlist.title, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = c.onSurface,
+                maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (!subtitle.isNullOrBlank()) {
+                Spacer(Modifier.height(3.dp))
+                Text(subtitle, fontSize = 13.sp, color = c.onSurfaceVariant,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+    }
+}
+
+@Composable
+private fun FilterDropdownRow(
+    label: String,
+    options: List<Pair<Int, String>>,
+    selected: Int,
+    onSelect: (Int) -> Unit,
+) {
+    val c = MaterialTheme.colorScheme
+    var expanded by remember { mutableStateOf(false) }
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, color = c.onSurfaceVariant, fontSize = 15.sp, modifier = Modifier.weight(0.42f))
+        Box(Modifier.weight(0.58f)) {
+            Row(
+                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
+                    .pressable { expanded = true }
+                    .padding(horizontal = 8.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    options.firstOrNull { it.first == selected }?.second.orEmpty(),
+                    color = c.onSurface, fontSize = 16.sp, modifier = Modifier.weight(1f),
+                )
+                Icon(Icons.Rounded.KeyboardArrowDown, null, tint = c.onSurfaceVariant, modifier = Modifier.size(22.dp))
+            }
+            DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                options.forEach { (value, text) ->
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text,
+                                fontWeight = if (value == selected) FontWeight.Bold else FontWeight.Normal,
+                                color = if (value == selected) c.primary else c.onSurface,
+                            )
+                        },
+                        onClick = { onSelect(value); expanded = false },
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** YouTube's search-filter dialog: dropdowns + feature chips, with
+ *  Cancel discarding edits and Apply re-running the search. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SearchFiltersDialog(
+    applied: SearchFilters,
+    onDismiss: () -> Unit,
+    onApply: (SearchFilters) -> Unit,
+) {
+    val c = MaterialTheme.colorScheme
+    var draft by remember(applied) { mutableStateOf(applied) }
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier.fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(c.surfaceContainerHigh)
+                .padding(horizontal = 24.dp, vertical = 20.dp),
+        ) {
+            Text("Search filters", fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = c.onSurface)
+            Spacer(Modifier.height(12.dp))
+            Column(
+                Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState()),
+            ) {
+                FilterDropdownRow(
+                    "Type",
+                    listOf(0 to "All", 1 to "Video", 2 to "Channel", 3 to "Playlist"),
+                    draft.type,
+                ) { draft = draft.copy(type = it) }
+                FilterDropdownRow(
+                    "Duration",
+                    listOf(0 to "Any", 1 to "Under 4 minutes", 3 to "4\u201320 minutes", 2 to "Over 20 minutes"),
+                    draft.duration,
+                ) { draft = draft.copy(duration = it) }
+                FilterDropdownRow(
+                    "Upload date",
+                    listOf(
+                        0 to "Anytime", 1 to "Last hour", 2 to "Today",
+                        3 to "This week", 4 to "This month", 5 to "This year",
+                    ),
+                    draft.uploadDate,
+                ) { draft = draft.copy(uploadDate = it) }
+                FilterDropdownRow(
+                    "Prioritize",
+                    listOf(0 to "Relevance", 2 to "Upload date", 3 to "View count", 1 to "Rating"),
+                    draft.sort,
+                ) { draft = draft.copy(sort = it) }
+                Spacer(Modifier.height(14.dp))
+                Text("Features", color = c.onSurfaceVariant, fontSize = 15.sp)
+                Spacer(Modifier.height(10.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    SearchFeature.entries.forEach { feature ->
+                        val selected = feature in draft.features
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(if (selected) c.primary else Color.Transparent)
+                                .border(
+                                    1.dp,
+                                    if (selected) c.primary else c.outline,
+                                    CircleShape,
+                                )
+                                .pressable {
+                                    draft = draft.copy(
+                                        features = if (selected) draft.features - feature
+                                        else draft.features + feature,
+                                    )
+                                }
+                                .padding(horizontal = 16.dp, vertical = 9.dp),
+                        ) {
+                            Text(
+                                feature.label,
+                                color = if (selected) c.onPrimary else c.onSurface,
+                                fontSize = 14.sp,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            )
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            Box(Modifier.fillMaxWidth().height(1.dp).background(c.outlineVariant.copy(alpha = 0.4f)))
+            Row(
+                Modifier.fillMaxWidth().padding(top = 8.dp),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (!draft.isDefault) {
+                    Text(
+                        "Clear all",
+                        color = c.primary, fontWeight = FontWeight.SemiBold, fontSize = 15.sp,
+                        modifier = Modifier.clip(RoundedCornerShape(8.dp)).pressable { draft = SearchFilters() }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                    )
+                    Spacer(Modifier.weight(1f))
+                }
+                Text(
+                    "Cancel",
+                    color = c.primary, fontWeight = FontWeight.SemiBold, fontSize = 15.sp,
+                    modifier = Modifier.clip(RoundedCornerShape(8.dp)).pressable(onClick = onDismiss)
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                )
+                Text(
+                    "Apply",
+                    color = c.primary, fontWeight = FontWeight.Bold, fontSize = 15.sp,
+                    modifier = Modifier.clip(RoundedCornerShape(8.dp)).pressable { onApply(draft) }
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                )
+            }
+        }
     }
 }
 

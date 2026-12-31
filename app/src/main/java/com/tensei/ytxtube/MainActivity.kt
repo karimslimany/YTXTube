@@ -795,6 +795,7 @@ fun YtxTubeApp() {
                 contentPadding,
                 onBack = { openSearch = false },
                 onOpen = player::open,
+                onOpenPlaylist = { ref -> openPlaylist = ref },
             )
         }
 

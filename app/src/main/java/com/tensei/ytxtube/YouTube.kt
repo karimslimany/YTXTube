@@ -19,7 +19,6 @@ import org.schabi.newpipe.extractor.channel.ChannelInfo
 import org.schabi.newpipe.extractor.channel.tabs.ChannelTabs
 import org.schabi.newpipe.extractor.kiosk.KioskInfo
 import org.schabi.newpipe.extractor.linkhandler.ListLinkHandler
-import org.schabi.newpipe.extractor.linkhandler.SearchQueryHandler
 import org.schabi.newpipe.extractor.ServiceList
 import org.schabi.newpipe.extractor.exceptions.AgeRestrictedContentException
 import org.schabi.newpipe.extractor.exceptions.ContentNotAvailableException
@@ -193,33 +192,114 @@ data class CommentsPage(val comments: List<Comment>, val total: Int, val disable
 
 
 
-/** YouTube search filters, encoded into the Innertube `sp` parameter. */
-@Immutable
-data class SearchFilters(
-    val sort: Int = 0,      // 0 relevance, 1 rating, 2 upload date, 3 view count
-    val uploadDate: Int = 0, // 0 any, 1 hour, 2 today, 3 week, 4 month, 5 year
-    val duration: Int = 0,  // 0 any, 1 under 4 min, 2 over 20 min, 3 4-20 min
-    val liveOnly: Boolean = false,
-) {
-    val isDefault: Boolean get() = this == SearchFilters()
+/** Feature toggles in YouTube's search-filter dialog, with the protobuf
+ *  field number each occupies inside the `sp` filters message. Field
+ *  numbers verified against YouTube's own single-filter codes
+ *  (Live EgJAAQ==, 4K EgJwAQ==, HD EgIgAQ==, Subtitles EgIoAQ==,
+ *  Creative Commons EgIwAQ==, 360 EgJ4AQ==, VR180 EgPQAQE=, 3D EgI4AQ==,
+ *  HDR EgPIAQE=, Location EgO4AQE=, Purchased EgJIAQ==). */
+enum class SearchFeature(val field: Int, val label: String) {
+    Live(8, "Live"),
+    FourK(14, "4K"),
+    Hd(4, "HD"),
+    Subtitles(5, "Subtitles/CC"),
+    CreativeCommons(6, "Creative Commons"),
+    ThreeSixty(15, "360\u00B0"),
+    Vr180(26, "VR180"),
+    ThreeD(7, "3D"),
+    Hdr(25, "HDR"),
+    Location(23, "Location"),
+    Purchased(9, "Purchased"),
 }
 
-/** Builds the protobuf `sp` value YouTube expects for [filters]. */
+/** YouTube search filters, encoded into the Innertube `params` (`sp`)
+ *  protobuf. Defaults are YouTube's unfiltered search. */
+@Immutable
+data class SearchFilters(
+    val sort: Int = 0,       // 0 relevance, 1 rating, 2 upload date, 3 view count
+    val uploadDate: Int = 0, // 0 any, 1 hour, 2 today, 3 week, 4 month, 5 year
+    val type: Int = 0,       // 0 all, 1 video, 2 channel, 3 playlist
+    val duration: Int = 0,   // 0 any, 1 under 4 min, 2 over 20 min, 3 4-20 min
+    val features: Set<SearchFeature> = emptySet(),
+) {
+    val isDefault: Boolean get() = this == SearchFilters()
+
+    /** Number of non-default choices, for the Filters button badge. */
+    val activeCount: Int
+        get() = (if (sort != 0) 1 else 0) + (if (uploadDate != 0) 1 else 0) +
+            (if (type != 0) 1 else 0) + (if (duration != 0) 1 else 0) + features.size
+}
+
+/**
+ * Builds the protobuf `sp` value YouTube expects for [filters], or ""
+ * for the default (unfiltered) search so no `params` is sent at all.
+ *
+ * Wire format (verified by decoding YouTube's own codes, e.g.
+ * sort-by-views+video CAMSAhAB, channel EgIQAg==, today+video EgQIAhAB,
+ * under-4-min+video EgQQARgB):
+ *   outer:   field 1 = sort, field 2 = filters message
+ *   filters: field 1 = uploadDate, field 2 = type, field 3 = duration,
+ *            feature booleans at their [SearchFeature.field] numbers.
+ * Fields at their default value are omitted, per protobuf convention,
+ * so any combination encodes the same way YouTube's dialog does.
+ */
 internal fun searchParams(filters: SearchFilters): String {
+    if (filters.isDefault) return ""
     val inner = mutableListOf<Byte>()
-    fun field(num: Int, value: Int) {
-        if (value != 0) { inner.add((num shl 3).toByte()); inner.add(value.toByte()) }
+    fun varintField(bytes: MutableList<Byte>, num: Int, value: Int) {
+        var tag = num shl 3
+        while (true) {
+            val b = tag and 0x7F
+            tag = tag ushr 7
+            if (tag == 0) { bytes.add(b.toByte()); break }
+            bytes.add((b or 0x80).toByte())
+        }
+        var v = value
+        while (true) {
+            val b = v and 0x7F
+            v = v ushr 7
+            if (v == 0) { bytes.add(b.toByte()); break }
+            bytes.add((b or 0x80).toByte())
+        }
     }
-    field(1, filters.uploadDate)
-    field(2, 1) // type: video
-    field(3, filters.duration)
-    if (filters.liveOnly) field(8, 1)
+    if (filters.uploadDate != 0) varintField(inner, 1, filters.uploadDate)
+    if (filters.type != 0) varintField(inner, 2, filters.type)
+    if (filters.duration != 0) varintField(inner, 3, filters.duration)
+    filters.features.sortedBy { it.field }.forEach { varintField(inner, it.field, 1) }
     val out = mutableListOf<Byte>()
-    if (filters.sort != 0) { out.add(0x08); out.add(filters.sort.toByte()) }
-    out.add(0x12); out.add(inner.size.toByte()); out.addAll(inner)
-    return android.util.Base64.encodeToString(
-        out.toByteArray(), android.util.Base64.NO_WRAP,
-    )
+    if (filters.sort != 0) varintField(out, 1, filters.sort)
+    if (inner.isNotEmpty()) {
+        out.add(0x12)
+        // Length prefix as varint (inner is far below 128 bytes today,
+        // but encode it properly anyway).
+        var len = inner.size
+        while (true) {
+            val b = len and 0x7F
+            len = len ushr 7
+            if (len == 0) { out.add(b.toByte()); break }
+            out.add((b or 0x80).toByte())
+        }
+        out.addAll(inner)
+    }
+    return base64Encode(out.toByteArray())
+}
+
+/** Standard base64 with padding; pure Kotlin so the encoder is unit-testable. */
+internal fun base64Encode(bytes: ByteArray): String {
+    val alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    val sb = StringBuilder((bytes.size + 2) / 3 * 4)
+    var i = 0
+    while (i < bytes.size) {
+        val b0 = bytes[i].toInt() and 0xFF
+        val b1 = if (i + 1 < bytes.size) bytes[i + 1].toInt() and 0xFF else 0
+        val b2 = if (i + 2 < bytes.size) bytes[i + 2].toInt() and 0xFF else 0
+        sb.append(alphabet[b0 ushr 2])
+        sb.append(alphabet[((b0 and 0x3) shl 4) or (b1 ushr 4)])
+        sb.append(if (i + 1 < bytes.size) alphabet[((b1 and 0xF) shl 2) or (b2 ushr 6)] else '=')
+        sb.append(if (i + 2 < bytes.size) alphabet[b2 and 0x3F] else '=')
+        i += 3
+    }
+    return sb.toString()
 }
 
 object YouTube {
@@ -257,28 +337,40 @@ object YouTube {
         FeedPage(videos, nextPage)
     }
 
+    /**
+     * One page of search results (videos, channels, playlists) with
+     * YouTube's own filters applied server-side via the `sp` params.
+     * [continuation] is the opaque token from the previous page; it
+     * already encodes the query + filters, so pagination keeps them.
+     */
+    suspend fun searchEntries(
+        query: String,
+        filters: SearchFilters = SearchFilters(),
+        continuation: String? = null,
+    ): SearchPage = withContext(Dispatchers.IO) {
+        val body = org.json.JSONObject()
+        if (continuation != null) {
+            body.put("continuation", continuation)
+        } else {
+            body.put("query", query)
+            searchParams(filters).takeIf { it.isNotEmpty() }?.let { body.put("params", it) }
+        }
+        InnerTube.parseSearch(InnerTube.postAny("search", body))
+    }
+
     suspend fun search(query: String, filters: SearchFilters = SearchFilters()): List<VideoItem> =
         withContext(Dispatchers.IO) {
-            if (!filters.isDefault) {
-                // Innertube `sp` filters (duration/date/sort/live) via the
-                // results URL; fall back to the plain handler if YouTube
-                // rejects the parameter shape.
-                val sp = java.net.URLEncoder.encode(searchParams(filters), "UTF-8")
-                val q = java.net.URLEncoder.encode(query, "UTF-8")
-                val filtered = runCatching {
-                    // fromUrl returns ListLinkHandler; SearchInfo needs the
-                    // SearchQueryHandler wrapper (its ListLinkHandler ctor).
-                    val handler = SearchQueryHandler(
-                        service.searchQHFactory.fromUrl(
-                            "https://www.youtube.com/results?search_query=$q&sp=$sp",
-                        ),
-                    )
-                    SearchInfo.getInfo(service, handler).relatedItems
-                        .filterIsInstance<StreamInfoItem>()
-                        .mapNotNull { it.toVideoItem() }
-                }.getOrNull()
-                if (!filtered.isNullOrEmpty()) return@withContext filtered
+            val page = runCatching { searchEntries(query, filters) }
+            val videos = page.getOrNull()?.entries?.mapNotNull { it.video }.orEmpty()
+            if (videos.isNotEmpty() || !filters.isDefault) {
+                // Filtered searches never silently fall back to unfiltered
+                // results: an empty page means "nothing matched", and a
+                // failure surfaces as an error the user can retry.
+                page.getOrThrow()
+                return@withContext videos
             }
+            // Unfiltered only: NewPipe fallback if Innertube came back
+            // empty/failed (keeps Shorts-topic and music searches alive).
             val handler = service.searchQHFactory.fromQuery(query, listOf(YoutubeSearchQueryHandlerFactory.VIDEOS), "")
             SearchInfo.getInfo(service, handler).relatedItems
                 .filterIsInstance<StreamInfoItem>()
@@ -286,18 +378,11 @@ object YouTube {
         }
 
     suspend fun searchPage(query: String, pageUrl: String? = null, liveOnly: Boolean = false): FeedPage = withContext(Dispatchers.IO) {
-        val handler = service.searchQHFactory.fromQuery(query, listOf(YoutubeSearchQueryHandlerFactory.VIDEOS), "")
-        if (pageUrl.isNullOrBlank()) {
-            val info = SearchInfo.getInfo(service, handler)
-            val items = info.relatedItems.filterIsInstance<StreamInfoItem>().mapNotNull { it.toVideoItem() }.filter { it.isLive == liveOnly }
-            val next = if (info.hasNextPage()) info.nextPage?.url else null
-            FeedPage(items, next)
-        } else {
-            val more = SearchInfo.getMoreItems(service, handler, Page(pageUrl))
-            val items = more.items.filterIsInstance<StreamInfoItem>().mapNotNull { it.toVideoItem() }.filter { it.isLive == liveOnly }
-            val next = more.nextPage?.url
-            FeedPage(items, next)
-        }
+        // pageUrl is now an Innertube continuation token (opaque to callers).
+        val filters = if (liveOnly) SearchFilters(features = setOf(SearchFeature.Live)) else SearchFilters()
+        val page = searchEntries(query, filters, continuation = pageUrl?.takeIf { it.isNotBlank() })
+        val items = page.entries.mapNotNull { it.video }.filter { it.isLive == liveOnly }
+        FeedPage(items, page.next)
     }
 
     suspend fun searchMusic(query: String): List<VideoItem> = withContext(Dispatchers.IO) {
