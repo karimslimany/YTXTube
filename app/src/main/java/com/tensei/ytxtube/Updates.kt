@@ -101,6 +101,38 @@ internal fun extractUpdateSha256(text: String): String {
 }
 
 /**
+ * Early-reject decision for a declared Content-Length, before any byte is
+ * written. Chunked responses (declared <= 0) pass here and are bounded by
+ * the in-loop caps instead; a declared length that disagrees with the
+ * published asset size means the wrong asset is being served.
+ */
+internal fun updateDeclaredLengthError(declared: Long, expectedSize: Long, maxBytes: Long): String? = when {
+    declared > maxBytes -> "Update file is too large"
+    declared > 0 && expectedSize > 0L && declared != expectedSize -> "Download size mismatch"
+    else -> null
+}
+
+/** Streaming-digest verification: exact hex match, case-insensitive. */
+internal fun updateChecksumMatches(actualSha256: String, expectedSha256: String): Boolean =
+    actualSha256.isNotEmpty() && actualSha256.equals(expectedSha256, ignoreCase = true)
+
+/**
+ * Process-wide update-download client, built once and reused. The shared
+ * [Net.client] caps a whole call at 45 s and caches to disk: a multi-MB APK
+ * on a slow link would die mid-download (the same trap Downloads avoids),
+ * and APK bytes must not evict the HTTP metadata cache. Deriving via
+ * newBuilder shares Net's dispatcher/connection pool/interceptors, so the
+ * only differences are the removed call timeout and cache. OkHttpClient is
+ * thread-safe; lazy initialization is synchronized by default.
+ */
+private val updateDownloadClient: okhttp3.OkHttpClient by lazy {
+    Net.client.newBuilder()
+        .callTimeout(0, java.util.concurrent.TimeUnit.MILLISECONDS)
+        .cache(null)
+        .build()
+}
+
+/**
  * Checks the GitHub releases feed, downloads the newest APK and hands it to the system installer.
  * No server, no account: the release page is the source of truth.
  */
@@ -439,14 +471,7 @@ class UpdateState(private val scope: CoroutineScope) {
             .url(url)
             .header("User-Agent", "Tubo/${BuildConfig.VERSION_NAME}")
             .build()
-        // The shared client caps a whole call at 45 s and caches to disk:
-        // a multi-MB APK on a slow link would die mid-download (the same
-        // trap Downloads avoids), and APK bytes must not evict the HTTP
-        // metadata cache. Derive a client without either.
-        val downloadClient = Net.client.newBuilder()
-            .callTimeout(0, java.util.concurrent.TimeUnit.MILLISECONDS)
-            .cache(null)
-            .build()
+        val downloadClient = updateDownloadClient
         var actualSha256 = ""
         try {
             var response = downloadClient.newCall(requestFor(update.apkUrl)).execute()
@@ -472,10 +497,7 @@ class UpdateState(private val scope: CoroutineScope) {
                 // before writing a byte; chunked responses (length -1)
                 // still get the in-loop caps below.
                 val declared = body.contentLength()
-                if (declared > maxBytes) error("Update file is too large")
-                if (declared > 0 && update.sizeBytes > 0L && declared != update.sizeBytes) {
-                    error("Download size mismatch")
-                }
+                updateDeclaredLengthError(declared, update.sizeBytes, maxBytes)?.let { error(it) }
                 val total = declared.takeIf { it > 0 } ?: update.sizeBytes
                 // Hash while downloading instead of re-reading the whole
                 // APK from disk afterwards just to verify it.
@@ -511,7 +533,7 @@ class UpdateState(private val scope: CoroutineScope) {
             }
             // Verify SHA-256 against the published digest before the APK
             // ever reaches the installer (hashed during the download above).
-            if (!actualSha256.equals(update.sha256, ignoreCase = true)) {
+            if (!updateChecksumMatches(actualSha256, update.sha256)) {
                 target.delete()
                 error("Download checksum mismatch")
             }

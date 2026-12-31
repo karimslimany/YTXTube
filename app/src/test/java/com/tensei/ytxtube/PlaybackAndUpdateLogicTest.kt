@@ -3,6 +3,7 @@ package com.tensei.ytxtube
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import com.tensei.ytxtube.potoken.shouldAdoptPrewarmedPoToken
 import org.junit.Test
 
 /**
@@ -208,5 +209,56 @@ class PlaybackAndUpdateLogicTest {
     @Test fun decoderRecoveryIsImmediate() {
         assertEquals(0L, streamRecoveryDelayMs(1, decoderError = true))
         assertEquals(0L, streamRecoveryDelayMs(0, decoderError = false))
+    }
+
+    // ---- Review fixes: update length/checksum, download lanes, PoToken adoption ----
+
+    @Test fun declaredLengthRejectsOversizeAndMismatch() {
+        val max = 150L * 1024 * 1024
+        assertEquals("Update file is too large", updateDeclaredLengthError(max + 1, 0L, max))
+        assertEquals("Download size mismatch", updateDeclaredLengthError(100L, 200L, max))
+        assertEquals(null, updateDeclaredLengthError(200L, 200L, max))
+        // Chunked (unknown) length and unknown expected size pass the early
+        // check; the in-loop caps and final size check still apply.
+        assertEquals(null, updateDeclaredLengthError(-1L, 200L, max))
+        assertEquals(null, updateDeclaredLengthError(100L, 0L, max))
+    }
+
+    @Test fun checksumMatchIsExactAndFailClosed() {
+        val hex = "ab".repeat(32)
+        assertTrue(updateChecksumMatches(hex, hex.uppercase()))
+        assertFalse(updateChecksumMatches(hex, "cd".repeat(32)))
+        assertFalse(updateChecksumMatches("", hex))
+        assertFalse(updateChecksumMatches(hex, ""))
+    }
+
+    @Test fun chunkLaneCursorHandsOutEachPositionOnce() {
+        val cursor = ChunkLaneCursor(5)
+        val handed = generateSequence { cursor.nextPosition() }.toList()
+        assertEquals(listOf(0, 1, 2, 3, 4), handed)
+        assertEquals(null, cursor.nextPosition())
+        assertEquals(null, ChunkLaneCursor(0).nextPosition())
+    }
+
+    @Test fun chunkLaneCursorIsUniqueUnderConcurrency() {
+        val cursor = ChunkLaneCursor(1_000)
+        val seen = java.util.Collections.synchronizedSet(HashSet<Int>())
+        val threads = (1..8).map {
+            Thread { while (true) { seen.add(cursor.nextPosition() ?: break) } }
+        }
+        threads.forEach { it.start() }
+        threads.forEach { it.join() }
+        assertEquals((0 until 1_000).toSet(), seen)
+    }
+
+    @Test fun prewarmedPoTokenAdoptedOnlyWhenLiveInitSession() {
+        assertTrue(shouldAdoptPrewarmedPoToken(true, false, "init-123", "real", false))
+        // Expired, missing, forced, already-real, or same-session: recreate.
+        assertFalse(shouldAdoptPrewarmedPoToken(true, true, "init-123", "real", false))
+        assertFalse(shouldAdoptPrewarmedPoToken(false, false, "init-123", "real", false))
+        assertFalse(shouldAdoptPrewarmedPoToken(true, false, "init-123", "real", true))
+        assertFalse(shouldAdoptPrewarmedPoToken(true, false, "other-real", "real", false))
+        assertFalse(shouldAdoptPrewarmedPoToken(true, false, null, "real", false))
+        assertFalse(shouldAdoptPrewarmedPoToken(true, false, "init-123", "init-123", false))
     }
 }

@@ -13,6 +13,7 @@ import com.tensei.ytxtube.Net
 import java.time.Instant
 import java.time.temporal.ChronoUnit
 import java.util.Collections
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.Continuation
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -41,6 +42,13 @@ private constructor(
   }
   // Null until BotGuard result arrives; isExpired must not throw before that.
   @Volatile private var expirationInstant: Instant? = null
+  // close() can be reached from several paths (init error on the JS bridge
+  // thread, timeout cleanup, recreation); it must run its WebView teardown
+  // exactly once, on the main thread.
+  private val closed = AtomicBoolean(false)
+  // The initialization continuation must be resumed exactly once: a late JS
+  // error after a successful minter creation must not resume it again.
+  private val continuationResumed = AtomicBoolean(false)
 
 
   init {
@@ -195,7 +203,9 @@ private constructor(
   @JavascriptInterface
   fun onMinterCreated() {
     if (com.tensei.ytxtube.BuildConfig.DEBUG) Log.d(TAG, "poToken minter created successfully, initialization complete")
-    continuation.resume(this)
+    if (continuationResumed.compareAndSet(false, true)) {
+      continuation.resume(this)
+    }
   }
 
 
@@ -327,21 +337,36 @@ private constructor(
 
   private fun onInitializationErrorCloseAndCancel(error: Throwable) {
     close()
-    continuation.resumeWithException(error)
+    if (continuationResumed.compareAndSet(false, true)) {
+      continuation.resumeWithException(error)
+    }
   }
 
-  @MainThread
+  /**
+   * Idempotent teardown, safe to call from any thread: JS-interface
+   * callbacks arrive on the JavaBridge thread, but WebView methods must
+   * run on the main thread, so the view teardown is posted there when
+   * needed. Continuations are failed immediately so no caller hangs
+   * waiting for a destroyed WebView.
+   */
   fun close() {
+    if (!closed.compareAndSet(false, true)) return
     scope.cancel()
     popAllPoTokenContinuations().values.forEach { cont ->
       runCatching { cont.resumeWithException(PoTokenException("PoTokenWebView closed")) }
     }
+    if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+      destroyWebView()
+    } else {
+      webView.post { destroyWebView() }
+    }
+  }
 
+  @MainThread
+  private fun destroyWebView() {
     webView.clearHistory()
     webView.clearCache(true)
-
     webView.loadUrl("about:blank")
-
     webView.onPause()
     webView.removeAllViews()
     webView.destroy()
@@ -363,6 +388,10 @@ private constructor(
       return withContext(Dispatchers.Main) {
         suspendCancellableCoroutine { cont ->
           val potWv = PoTokenWebView(context, cont)
+          // If creation is cancelled (e.g. the caller's timeout) before the
+          // minter is ready, tear the half-built WebView down instead of
+          // leaking it with nobody holding a reference.
+          cont.invokeOnCancellation { potWv.close() }
           potWv.loadHtmlAndObtainBotguard()
         }
       }

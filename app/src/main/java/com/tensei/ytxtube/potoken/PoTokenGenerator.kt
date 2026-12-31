@@ -3,6 +3,7 @@ package com.tensei.ytxtube.potoken
 import android.util.Log
 import android.webkit.CookieManager
 import com.tensei.ytxtube.YTXTubeApplication
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -13,6 +14,25 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+
+/**
+ * Adoption decision for the background prewarm: adopt only a live,
+ * unexpired generator that was warmed under a throwaway "init-…" session
+ * different from the real one. A failed/expired prewarm (or a generator
+ * already bound to another real session) must be recreated, never adopted.
+ */
+internal fun shouldAdoptPrewarmedPoToken(
+  hasGenerator: Boolean,
+  isExpired: Boolean,
+  currentSessionId: String?,
+  requestedSessionId: String,
+  forceRecreate: Boolean,
+): Boolean =
+  !forceRecreate &&
+    hasGenerator &&
+    !isExpired &&
+    currentSessionId != requestedSessionId &&
+    currentSessionId?.startsWith("init-") == true
 
 class PoTokenGenerator {
   private val TAG = "PoTokenGenerator"
@@ -42,6 +62,17 @@ class PoTokenGenerator {
         }
       } catch (e: Exception) {
         Log.e(TAG, "Failed to pre-initialize PoTokenWebView", e)
+        // A failed prewarm must not be adopted later: drop whatever partial
+        // state it left (a generator whose streaming mint failed, or a
+        // dangling "init-…" session with no generator) so the first real
+        // request recreates from scratch. initScope runs on Main, which is
+        // where WebView.close() must happen.
+        webPoTokenGenLock.withLock {
+          runCatching { webPoTokenGenerator?.close() }
+          webPoTokenGenerator = null
+          webPoTokenStreamingPot = null
+          webPoTokenSessionId = null
+        }
       }
     }
   }
@@ -107,33 +138,61 @@ class PoTokenGenerator {
         // Adopt that WebView on first real use — only the streaming token
         // is session-bound, so re-mint it instead of destroying and
         // rebuilding the whole WebView/BotGuard setup the prewarm paid for.
-        val adoptPrewarmed =
-          !forceRecreate &&
-            webPoTokenGenerator != null &&
-            !webPoTokenGenerator!!.isExpired &&
-            webPoTokenSessionId != sessionId &&
-            webPoTokenSessionId?.startsWith("init-") == true
-        val shouldRecreate =
+        val adoptPrewarmed = shouldAdoptPrewarmedPoToken(
+          hasGenerator = webPoTokenGenerator != null,
+          isExpired = webPoTokenGenerator?.isExpired ?: true,
+          currentSessionId = webPoTokenSessionId,
+          requestedSessionId = sessionId,
+          forceRecreate = forceRecreate,
+        )
+        var shouldRecreate =
           forceRecreate ||
             webPoTokenGenerator == null ||
             webPoTokenGenerator!!.isExpired ||
             (webPoTokenSessionId != sessionId && !adoptPrewarmed)
 
         if (adoptPrewarmed) {
-          webPoTokenSessionId = sessionId
-          webPoTokenStreamingPot = webPoTokenGenerator!!.generatePoToken(sessionId)
-        } else if (shouldRecreate) {
+          try {
+            // Commit the new session only after the streaming token for it
+            // has actually been minted. Committing first would leave a
+            // stale init-session token bound to the real session id if the
+            // mint failed, and every later call would reuse it.
+            val streamingPot = webPoTokenGenerator!!.generatePoToken(sessionId)
+            webPoTokenSessionId = sessionId
+            webPoTokenStreamingPot = streamingPot
+          } catch (e: CancellationException) {
+            throw e
+          } catch (t: Throwable) {
+            // Prewarm looked alive but cannot mint: close it and fall
+            // through to a fresh WebView instead of failing playback.
+            Log.e(TAG, "Adopting prewarmed PoTokenWebView failed; recreating", t)
+            withContext(Dispatchers.Main) { runCatching { webPoTokenGenerator?.close() } }
+            webPoTokenGenerator = null
+            webPoTokenStreamingPot = null
+            webPoTokenSessionId = null
+            shouldRecreate = true
+          }
+        }
+        if (shouldRecreate) {
           if (com.tensei.ytxtube.BuildConfig.DEBUG) Log.d(TAG, "Creating new PoTokenWebView (forceRecreate=$forceRecreate)")
-          webPoTokenSessionId = sessionId
-
-          withContext(Dispatchers.Main) { webPoTokenGenerator?.close() }
-
-
-          webPoTokenGenerator = PoTokenWebView.getNewPoTokenGenerator(YTXTubeApplication.appContext)
-
-
-
-          webPoTokenStreamingPot = webPoTokenGenerator!!.generatePoToken(webPoTokenSessionId!!)
+          withContext(Dispatchers.Main) { runCatching { webPoTokenGenerator?.close() } }
+          // Clear before creating: if creation or the first mint fails, no
+          // closed generator or stale token may remain bound to this
+          // session for the next call to trip over.
+          webPoTokenGenerator = null
+          webPoTokenStreamingPot = null
+          webPoTokenSessionId = null
+          var fresh: PoTokenWebView? = null
+          try {
+            fresh = PoTokenWebView.getNewPoTokenGenerator(YTXTubeApplication.appContext)
+            val streamingPot = fresh.generatePoToken(sessionId)
+            webPoTokenGenerator = fresh
+            webPoTokenSessionId = sessionId
+            webPoTokenStreamingPot = streamingPot
+          } catch (t: Throwable) {
+            withContext(Dispatchers.Main) { runCatching { fresh?.close() } }
+            throw t
+          }
           if (com.tensei.ytxtube.BuildConfig.DEBUG) Log.d(TAG, "Streaming poToken generated")
         }
 

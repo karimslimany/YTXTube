@@ -28,8 +28,6 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
@@ -45,6 +43,7 @@ import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.max
 import kotlin.math.min
@@ -64,6 +63,18 @@ internal fun muxStagingFits(usableSpace: Long, stagedBytes: Long): Boolean =
 internal fun restoredDownloadEntryValid(id: String, height: Int, name: String): Boolean =
     height >= 0 && name.isNotBlank() && '/' !in name && '\\' !in name &&
         name != "." && name != ".." && id.matches(Regex("[A-Za-z0-9_-]{1,32}"))
+
+/**
+ * Work dispenser for the bounded download lanes: each lane atomically
+ * claims the next pending position, so every chunk is handed out exactly
+ * once and lanes that finish early immediately take more work. Returns
+ * null once all [itemCount] positions have been claimed.
+ */
+internal class ChunkLaneCursor(private val itemCount: Int) {
+    private val next = AtomicInteger(0)
+
+    fun nextPosition(): Int? = next.getAndIncrement().takeIf { it < itemCount }
+}
 
 /**
  * Chunk-progress sidecar writer. Chunk coroutines finish in parallel, so
@@ -956,18 +967,23 @@ object Downloads {
 
         val pending = (0 until chunkCount).filter { it !in done }
         coroutineScope {
-            // Bounded lanes, not one coroutine per chunk: a large download
-            // has hundreds of 2 MB chunks, and launching all of them at
-            // once allocated a 128 KiB buffer (plus a queued OkHttp call)
-            // for every chunk before the dispatcher let any run. Eight
-            // lanes keep the per-connection-throttled server saturated —
-            // the dispatcher's per-host cap is 12 — while a finished lane
+            // Bounded worker lanes, not one coroutine per chunk: a large
+            // download has hundreds of 2 MB chunks, and launching all of
+            // them at once (even behind a semaphore) allocated a coroutine
+            // per chunk before any ran. Exactly MAX_CHUNK_LANES workers
+            // pull the next pending chunk from an atomic cursor — eight
+            // lanes keep the per-connection-throttled server saturated
+            // (the dispatcher's per-host cap is 12) while a finished lane
             // immediately takes the next chunk, so no lane waits behind a
-            // throttled batch-mate the way fixed grouping did.
-            val lanes = Semaphore(MAX_CHUNK_LANES)
-            pending.map { index ->
+            // throttled batch-mate the way fixed grouping did. A failing
+            // lane cancels the scope, so the first failure still fails the
+            // whole transfer and stops its siblings.
+            val cursor = ChunkLaneCursor(pending.size)
+            val laneCount = min(MAX_CHUNK_LANES, pending.size)
+            (0 until laneCount).map {
                 async {
-                    lanes.withPermit {
+                    while (true) {
+                        val index = pending[cursor.nextPosition() ?: break]
                         val startBytes = synchronized(partials) { partials[index] } ?: 0L
                         downloadChunk(url, file, index, chunkSize, total, initialBytes = startBytes,
                             onPartial = { b ->

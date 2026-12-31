@@ -5,7 +5,9 @@ import android.content.Context
 import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.disk.DiskCache
+import coil.intercept.Interceptor
 import coil.memory.MemoryCache
+import coil.request.ImageResult
 import com.tensei.ytxtube.potoken.PoTokenGenerator
 import org.schabi.newpipe.extractor.NewPipe
 import org.schabi.newpipe.extractor.services.youtube.extractors.YoutubeStreamExtractor
@@ -122,9 +124,19 @@ class YTXTubeApplication : Application(), ImageLoaderFactory {
 
     override fun newImageLoader(): ImageLoader = ImageLoader.Builder(this)
         // Crossfade is pure animation work per thumbnail; skip it when the
-        // device is low-RAM or already in a battery/thermal saver state.
-        // (Loader is built once, so this reads the state at first use.)
-        .crossfade(if (DeviceMemory.isLowRam || PowerSaver.active) 0 else 120)
+        // device is low-RAM or in a battery/thermal saver state. The loader
+        // is built once, so a builder-level crossfade would freeze whatever
+        // PowerSaver state held at first use; this interceptor re-reads the
+        // state per request instead, so entering/leaving saver mode takes
+        // effect on the next thumbnail without touching any call site.
+        .components {
+            add(object : Interceptor {
+                override suspend fun intercept(chain: Interceptor.Chain): ImageResult {
+                    val durationMs = if (DeviceMemory.isLowRam || PowerSaver.active) 0 else 120
+                    return chain.proceed(chain.request.newBuilder().crossfade(durationMs).build())
+                }
+            })
+        }
         .respectCacheHeaders(false)
         .okHttpClient { Net.imageClient }
         .memoryCache {
