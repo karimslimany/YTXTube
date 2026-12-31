@@ -131,12 +131,15 @@ private fun buildLinkified(
     }
     spans.sortBy { it.start }
     // Per-paragraph direction on the original offsets: link spans stay
-    // valid, blank lines and single layout are preserved, and no bidi
-    // control characters pollute the text.
+    // valid, blank lines are preserved, and no bidi control characters
+    // pollute the text. Only paragraphs whose direction differs from the
+    // whole-text direction (already on the Text style) get a
+    // ParagraphStyle: styling every paragraph splits the layout and
+    // inflates paragraph/blank-line spacing.
     val wholeRtl = contentIsRtl(text, fallbackRtl)
     return buildAnnotatedString {
         append(text)
-        for (paragraph in paragraphDirections(text, fallbackRtl = wholeRtl)) {
+        for (paragraph in paragraphStyleOverrides(text, wholeRtl)) {
             addStyle(
                 ParagraphStyle(
                     textDirection = if (paragraph.rtl) TextDirection.Rtl else TextDirection.Ltr,

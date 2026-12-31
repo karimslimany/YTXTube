@@ -73,6 +73,27 @@ class ContentTextTest {
         assertEquals("شكرا لكم", text.substring(paragraphs[2].start, paragraphs[2].end))
     }
 
+    @Test fun uniformParagraphsNeedNoStyleOverrides() {
+        // All-Arabic post: no ParagraphStyle at all, so paragraph and
+        // blank-line spacing stays exactly as before per-paragraph bidi.
+        val arabic = "الفقرة الأولى هنا\n\nالفقرة الثانية هنا\n\nالفقرة الثالثة"
+        assertEquals(emptyList<ParagraphDirection>(), paragraphStyleOverrides(arabic, wholeRtl = true))
+        val english = "First paragraph\n\nSecond paragraph"
+        assertEquals(emptyList<ParagraphDirection>(), paragraphStyleOverrides(english, wholeRtl = false))
+    }
+
+    @Test fun onlyDifferingParagraphsGetStyleOverrides() {
+        val text = "مرحبا بالعالم\n\nHello world\nشكرا لكم"
+        val overrides = paragraphStyleOverrides(text, wholeRtl = true)
+        assertEquals(1, overrides.size)
+        assertFalse(overrides[0].rtl)
+        assertEquals("Hello world", text.substring(overrides[0].start, overrides[0].end))
+        // Mirror image: Arabic paragraph inside English content.
+        val mirror = paragraphStyleOverrides("Hello world\nمرحبا بالعالم", wholeRtl = false)
+        assertEquals(1, mirror.size)
+        assertTrue(mirror[0].rtl)
+    }
+
     @Test fun urlOnlyParagraphUsesFallback() {
         val paragraphs = paragraphDirections("وصف الفيديو\nhttps://example.com/watch", fallbackRtl = true)
         assertEquals(listOf(true, true), paragraphs.map { it.rtl })

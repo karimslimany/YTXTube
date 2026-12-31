@@ -89,6 +89,17 @@ internal fun paragraphDirections(text: String, fallbackRtl: Boolean = false): Li
 }
 
 /**
+ * Paragraphs that need an explicit ParagraphStyle: only those whose
+ * direction differs from the whole-text direction already set on the Text
+ * style. Styling every paragraph splits the text into separate layout
+ * paragraphs and inflates the spacing around paragraphs and blank lines,
+ * so uniform-direction content (the common case) gets no paragraph styles
+ * at all and keeps its original single-paragraph layout and spacing.
+ */
+internal fun paragraphStyleOverrides(text: String, wholeRtl: Boolean): List<ParagraphDirection> =
+    paragraphDirections(text, fallbackRtl = wholeRtl).filter { it.rtl != wholeRtl }
+
+/**
  * Plain user-content text whose paragraph direction follows the content.
  * Block content (titles, descriptions, chat) aligns to its own direction
  * and fills the width so alignment is visible; inline names next to an
