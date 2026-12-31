@@ -105,6 +105,15 @@ data class CommunityPost(
     val likeClickTracking: String? = null,
     val dislikeClickTracking: String? = null,
     val removeClickTracking: String? = null,
+    /** performCommentActionEndpoint action per vote, when the toggle
+     *  carries that endpoint instead of / in addition to likeEndpoint. */
+    val likeAction: String? = null,
+    val dislikeAction: String? = null,
+    val removeAction: String? = null,
+    /** feedbackEndpoint token per vote, when the toggle carries one. */
+    val likeFeedbackToken: String? = null,
+    val dislikeFeedbackToken: String? = null,
+    val removeFeedbackToken: String? = null,
 )
 
 @Immutable

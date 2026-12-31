@@ -670,11 +670,11 @@ fun CommunityCard(post: CommunityPost, modifier: Modifier = Modifier) {
                 // Show the server's real reason (HTTP code + InnerTube
                 // status/message) so a failure screenshot is diagnostic
                 // instead of a generic dead end.
-                else -> e.message?.takeIf { it.isNotBlank() }?.take(160)
+                else -> e.message?.takeIf { it.isNotBlank() }?.take(220)
                     ?: "Couldn't update like. Try again."
             }
             android.os.Handler(android.os.Looper.getMainLooper()).post {
-                android.widget.Toast.makeText(appContext, message, android.widget.Toast.LENGTH_SHORT).show()
+                android.widget.Toast.makeText(appContext, message, android.widget.Toast.LENGTH_LONG).show()
             }
         }
     }

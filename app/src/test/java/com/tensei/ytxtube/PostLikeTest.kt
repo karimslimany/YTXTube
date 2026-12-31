@@ -293,21 +293,80 @@ class PostLikeTest {
         assertEquals(LikeStatus.None, post.voteStatus)
     }
 
-    @Test fun postLikeAttemptBodiesOrderAndDedupe() {
+    @Test fun postLikeAttemptsOrderAndDedupe() {
         val post = CommunityPost(
             id = "Ugkx1", author = "A", avatar = null, text = "t", image = null,
             published = null, likes = "3",
             likeTarget = """{"postId":"Ugkx1"}""",
             likeParams = "like-p", dislikeParams = "dislike-p", removeLikeParams = "remove-p",
         )
-        val bodies = postLikeAttemptBodies(post, LikeStatus.Like)
-        // renderer target == postId target, so duplicates collapse to
-        // {postId}+like-p and {postId}. Other statuses' params are never
-        // retried on the like endpoint — they can encode that other vote
-        // and undo the press.
-        assertEquals(2, bodies.size)
-        assertEquals("like-p", bodies[0].optString("params"))
-        assertEquals("Ugkx1", bodies[0].getJSONObject("target").optString("postId"))
-        assertFalse(bodies[1].has("params"))
+        val attempts = postLikeAttempts(post, LikeStatus.Like)
+        val labels = attempts.map { it.label }
+        // Reference WEB shape first; no delegation/feedback/action on this
+        // post, so those variants are absent. Renderer target == postId
+        // target, so web-postid/web-postid-nop duplicates collapse.
+        assertEquals(
+            listOf("web", "android", "android-nop", "web-status", "web-pkey", "web-nop"),
+            labels,
+        )
+        assertEquals("like-p", attempts[0].body.optString("params"))
+        assertEquals("like/like", attempts[0].endpoint)
+        assertEquals("ANDROID", attempts[1].clientName)
+        assertFalse(attempts[2].body.has("params"))
+        assertEquals("LIKE", attempts[3].body.optString("status"))
+        assertEquals("like-p", attempts[4].body.optString("likeParams"))
+        // Other statuses' params are never retried on the like endpoint.
+        assertTrue(attempts.none { it.body.toString().contains("dislike-p") })
+        assertTrue(attempts.none { it.body.toString().contains("remove-p") })
+    }
+
+    @Test fun postLikeAttemptsIdentityAndRendererEndpoints() {
+        val post = CommunityPost(
+            id = "Ugkx2", author = "A", avatar = null, text = "t", image = null,
+            published = null, likes = "3",
+            likeParams = "like-p",
+            likeAction = "act-like", likeFeedbackToken = "fb-like",
+        )
+        val labels = postLikeAttempts(
+            post, LikeStatus.Like, hasDelegation = true, delegationHasSeparator = true,
+        ).map { it.label }
+        assertEquals(
+            listOf(
+                "web", "pca", "fb", "web-noid", "web-half", "web-fullhdr",
+                "android", "android-nop", "web-status", "web-pkey", "web-nop",
+            ),
+            labels,
+        )
+        val attempts = postLikeAttempts(
+            post, LikeStatus.Like, hasDelegation = true, delegationHasSeparator = true,
+        )
+        assertEquals("comment/perform_comment_action", attempts[1].endpoint)
+        assertEquals("act-like", attempts[1].body.getJSONArray("actions").optString(0))
+        assertEquals("feedback", attempts[2].endpoint)
+        assertEquals(PostIdentityMode.None, attempts[3].identityMode)
+        assertEquals(PostIdentityMode.PageHalf, attempts[4].identityMode)
+        assertEquals(PostIdentityMode.FullHeader, attempts[5].identityMode)
+    }
+
+    @Test fun parseCommunityActionAndFeedbackEndpoints() {
+        val root = JSONObject(
+            """
+            {"contents":[{"backstagePostRenderer":{
+              "postId":"UgkxFb","authorText":{"simpleText":"Ch"},
+              "contentText":{"simpleText":"hi"},"voteStatus":"INDIFFERENT",
+              "actionButtons":{"commentActionButtonsRenderer":{
+                "likeButton":{"toggleButtonRenderer":{"isToggled":false,
+                  "defaultServiceEndpoint":{"feedbackEndpoint":{"feedbackToken":"fb-like"}},
+                  "toggledServiceEndpoint":{"performCommentActionEndpoint":{"action":"act-remove"}}}},
+                "dislikeButton":{"toggleButtonRenderer":{"isToggled":false,
+                  "defaultServiceEndpoint":{"performCommentActionEndpoint":{"action":"act-dislike"}}}}
+              }}
+            }}]}
+            """.trimIndent(),
+        )
+        val post = InnerTube.parseCommunity(root).posts.single()
+        assertEquals("fb-like", post.likeFeedbackToken)
+        assertEquals("act-remove", post.removeAction)
+        assertEquals("act-dislike", post.dislikeAction)
     }
 }

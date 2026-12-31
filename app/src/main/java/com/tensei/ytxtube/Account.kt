@@ -843,13 +843,30 @@ object Account {
 
 
 
+/** How delegated brand-channel identity is presented on a request. */
+internal enum class PostIdentityMode {
+    /** onBehalfOfUser = full datasync token, X-Goog-PageId = page half. */
+    Active,
+    /** No delegation at all: act as the Google account's default identity. */
+    None,
+    /** onBehalfOfUser = page half only. */
+    PageHalf,
+    /** X-Goog-PageId = full datasync token. */
+    FullHeader,
+}
+
 object InnerTube {
     private const val BASE = "https://www.youtube.com/youtubei/v1/"
     private val JSON_TYPE = "application/json".toMediaType()
 
 
-    internal fun postAny(endpoint: String, body: JSONObject): JSONObject =
-        if (Account.signedIn) post(endpoint, body) else post(endpoint, body, anonymous = true)
+    internal fun postAny(
+        endpoint: String,
+        body: JSONObject,
+        identityMode: PostIdentityMode = PostIdentityMode.Active,
+    ): JSONObject =
+        if (Account.signedIn) post(endpoint, body, identityMode = identityMode)
+        else post(endpoint, body, anonymous = true)
 
     
 
@@ -864,7 +881,17 @@ object InnerTube {
             .put("racyCheckOk", true),
     )
 
-    internal fun post(endpoint: String, body: JSONObject, anonymous: Boolean = false, clickTrackingParams: String? = null): JSONObject {
+    internal fun post(
+        endpoint: String,
+        body: JSONObject,
+        anonymous: Boolean = false,
+        clickTrackingParams: String? = null,
+        identityMode: PostIdentityMode = PostIdentityMode.Active,
+        clientName: String = "WEB",
+        clientVersionOverride: String? = null,
+        clientIdHeader: String = "1",
+        userAgent: String = Net.USER_AGENT,
+    ): JSONObject {
         // A 401/403 usually means the stored session rotted (rotated cookies,
         // retired client version, aged visitor data). Refresh the web config
         // once and retry before giving up — this self-heals the "comments and
@@ -873,20 +900,41 @@ object InnerTube {
         var refreshed = false
         while (true) {
             val auth = if (anonymous) null else Account.authorization() ?: throw NotSignedInException()
+            val effectiveClientVersion = clientVersionOverride ?: Account.clientVersion()
+            val pageId = if (anonymous) null else Account.activePageId
+            val onBehalf = when (identityMode) {
+                PostIdentityMode.None -> null
+                PostIdentityMode.PageHalf -> pageId?.substringBefore("||")
+                else -> pageId
+            }
+            val headerPageId = when (identityMode) {
+                PostIdentityMode.None -> null
+                PostIdentityMode.FullHeader -> pageId
+                else -> pageId?.substringBefore("||")
+            }
             body.put(
                 "context",
                 JSONObject().put(
                     "client",
                     JSONObject()
-                        .put("clientName", "WEB")
-                        .put("clientVersion", Account.clientVersion())
+                        .put("clientName", clientName)
+                        .put("clientVersion", effectiveClientVersion)
                         .put("hl", LanguageSettings.effectiveLanguageCode())
                         .put("gl", LanguageSettings.effectiveCountryCode())
-                        .apply { Account.visitorData()?.let { put("visitorData", it) } },
+                        .apply {
+                            if (clientName == "ANDROID") {
+                                put("androidSdkVersion", 34)
+                                put("osName", "Android")
+                                put("osVersion", "14")
+                                put("platform", "MOBILE")
+                            } else {
+                                Account.visitorData()?.let { put("visitorData", it) }
+                            }
+                        },
                 ).apply {
                     // Brand-channel identity (#36): act on behalf of the channel
                     // the user picked for this Google account.
-                    if (!anonymous) Account.activePageId?.let { put("user", JSONObject().put("onBehalfOfUser", it)) }
+                    onBehalf?.let { put("user", JSONObject().put("onBehalfOfUser", it)) }
                     clickTrackingParams?.takeIf { it.isNotBlank() }?.let {
                         put("clickTracking", JSONObject().put("clickTrackingParams", it))
                     }
@@ -899,7 +947,7 @@ object InnerTube {
             val request = Request.Builder()
                 .url("$BASE$endpoint?prettyPrint=false&hl=$langCode&gl=$countryCode")
                 .post(body.toString().toRequestBody(JSON_TYPE))
-                .header("User-Agent", Net.USER_AGENT)
+                .header("User-Agent", userAgent)
                 .header("Accept-Language", "$langCode-$countryCode,$langCode;q=0.9,en-US;q=0.8,en;q=0.7")
                 .header("Cookie", cookieVal)
                 .apply { if (auth != null) header("Authorization", auth) }
@@ -907,16 +955,19 @@ object InnerTube {
                 .header("X-Origin", Account.ORIGIN)
                 .header("Referer", Account.ORIGIN + "/")
                 .header("X-Goog-AuthUser", "0")
-                .header("X-Youtube-Client-Name", "1")
-                .header("X-Youtube-Client-Version", Account.clientVersion())
-                .apply { Account.visitorData()?.let { header("X-Goog-Visitor-Id", it) } }
+                .header("X-Youtube-Client-Name", clientIdHeader)
+                .header("X-Youtube-Client-Version", effectiveClientVersion)
                 .apply {
-                    // X-Goog-PageId is the page-id half of the datasync
-                    // token ("<pageId>||<manager>"); onBehalfOfUser above
-                    // carries the full token.
-                    if (auth != null) Account.activePageId?.let {
-                        header("X-Goog-PageId", it.substringBefore("||"))
+                    if (clientName != "ANDROID") {
+                        Account.visitorData()?.let { header("X-Goog-Visitor-Id", it) }
                     }
+                }
+                .apply {
+                    // X-Goog-PageId is normally the page-id half of the
+                    // datasync token ("<pageId>||<manager>"); onBehalfOfUser
+                    // above carries the full token. PostIdentityMode varies
+                    // this for the post-vote identity attempts.
+                    if (auth != null) headerPageId?.let { header("X-Goog-PageId", it) }
                 }
                 .build()
             val result = Net.client.newCall(request).execute().use { r ->
@@ -2001,20 +2052,24 @@ object InnerTube {
         FeedPage(page.videos, page.next)
     }
 
-    suspend fun channelCommunity(channelId: String, continuation: String? = null): CommunityPage = withContext(Dispatchers.IO) {
+    suspend fun channelCommunity(
+        channelId: String,
+        continuation: String? = null,
+        identityMode: PostIdentityMode = PostIdentityMode.Active,
+    ): CommunityPage = withContext(Dispatchers.IO) {
         if (continuation != null) {
-            val root = postAny("browse", JSONObject().put("continuation", continuation))
+            val root = postAny("browse", JSONObject().put("continuation", continuation), identityMode)
             return@withContext parseCommunity(root)
         }
         // 1) Try legacy "community" tab param first.
         val direct = runCatching {
-            val root = postAny("browse", JSONObject().put("browseId", channelId).put("params", CHANNEL_COMMUNITY_TAB))
+            val root = postAny("browse", JSONObject().put("browseId", channelId).put("params", CHANNEL_COMMUNITY_TAB), identityMode)
             parseCommunity(root)
         }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }.getOrNull()
         if (direct != null && direct.posts.isNotEmpty()) return@withContext direct
 
         // 2) Fallback: read the channel's real "Posts" / "Community" tab params from its main page.
-        val channelRoot = postAny("browse", JSONObject().put("browseId", channelId))
+        val channelRoot = postAny("browse", JSONObject().put("browseId", channelId), identityMode)
         val inline = parseCommunity(channelRoot)
         if (inline.posts.isNotEmpty()) return@withContext inline
 
@@ -2040,7 +2095,7 @@ object InnerTube {
             }
         }
         val params = tabParams ?: return@withContext direct ?: CommunityPage(emptyList(), null)
-        val tabRoot = postAny("browse", JSONObject().put("browseId", channelId).put("params", params))
+        val tabRoot = postAny("browse", JSONObject().put("browseId", channelId).put("params", params), identityMode)
         parseCommunity(tabRoot)
     }
 
@@ -2230,6 +2285,12 @@ object InnerTube {
                 detailId = fresh.detailId ?: post.detailId,
                 detailParams = fresh.detailParams ?: post.detailParams,
                 channelId = fresh.channelId ?: post.channelId,
+                likeAction = fresh.likeAction ?: post.likeAction,
+                dislikeAction = fresh.dislikeAction ?: post.dislikeAction,
+                removeAction = fresh.removeAction ?: post.removeAction,
+                likeFeedbackToken = fresh.likeFeedbackToken ?: post.likeFeedbackToken,
+                dislikeFeedbackToken = fresh.dislikeFeedbackToken ?: post.dislikeFeedbackToken,
+                removeFeedbackToken = fresh.removeFeedbackToken ?: post.removeFeedbackToken,
             )
         } else post
         val clickTracking = when (status) {
@@ -2237,43 +2298,83 @@ object InnerTube {
             LikeStatus.Dislike -> effective.dislikeClickTracking
             LikeStatus.None -> effective.removeClickTracking
         }
+        // Silent no-op evidence (2.3.6.99 screenshot): every WEB body
+        // shape returned 200 with no error payload, yet voteStatus never
+        // changed. So vary more than the body: endpoint kind
+        // (like/feedback/performCommentAction when the renderer carries
+        // them), delegated identity presentation, and client context
+        // (ANDROID), verifying after each write under the SAME identity
+        // the write used. All are set-state, so retries are idempotent.
+        val delegation = Account.activePageId
+        val attempts = postLikeAttempts(
+            effective, status,
+            hasDelegation = delegation != null,
+            delegationHasSeparator = delegation?.contains("||") == true,
+        )
+        val tried = mutableListOf<String>()
         var lastError: Throwable? = null
-        for (body in postLikeAttemptBodies(effective, status)) {
+        var lastResponseKeys: String? = null
+        for (attempt in attempts) {
+            tried.add(attempt.label)
             try {
-                val response = post(postLikeEndpoint(status), body, clickTrackingParams = clickTracking)
+                val response = post(
+                    attempt.endpoint, attempt.body,
+                    clickTrackingParams = if (attempt.clientName == "WEB") clickTracking else null,
+                    identityMode = attempt.identityMode,
+                    clientName = attempt.clientName,
+                    clientVersionOverride = attempt.clientVersion,
+                    clientIdHeader = attempt.clientIdHeader,
+                    userAgent = attempt.userAgent ?: Net.USER_AGENT,
+                )
                 // InnerTube can answer 200 with an error payload; that is
                 // a refusal, not a success.
                 innertubeErrorMessage(response)?.let { throw IOException(it) }
+                lastResponseKeys = response.keys().asSequence().take(6).joinToString(",")
             } catch (e: IOException) {
                 lastError = e
                 continue
             }
-            kotlinx.coroutines.delay(600)
-            val verified = runCatching { fetchPostVoteStatus(effective) }.getOrNull()
+            kotlinx.coroutines.delay(500)
+            val verified = runCatching {
+                fetchPostVoteStatus(effective, attempt.identityMode)
+            }.getOrNull()
             // Null = post not re-readable (not on the channel's first
             // community page and no detail endpoint): inconclusive, so
             // accept the write rather than rolling back a good like.
             if (verified == null || verified == status) return@withContext
-            lastError = IOException("YouTube did not save the post vote.")
         }
         // One last re-read: browse responses can lag the write briefly.
         kotlinx.coroutines.delay(1200)
         if (runCatching { fetchPostVoteStatus(effective) }.getOrNull() == status) return@withContext
-        throw lastError ?: IOException("Couldn't update like. Try again.")
+        // Diagnostic toast: which variants were tried and what the last
+        // 200 actually contained, so a screenshot pinpoints the failure.
+        val detail = buildString {
+            append("Vote not saved [tried: ").append(tried.joinToString(",")).append("]")
+            lastResponseKeys?.let { append(" resp:").append(it) }
+            lastError?.message?.let { append(" err:").append(it.take(60)) }
+        }
+        throw IOException(detail)
     }
 
-    /** Fresh copy of [post] from channel surface first, then detail page. */
-    private suspend fun fetchFreshPost(post: CommunityPost): CommunityPost? {
+    /** Fresh copy of [post] from channel surface first, then detail page.
+     *  [identityMode] must match the write being verified: voteStatus is
+     *  per-identity, so reading under a different delegation than the
+     *  write would report the other identity's (unchanged) vote. */
+    private suspend fun fetchFreshPost(
+        post: CommunityPost,
+        identityMode: PostIdentityMode = PostIdentityMode.Active,
+    ): CommunityPost? {
         post.channelId?.let { channelId ->
-            val found = runCatching { channelCommunity(channelId).posts }
+            val found = runCatching { channelCommunity(channelId, identityMode = identityMode).posts }
                 .getOrNull()?.firstOrNull { it.id == post.id }
             if (found != null) return found
         }
         post.detailId?.let { detailId ->
             val body = JSONObject().put("browseId", detailId)
             post.detailParams?.let { body.put("params", it) }
-            val found = runCatching { parseCommunity(post("browse", body)).posts }
-                .getOrNull()?.firstOrNull { it.id == post.id }
+            val found = runCatching {
+                parseCommunity(post("browse", body, identityMode = identityMode)).posts
+            }.getOrNull()?.firstOrNull { it.id == post.id }
             if (found != null) return found
         }
         return null
@@ -2281,8 +2382,10 @@ object InnerTube {
 
     /** Server voteStatus for [post], channel surface first (same surface
      *  the user pressed on), detail page as fallback. */
-    private suspend fun fetchPostVoteStatus(post: CommunityPost): LikeStatus? =
-        fetchFreshPost(post)?.voteStatus
+    private suspend fun fetchPostVoteStatus(
+        post: CommunityPost,
+        identityMode: PostIdentityMode = PostIdentityMode.Active,
+    ): LikeStatus? = fetchFreshPost(post, identityMode)?.voteStatus
 
     suspend fun setSubscribed(channelId: String, subscribed: Boolean) = withContext(Dispatchers.IO) {
         post(
@@ -2832,6 +2935,46 @@ object InnerTube {
                     }
                     scanEndpoints(obj)
                     if (original != null) scanEndpoints(original)
+                    // Some surfaces put feedbackEndpoint /
+                    // performCommentActionEndpoint on the toggles instead
+                    // of (or beside) likeEndpoint. Capture per vote:
+                    // defaultServiceEndpoint applies the toggle's vote,
+                    // toggledServiceEndpoint removes it.
+                    var likeAction: String? = null
+                    var dislikeAction: String? = null
+                    var removeAction: String? = null
+                    var likeFeedback: String? = null
+                    var dislikeFeedback: String? = null
+                    var removeFeedback: String? = null
+                    fun captureToggle(toggle: JSONObject?, apply: LikeStatus) {
+                        if (toggle == null) return
+                        for ((key, status) in listOf(
+                            "defaultServiceEndpoint" to apply,
+                            "toggledServiceEndpoint" to LikeStatus.None,
+                        )) {
+                            val wrapper = toggle.optJSONObject(key) ?: continue
+                            val action = wrapper.optJSONObject("performCommentActionEndpoint")
+                                ?.optString("action")?.ifBlank { null }
+                            val feedback = wrapper.optJSONObject("feedbackEndpoint")
+                                ?.optString("feedbackToken")?.ifBlank { null }
+                            when (status) {
+                                LikeStatus.Like -> {
+                                    if (action != null) likeAction = action
+                                    if (feedback != null) likeFeedback = feedback
+                                }
+                                LikeStatus.Dislike -> {
+                                    if (action != null) dislikeAction = action
+                                    if (feedback != null) dislikeFeedback = feedback
+                                }
+                                LikeStatus.None -> {
+                                    if (action != null && removeAction == null) removeAction = action
+                                    if (feedback != null && removeFeedback == null) removeFeedback = feedback
+                                }
+                            }
+                        }
+                    }
+                    captureToggle(likeToggle, LikeStatus.Like)
+                    captureToggle(dislikeToggle, LikeStatus.Dislike)
                     // If the renderer had no postId, the like target's
                     // postId is the real id (the trackingParams fallback
                     // above is not a valid like target / post URL).
@@ -2851,6 +2994,8 @@ object InnerTube {
                                 detail?.optString("params")?.ifBlank { null },
                                 voteStatus, likeTarget, likeParams, dislikeParams, removeLikeParams,
                                 authorChannelId, likeClickTracking, dislikeClickTracking, removeClickTracking,
+                                likeAction, dislikeAction, removeAction,
+                                likeFeedback, dislikeFeedback, removeFeedback,
                             ),
                         )
                     }
@@ -3096,33 +3241,150 @@ internal fun mergeLikeEndpointParams(
     return Triple(l, d, r)
 }
 
-/** Request body for a post vote: renderer target verbatim + status params. */
+/** One post-vote write attempt: endpoint + body + identity/client shape. */
+internal data class PostLikeAttempt(
+    val label: String,
+    val endpoint: String,
+    val body: JSONObject,
+    val identityMode: PostIdentityMode = PostIdentityMode.Active,
+    val clientName: String = "WEB",
+    val clientVersion: String? = null,
+    val clientIdHeader: String = "1",
+    val userAgent: String? = null,
+)
+
 /**
- * Ordered, de-duplicated request bodies for a post vote: renderer
- * target+params first (YouTube.js LikeEndpoint shape), then plain
- * postId target, then params-less variants. Verify-after-write
- * decides which landed.
+ * Ordered, de-duplicated post-vote attempts. Evidence: WEB like/like with
+ * renderer target+params (YouTube.js LikeEndpoint shape), postId target,
+ * and params-less variants all returned 200 with no error payload yet
+ * never changed voteStatus — a silent no-op. So after the reference
+ * shape, vary the endpoint kind the renderer itself offered
+ * (performCommentAction / feedback), the delegated-identity presentation
+ * (none / page-half / full header — reads may fall back to the default
+ * identity while writes under a bad delegation no-op), the client
+ * context (ANDROID, as the official app sends), and params placement
+ * (status field, status-named key). Never another status's params:
+ * dislike/remove params on the like endpoint can encode that other vote.
+ * Verify-after-write decides which landed; all are set-state.
  */
-internal fun postLikeAttemptBodies(post: CommunityPost, status: LikeStatus): List<JSONObject> {
+internal fun postLikeAttempts(
+    post: CommunityPost,
+    status: LikeStatus,
+    hasDelegation: Boolean = false,
+    delegationHasSeparator: Boolean = false,
+): List<PostLikeAttempt> {
     val rendererTarget = post.likeTarget?.let { runCatching { JSONObject(it) }.getOrNull() }
     val params = when (status) {
         LikeStatus.Like -> post.likeParams
         LikeStatus.Dislike -> post.dislikeParams
         LikeStatus.None -> post.removeLikeParams
     }?.takeIf { it.isNotBlank() }
-    val bodies = LinkedHashMap<String, JSONObject>()
-    fun add(target: JSONObject?, p: String?) {
-        val body = JSONObject().put("target", target ?: JSONObject().put("postId", post.id))
-        p?.let { body.put("params", it) }
-        bodies.putIfAbsent(body.toString(), body)
+    val statusName = when (status) {
+        LikeStatus.Like -> "LIKE"
+        LikeStatus.Dislike -> "DISLIKE"
+        LikeStatus.None -> "INDIFFERENT"
     }
-    add(rendererTarget, params)
-    add(null, params)
-    add(rendererTarget, null)
-    add(null, null)
-    // Never retry with another status's params: dislike/remove params on
-    // the like endpoint can encode that other vote and undo the press.
-    return bodies.values.toList()
+    val paramsKey = when (status) {
+        LikeStatus.Like -> "likeParams"
+        LikeStatus.Dislike -> "dislikeParams"
+        LikeStatus.None -> "removeLikeParams"
+    }
+    fun target() = rendererTarget?.let { JSONObject(it.toString()) }
+        ?: JSONObject().put("postId", post.id)
+    fun likeBody(p: String?, extra: (JSONObject) -> Unit = {}): JSONObject {
+        val body = JSONObject().put("target", target())
+        p?.let { body.put("params", it) }
+        extra(body)
+        return body
+    }
+    val attempts = LinkedHashMap<String, PostLikeAttempt>()
+    fun add(attempt: PostLikeAttempt) {
+        val key = listOf(
+            attempt.endpoint, attempt.body.toString(),
+            attempt.identityMode.name, attempt.clientName,
+        ).joinToString("|")
+        attempts.putIfAbsent(key, attempt)
+    }
+    val likeEndpoint = postLikeEndpoint(status)
+    // 1) Reference shape: renderer target + status params, WEB, active identity.
+    add(PostLikeAttempt("web", likeEndpoint, likeBody(params)))
+    // 2) Endpoint kinds the renderer itself offered on the toggle.
+    val action = when (status) {
+        LikeStatus.Like -> post.likeAction
+        LikeStatus.Dislike -> post.dislikeAction
+        LikeStatus.None -> post.removeAction
+    }?.takeIf { it.isNotBlank() }
+    if (action != null) {
+        add(PostLikeAttempt(
+            "pca", "comment/perform_comment_action",
+            JSONObject().put("actions", JSONArray().put(action)),
+        ))
+    }
+    val feedback = when (status) {
+        LikeStatus.Like -> post.likeFeedbackToken
+        LikeStatus.Dislike -> post.dislikeFeedbackToken
+        LikeStatus.None -> post.removeFeedbackToken
+    }?.takeIf { it.isNotBlank() }
+    if (feedback != null) {
+        add(PostLikeAttempt(
+            "fb", "feedback",
+            JSONObject().put("feedbackTokens", JSONArray().put(feedback)),
+        ))
+    }
+    // 3) Identity presentation variants (only meaningful with delegation).
+    if (hasDelegation) {
+        add(PostLikeAttempt(
+            "web-noid", likeEndpoint, likeBody(params),
+            identityMode = PostIdentityMode.None,
+        ))
+        if (delegationHasSeparator) {
+            add(PostLikeAttempt(
+                "web-half", likeEndpoint, likeBody(params),
+                identityMode = PostIdentityMode.PageHalf,
+            ))
+            add(PostLikeAttempt(
+                "web-fullhdr", likeEndpoint, likeBody(params),
+                identityMode = PostIdentityMode.FullHeader,
+            ))
+        }
+    }
+    // 4) ANDROID client context, as the official app sends the vote.
+    val androidUa = "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip"
+    add(PostLikeAttempt(
+        "android", likeEndpoint, likeBody(params),
+        clientName = "ANDROID", clientVersion = "20.10.38",
+        clientIdHeader = "3", userAgent = androidUa,
+    ))
+    add(PostLikeAttempt(
+        "android-nop", likeEndpoint,
+        JSONObject().put("target", JSONObject().put("postId", post.id)),
+        clientName = "ANDROID", clientVersion = "20.10.38",
+        clientIdHeader = "3", userAgent = androidUa,
+    ))
+    // 5) Params placement variants.
+    if (params != null) {
+        add(PostLikeAttempt(
+            "web-status", likeEndpoint,
+            likeBody(params) { it.put("status", statusName) },
+        ))
+        add(PostLikeAttempt(
+            "web-pkey", likeEndpoint,
+            JSONObject().put("target", target()).put(paramsKey, params),
+        ))
+        // Plain postId target (when renderer target differs).
+        add(PostLikeAttempt(
+            "web-postid", likeEndpoint,
+            JSONObject().put("target", JSONObject().put("postId", post.id))
+                .put("params", params),
+        ))
+    }
+    // 6) Params-less fallbacks.
+    add(PostLikeAttempt("web-nop", likeEndpoint, likeBody(null)))
+    add(PostLikeAttempt(
+        "web-postid-nop", likeEndpoint,
+        JSONObject().put("target", JSONObject().put("postId", post.id)),
+    ))
+    return attempts.values.toList()
 }
 
 internal fun postLikeRequestBody(post: CommunityPost, status: LikeStatus): JSONObject {
