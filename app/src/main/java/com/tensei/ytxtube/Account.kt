@@ -2675,12 +2675,20 @@ object InnerTube {
                             if (key == "likeEndpoint") {
                                 endpoint.optJSONObject("target")?.let { likeTarget = it.toString() }
                                 // One likeEndpoint can carry all three
-                                // params fields (like/dislike/remove);
-                                // read each by name, not only likeParams
-                                // keyed by this endpoint's status.
-                                endpoint.optString("likeParams").ifBlank { null }?.let { likeParams = it }
-                                endpoint.optString("dislikeParams").ifBlank { null }?.let { dislikeParams = it }
-                                endpoint.optString("removeLikeParams").ifBlank { null }?.let { removeLikeParams = it }
+                                // params fields (like/dislike/remove), but
+                                // toggle endpoints also reuse the
+                                // likeParams field for their own status
+                                // (e.g. INDIFFERENT remove params). Merge
+                                // so this endpoint's status slot is
+                                // authoritative and other named fields
+                                // only fill empty slots — otherwise a
+                                // remove endpoint overwrites likeParams.
+                                val merged = mergeLikeEndpointParams(
+                                    likeParams, dislikeParams, removeLikeParams, endpoint,
+                                )
+                                likeParams = merged.first
+                                dislikeParams = merged.second
+                                removeLikeParams = merged.third
                             }
                         }
                     }
@@ -2910,6 +2918,42 @@ internal fun adjustedPostLikeCount(text: String?, delta: Int): String? {
     val n = digits.toLongOrNull() ?: return raw
     val adjusted = n + delta
     return if (adjusted > 0) adjusted.toString() else ""
+}
+
+/**
+ * Merge one likeEndpoint's params into the (like, dislike, remove) slots.
+ * Named fields fill empty slots; the slot matching this endpoint's status
+ * is authoritative, taking its named field or, on toggle endpoints that
+ * reuse the field name, likeParams.
+ */
+internal fun mergeLikeEndpointParams(
+    like: String?,
+    dislike: String?,
+    remove: String?,
+    endpoint: JSONObject,
+): Triple<String?, String?, String?> {
+    var l = like
+    var d = dislike
+    var r = remove
+    // On DISLIKE/INDIFFERENT toggle endpoints likeParams holds that
+    // status's own params, never the like slot.
+    if (endpoint.optString("status") !in setOf("DISLIKE", "INDIFFERENT")) {
+        endpoint.optString("likeParams").ifBlank { null }?.let { if (l == null) l = it }
+    }
+    endpoint.optString("dislikeParams").ifBlank { null }?.let { if (d == null) d = it }
+    endpoint.optString("removeLikeParams").ifBlank { null }?.let { if (r == null) r = it }
+    val own = when (endpoint.optString("status")) {
+        "LIKE" -> endpoint.optString("likeParams")
+        "DISLIKE" -> endpoint.optString("dislikeParams").ifBlank { endpoint.optString("likeParams") }
+        "INDIFFERENT" -> endpoint.optString("removeLikeParams").ifBlank { endpoint.optString("likeParams") }
+        else -> ""
+    }.ifBlank { null }
+    when (endpoint.optString("status")) {
+        "LIKE" -> own?.let { l = it }
+        "DISLIKE" -> own?.let { d = it }
+        "INDIFFERENT" -> own?.let { r = it }
+    }
+    return Triple(l, d, r)
 }
 
 /** Request body for a post vote: renderer target verbatim + status params. */

@@ -180,4 +180,19 @@ class PostLikeTest {
         assertEquals("dislike-p", post.dislikeParams)
         assertEquals("remove-p", post.removeLikeParams)
     }
+
+    @Test fun mergeLikeEndpointParamsToggleStyle() {
+        // Toggle endpoints reuse likeParams for their own status; those
+        // must land in their own slots and never overwrite like params.
+        var slots = Triple<String?, String?, String?>(null, null, null)
+        for (json in listOf(
+            "{\"status\":\"LIKE\",\"likeParams\":\"like-p\"}",
+            "{\"status\":\"INDIFFERENT\",\"likeParams\":\"remove-p\"}",
+            "{\"status\":\"DISLIKE\",\"likeParams\":\"dislike-p\"}",
+            "{\"status\":\"INDIFFERENT\",\"likeParams\":\"remove-p\"}",
+        )) {
+            slots = mergeLikeEndpointParams(slots.first, slots.second, slots.third, JSONObject(json))
+        }
+        assertEquals(Triple("like-p", "dislike-p", "remove-p"), slots)
+    }
 }
