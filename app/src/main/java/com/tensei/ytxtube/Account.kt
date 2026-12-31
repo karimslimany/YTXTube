@@ -2052,7 +2052,7 @@ object InnerTube {
         FeedPage(page.videos, page.next)
     }
 
-    suspend fun channelCommunity(
+    internal suspend fun channelCommunity(
         channelId: String,
         continuation: String? = null,
         identityMode: PostIdentityMode = PostIdentityMode.Active,
