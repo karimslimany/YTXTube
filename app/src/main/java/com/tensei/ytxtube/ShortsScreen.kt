@@ -1309,6 +1309,9 @@ fun ShortsScreen(
                             },
                             onSeek = { target -> exo.seekTo(target) },
                         )
+                    }
+                }
+            }
         }
 
         AnimatedVisibility(
