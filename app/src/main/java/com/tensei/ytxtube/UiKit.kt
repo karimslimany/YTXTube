@@ -855,12 +855,14 @@ fun CommunityCard(post: CommunityPost, modifier: Modifier = Modifier) {
 
             Spacer(Modifier.weight(1f))
 
+            // 29dp, not 24: the reply arrow's glyph bounds are narrower
+            // than the thumbs', so equal nominal size looked smaller.
             Icon(
                 Icons.Outlined.Reply,
                 contentDescription = "Share",
                 tint = c.onSurface,
                 modifier = Modifier
-                    .size(24.dp)
+                    .size(29.dp)
                     .graphicsLayer { scaleX = -1f }
                     .clickable {
                         val send = Intent(Intent.ACTION_SEND).apply {
@@ -871,7 +873,7 @@ fun CommunityCard(post: CommunityPost, modifier: Modifier = Modifier) {
                     },
             )
 
-            Spacer(Modifier.width(28.dp))
+            Spacer(Modifier.width(24.dp))
 
             Row(
                 modifier = Modifier
@@ -881,15 +883,17 @@ fun CommunityCard(post: CommunityPost, modifier: Modifier = Modifier) {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 // Same speech-bubble glyph as the Shorts comment button,
-                // not the rectangular Material comment icon.
+                // not the rectangular Material comment icon. 29dp, not 24:
+                // the glyph spans only ~15.6 of its 24-unit box, so at
+                // 24dp it looked smaller than the 24dp thumbs.
                 Box(
-                    Modifier.size(24.dp),
+                    Modifier.size(29.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     ShortsGlyphIcon(
                         ShortsGlyph.Comment,
                         tint = c.onSurface,
-                        modifier = Modifier.size(24.dp),
+                        modifier = Modifier.size(29.dp),
                     )
                 }
                 post.comments?.takeIf { it.isNotBlank() }?.let {
