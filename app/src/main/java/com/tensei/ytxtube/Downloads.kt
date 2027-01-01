@@ -843,7 +843,7 @@ object Downloads {
                 // job is still registered (cancelling/unwinding); its
                 // finally unregisters and re-pumps.
                 val next = tasks.firstOrNull {
-                    it.status == DownloadStatus.Queued && it.key !in jobs
+                    it.status == DownloadStatus.Queued && !jobs.containsKey(it.key)
                 } ?: break
                 next.status = DownloadStatus.Downloading
                 val job = scope.launch(start = CoroutineStart.LAZY) { execute(next) }

@@ -366,7 +366,7 @@ fun FeedList(
                 ) {
                     Text(feed.loadMoreError.orEmpty(), color = c.onSurfaceVariant, fontSize = 14.sp)
                     Spacer(Modifier.height(10.dp))
-                    PillButton(I18n.t("try_again", "Try again")) { feed.loadMore() }
+                    PillButton(I18n.t("try_again", "Try again"), onClick = { feed.loadMore() })
                 }
             }
             feed.error != null && listVideos.isEmpty() -> item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
