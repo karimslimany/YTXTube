@@ -1096,13 +1096,14 @@ internal fun parseHypeOffer(next: JSONObject, clientName: String = "WEB"): HypeO
         }
         if (isHype || inHype) {
             hypeDirectCommand(o)?.let { opt ->
-                val named = when {
-                    labels.any { it.length <= 48 && HYPE_WORD.containsMatchIn(it) } ->
-                        opt.copy(label = "Hype", clientName = clientName)
-                    labels.any { it.contains("Boost this rising creator", ignoreCase = true) } ->
-                        opt.copy(label = "Hype", clientName = clientName)
-                    else -> opt.copy(clientName = clientName)
-                }
+                // Keep the server's own hype label when it has one
+                // ("Hype 2K points" on the points card); a bare icon
+                // name or the boost subtitle becomes plain "Hype".
+                val hypeLabel = labels
+                    .filter { it.length <= 48 && HYPE_WORD.containsMatchIn(it) }
+                    .maxByOrNull { it.length }
+                    ?.takeUnless { it.equals("HYPE", ignoreCase = true) }
+                val named = opt.copy(label = hypeLabel ?: "Hype", clientName = clientName)
                 if (options.none { it.apiPath == named.apiPath && it.bodyJson == named.bodyJson }) {
                     options += named
                 }
