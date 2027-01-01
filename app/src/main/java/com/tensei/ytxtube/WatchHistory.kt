@@ -54,6 +54,7 @@ object WatchHistory {
             val array = JSONArray(raw)
             val out = ArrayList<VideoItem>(array.length())
             for (i in 0 until array.length()) {
+                if (out.size >= MAX) break
                 val json = array.optJSONObject(i) ?: continue
                 val id = json.optString("id")
                 if (id.isBlank()) continue
@@ -97,8 +98,13 @@ object WatchHistory {
         load()
         videos = emptyList()
         // Through the same queue as persist(): a queued pre-clear snapshot
-        // must not resurrect cleared history after the remove.
-        io.execute { runCatching { secure.remove(KEY) } }
+        // must not resurrect cleared history after the remove. The
+        // .corrupt backup holds the same history in plaintext, so
+        // clearing must delete it too.
+        io.execute {
+            runCatching { secure.remove(KEY) }
+            runCatching { prefs.edit().remove("$KEY.corrupt").apply() }
+        }
     }
 
     private fun persist() {

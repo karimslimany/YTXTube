@@ -437,6 +437,9 @@ private fun completeLedgiiScheme(seedHex: String, cs: ColorScheme): ColorScheme 
 
 
 object ThemeSettings {
+    /** Persisted form of the wallpaper accent (in-memory seed = null). */
+    private const val WALLPAPER_SEED = "wallpaper"
+
     private var prefs: SharedPreferences? = null
     val wallpaperAvailable = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
 
@@ -450,14 +453,21 @@ object ThemeSettings {
 
     fun init(context: Context) {
         val p = context.getSharedPreferences("appearance", Context.MODE_PRIVATE).also { prefs = it }
-        seed = p.getString("seed", null) ?: SEED_YOUTUBE
+        // In memory, null seed = wallpaper accent. On disk that choice
+        // needs a sentinel: putString(key, null) deletes the key, which
+        // init would read back as "never chosen" and reset to YouTube.
+        seed = when (val stored = p.getString("seed", null)) {
+            null -> SEED_YOUTUBE
+            WALLPAPER_SEED -> null
+            else -> stored
+        }
         mode = p.getString("mode", "system") ?: "system"
         useSystemFont = p.getBoolean("use_system_font", false)
     }
 
     fun choose(seedHex: String?) {
         seed = seedHex
-        prefs?.edit()?.putString("seed", seedHex)?.apply()
+        prefs?.edit()?.putString("seed", seedHex ?: WALLPAPER_SEED)?.apply()
     }
 
     fun chooseMode(value: String) {

@@ -58,6 +58,18 @@ object CommentPosting {
         synchronized(cache) { cache.remove(videoId) }
     }
 
+    /** Params are bound to the account/identity that fetched them. */
+    fun forgetAll() {
+        synchronized(cache) { cache.clear() }
+    }
+
+    // Every VideoParams field/map access goes through the vp monitor:
+    // seed() mutates from comment-feed threads while comment/reply/like
+    // read under the global mutex, and unsynchronized HashMap access
+    // across those threads is a data race.
+    private fun <T> VideoParams.sync(block: (VideoParams) -> T): T =
+        synchronized(this) { block(this) }
+
     private fun getOrCreate(videoId: String): VideoParams =
         synchronized(cache) { cache.getOrPut(videoId) { VideoParams() } }
 
@@ -69,11 +81,11 @@ object CommentPosting {
         Account.refreshConfigIfStale()
         val params = lock.withLock {
             val vp = getOrCreate(videoId)
-            if (!vp.started) loadFirstPage(videoId, vp)
-            vp.createComment
+            if (vp.sync { !it.started }) loadFirstPage(videoId, vp)
+            vp.sync { it.createComment }
         } ?: throw IOException("Comments are turned off or can't be posted on this video.")
         checkPosted(
-            InnerTube.post("comment/create_comment", JSONObject().put("commentText", clean).put("createCommentParams", params)),
+            InnerTube.post("comment/create_comment", JSONObject().put("commentText", clean).put("createCommentParams", params), allowAuthRetry = false),
         )
     }
 
@@ -84,16 +96,17 @@ object CommentPosting {
         }
         val params = lock.withLock {
             val vp = getOrCreate(videoId)
-            if (!vp.started) loadFirstPage(videoId, vp)
+            if (vp.sync { !it.started }) loadFirstPage(videoId, vp)
             var pages = 1
-            while (vp.reply[threadId] == null && vp.next != null && pages < MAX_PAGES) {
-                loadPage(vp, vp.next!!)
+            while (pages < MAX_PAGES) {
+                val token = vp.sync { if (it.reply[threadId] == null) it.next else null } ?: break
+                loadPage(vp, token)
                 pages++
             }
-            vp.reply[threadId]
+            vp.sync { it.reply[threadId] }
         } ?: throw IOException("Couldn't find that comment to reply to. Try again.")
         checkPosted(
-            InnerTube.post("comment/create_comment_reply", JSONObject().put("commentText", clean).put("createReplyParams", params)),
+            InnerTube.post("comment/create_comment_reply", JSONObject().put("commentText", clean).put("createReplyParams", params), allowAuthRetry = false),
         )
     }
 
@@ -101,27 +114,25 @@ object CommentPosting {
         Account.refreshConfigIfStale()
         val action = lock.withLock {
             val vp = getOrCreate(videoId)
-            if (!vp.started) loadFirstPage(videoId, vp)
-            var pages = 1
-            while (vp.like[commentId] == null && vp.next != null && pages < MAX_PAGES) {
-                loadPage(vp, vp.next!!)
-                pages++
-            }
-            if (vp.like[commentId] == null) {
-                vp.like.clear()
-                vp.next = null
-                vp.started = false
-                loadFirstPage(videoId, vp)
-                pages = 1
-                while (vp.like[commentId] == null && vp.next != null && pages < MAX_PAGES) {
-                    loadPage(vp, vp.next!!)
+            if (vp.sync { !it.started }) loadFirstPage(videoId, vp)
+            fun pageUntilFound() {
+                var pages = 1
+                while (pages < MAX_PAGES) {
+                    val token = vp.sync { if (it.like[commentId] == null) it.next else null } ?: break
+                    loadPage(vp, token)
                     pages++
                 }
             }
-            val (likeAction, unlikeAction) = vp.like[commentId] ?: (null to null)
+            pageUntilFound()
+            if (vp.sync { it.like[commentId] == null }) {
+                vp.sync { it.like.clear(); it.next = null; it.started = false }
+                loadFirstPage(videoId, vp)
+                pageUntilFound()
+            }
+            val (likeAction, unlikeAction) = vp.sync { it.like[commentId] } ?: (null to null)
             if (liked) likeAction else unlikeAction
         } ?: throw IOException("Couldn't find like action for this comment. Scroll comments and try again.")
-        checkAction(InnerTube.post("comment/perform_comment_action", JSONObject().put("actions", JSONArray().put(action))))
+        checkAction(InnerTube.post("comment/perform_comment_action", JSONObject().put("actions", JSONArray().put(action)), allowAuthRetry = false))
         Unit
     }
 
@@ -138,6 +149,7 @@ object CommentPosting {
                     ),
                 ),
             ),
+            allowAuthRetry = false,
         ))
         Unit
     }
@@ -150,12 +162,13 @@ object CommentPosting {
             JSONObject()
                 .put("commentText", clean)
                 .put("updateCommentParams", commentId),
+            allowAuthRetry = false,
         ))
         Unit
     }
 
     private fun loadFirstPage(videoId: String, vp: VideoParams) {
-        vp.started = true
+        vp.sync { it.started = true }
         try {
             val next = InnerTube.post("next", JSONObject().put("videoId", videoId))
             var token: String? = null
@@ -166,7 +179,7 @@ object CommentPosting {
             }
             token?.let { loadPage(vp, it) }
         } catch (t: Throwable) {
-            vp.started = false
+            vp.sync { it.started = false }
             throw t
         }
     }

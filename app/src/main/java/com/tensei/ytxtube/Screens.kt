@@ -174,7 +174,7 @@ fun HomeScreen(
         if (!today) null else lib.home.videos.filter {
             val up = it.uploaded?.lowercase().orEmpty()
             up.contains("hour") || up.contains("minute") || up.contains("second") ||
-                up.contains("just now") || up.contains("1 day") || up == "today"
+                up.contains("just now") || up.startsWith("1 day ") || up == "1 day ago" || up == "today"
         }
     }
     CollapsingHeaderLayout(
@@ -581,7 +581,7 @@ fun AllSubscriptionsScreen(
 ) {
     val c = MaterialTheme.colorScheme
     val openChannel = LocalChannelOpener.current
-    Box(Modifier.fillMaxSize().background(c.surface)) {
+    Box(Modifier.fillMaxSize().background(c.surface).overlayTouchBlock()) {
         Column(Modifier.fillMaxSize()) {
             BackScreenHeader(onBack = onBack) {
                 Text(
@@ -965,7 +965,7 @@ fun PlaylistScreen(
 ) {
     LaunchedEffect(playlist.id) { feed.ensureLoaded() }
     val avatarSeed = remember(channelAvatarSeed) { channelAvatarSeed }
-    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
+    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface).overlayTouchBlock()) {
     CollapsingHeaderLayout(
         resetKey = feed.generation,
         header = {
@@ -1870,6 +1870,7 @@ private fun FullHistoryOverlay(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
+            .overlayTouchBlock()
             .statusBarsPadding(),
     ) {
         // Top bar (no delete button)

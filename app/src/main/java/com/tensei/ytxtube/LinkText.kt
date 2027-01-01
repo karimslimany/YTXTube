@@ -102,7 +102,9 @@ private fun buildLinkified(
     val spans = ArrayList<Span>()
     val urlRanges = ArrayList<IntRange>()
     for (m in URL_REGEX.findAll(text)) {
-        val raw = m.value.trimEnd('.', ',', ';', '!', '?', ')')
+        // Arabic sentence punctuation (، ؟ ؛) clings to a URL the same
+        // way ASCII punctuation does; don't swallow it into the link.
+        val raw = m.value.trimEnd('.', ',', ';', '!', '?', ')', '،', '؟', '؛')
         if (raw.isEmpty()) continue
         val url = if (raw.startsWith("www.")) "https://$raw" else raw
         val end = m.range.first + raw.length

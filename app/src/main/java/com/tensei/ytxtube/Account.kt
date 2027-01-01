@@ -222,6 +222,37 @@ class NotSignedInException : IOException("Not signed in")
 /** YouTube answered 401/403 — the stored session is stale or was rejected. */
 class SessionRejectedException(message: String) : IOException(message)
 
+/**
+ * Endpoints that are pure reads: re-sending them after a config refresh
+ * cannot duplicate a write. Everything else (comment create, live-chat
+ * send, hype, post-like, like/subscribe/playlist edits, unknown future
+ * endpoints) must never auto-retry after a 401/403 — the first request
+ * may have landed even though the response was an auth error.
+ */
+internal val AUTH_RETRY_READ_ENDPOINTS = setOf(
+    "browse", "next", "search", "guide", "player",
+    "account/account_menu", "live_chat/get_live_chat",
+)
+
+internal fun isAuthRetryAllowed(endpoint: String, optIn: Boolean): Boolean =
+    optIn && endpoint in AUTH_RETRY_READ_ENDPOINTS
+
+/**
+ * Config-refresh gate. The attempt timestamp guards even when the config
+ * is stale: if refresh keeps failing, the freshness timestamp never
+ * updates, and without this every caller would re-fetch the homepage.
+ */
+internal fun shouldRefreshConfig(
+    nowMs: Long,
+    lastFreshMs: Long,
+    lastAttemptMs: Long,
+    force: Boolean,
+    freshMs: Long,
+): Boolean {
+    if (nowMs - lastAttemptMs in 0 until 10_000L) return false
+    return force || nowMs - lastFreshMs > freshMs
+}
+
 
 
 
@@ -449,6 +480,7 @@ object Account {
         publish()
         StreamCache.invalidateAll()
         CaptionTracks.invalidateAll()
+        CommentPosting.forgetAll()
     }
 
     fun looksSignedIn(cookieHeader: String?): Boolean {
@@ -506,6 +538,8 @@ object Account {
             }
             persistAccounts()
             publish()
+            // Posting params are bound to the previous account/identity.
+            CommentPosting.forgetAll()
         }
         } finally {
             suppressEntryPersist = false
@@ -650,6 +684,7 @@ object Account {
         publish()
         StreamCache.invalidateAll()
         CaptionTracks.invalidateAll()
+        CommentPosting.forgetAll()
         runCatching {
             android.webkit.CookieManager.getInstance().apply {
                 removeAllCookies(null)
@@ -694,6 +729,7 @@ object Account {
         publish()
         StreamCache.invalidateAll()
         CaptionTracks.invalidateAll()
+        CommentPosting.forgetAll()
         android.webkit.CookieManager.getInstance().apply { removeAllCookies(null); flush() }
     }
 
@@ -864,9 +900,7 @@ object Account {
         synchronized(refreshLock) {
             val now = System.currentTimeMillis()
             val last = store?.get(KEY_CONFIG_AT)?.toLongOrNull() ?: 0L
-            val stale = now - last > CONFIG_FRESH_MS
-            if (!force && !stale) return
-            if (now - lastRefreshAttemptAt < 10_000L && now - last < CONFIG_FRESH_MS) return
+            if (!shouldRefreshConfig(now, last, lastRefreshAttemptAt, force, CONFIG_FRESH_MS)) return
             lastRefreshAttemptAt = now
             refreshClientConfig()
         }
@@ -1212,7 +1246,8 @@ internal fun parseHypeOffer(
     // does not have. A hype-labelled node with a real POST command is
     // required either way, so points/badges alone never make a button.
     val options = mutableListOf<HypeOption>()
-    fun visit(o: JSONObject, inHype: Boolean) {
+    fun visit(o: JSONObject, inHype: Boolean, depth: Int = 0) {
+        if (depth > JSON_WALK_MAX_DEPTH) return
         val labels = hypeLabelsOf(o)
         // Short labels only: a long title/description merely containing
         // the word "hype" must never turn its command into the button.
@@ -1247,9 +1282,9 @@ internal fun parseHypeOffer(
         val keys = o.keys()
         while (keys.hasNext()) {
             when (val v = o.opt(keys.next())) {
-                is JSONObject -> visit(v, inHype || isHype)
+                is JSONObject -> visit(v, inHype || isHype, depth + 1)
                 is JSONArray -> for (i in 0 until v.length()) {
-                    v.optJSONObject(i)?.let { visit(it, inHype || isHype) }
+                    v.optJSONObject(i)?.let { visit(it, inHype || isHype, depth + 1) }
                 }
             }
         }
@@ -1280,7 +1315,8 @@ internal fun hypePanelOptions(
     parseHypeOffer(panel, clientName, authMode)?.options
         ?.filter { !it.panel }?.takeIf { it.isNotEmpty() }?.let { return it }
     val candidates = mutableListOf<HypeOption>()
-    fun visit(o: JSONObject) {
+    fun visit(o: JSONObject, depth: Int = 0) {
+        if (depth > JSON_WALK_MAX_DEPTH) return
         val labels = hypeLabelsOf(o)
         val label = labels.firstOrNull { it.length in 2..48 }
         val dismiss = labels.any {
@@ -1297,8 +1333,8 @@ internal fun hypePanelOptions(
         val keys = o.keys()
         while (keys.hasNext()) {
             when (val v = o.opt(keys.next())) {
-                is JSONObject -> visit(v)
-                is JSONArray -> for (i in 0 until v.length()) v.optJSONObject(i)?.let(::visit)
+                is JSONObject -> visit(v, depth + 1)
+                is JSONArray -> for (i in 0 until v.length()) v.optJSONObject(i)?.let { visit(it, depth + 1) }
             }
         }
     }
@@ -1323,9 +1359,10 @@ object InnerTube {
         endpoint: String,
         body: JSONObject,
         identityMode: PostIdentityMode = PostIdentityMode.Active,
+        allowAuthRetry: Boolean = endpoint in AUTH_RETRY_READ_ENDPOINTS,
     ): JSONObject =
-        if (Account.signedIn) post(endpoint, body, identityMode = identityMode)
-        else post(endpoint, body, anonymous = true)
+        if (Account.signedIn) post(endpoint, body, identityMode = identityMode, allowAuthRetry = allowAuthRetry)
+        else post(endpoint, body, anonymous = true, allowAuthRetry = allowAuthRetry)
 
     
 
@@ -1353,12 +1390,17 @@ object InnerTube {
         sendAuthorization: Boolean = true,
         webHeaders: Boolean = true,
         apiFormatVersion: Boolean = false,
+        // Opt-in auth-refresh retry, defaulting on ONLY for known read
+        // endpoints. Writes pass false explicitly; even a mistaken true
+        // cannot retry a non-read endpoint (isAuthRetryAllowed gates it).
+        allowAuthRetry: Boolean = endpoint in AUTH_RETRY_READ_ENDPOINTS,
     ): JSONObject {
         // A 401/403 usually means the stored session rotted (rotated cookies,
-        // retired client version, aged visitor data). Refresh the web config
-        // once and retry before giving up — this self-heals the "comments and
-        // live chat won't post / personalised feed went random" failure that
-        // used to appear a few days after signing in.
+        // retired client version, aged visitor data). For idempotent reads,
+        // refresh the web config once and retry before giving up — this
+        // self-heals the "personalised feed went random" failure that used
+        // to appear a few days after signing in. Writes never retry: the
+        // first attempt may have landed despite the auth error.
         var refreshed = false
         while (true) {
             val auth = if (anonymous) null else Account.authorization() ?: throw NotSignedInException()
@@ -1454,7 +1496,7 @@ object InnerTube {
                 val text = Account.readBodyCapped(r.body, 16L * 1024 * 1024)
                 when {
                     r.code == 401 || r.code == 403 -> {
-                        if (!anonymous && !refreshed) null
+                        if (!anonymous && !refreshed && isAuthRetryAllowed(endpoint, allowAuthRetry)) null
                         else throw SessionRejectedException(
                             "YouTube rejected the session (${r.code}). " +
                                 (innertubeHttpError(r.code, text) ?: "Try signing in again."),
@@ -2736,6 +2778,7 @@ object InnerTube {
         sendAuthorization = client.authMode == HypeAuthMode.Signed,
         webHeaders = !client.appClient,
         apiFormatVersion = client.appClient,
+        allowAuthRetry = false,
     )
 
     private fun hypeNextBody(videoId: String) = JSONObject()
@@ -2801,6 +2844,7 @@ object InnerTube {
                 opt.apiPath,
                 JSONObject(opt.bodyJson),
                 clickTrackingParams = opt.clickTracking,
+                allowAuthRetry = false,
             )
         }
         fun toastOf(resp: JSONObject): String? {
@@ -2860,7 +2904,7 @@ object InnerTube {
             LikeStatus.Dislike -> "like/dislike"
             LikeStatus.None -> "like/removelike"
         }
-        post(endpoint, JSONObject().put("target", JSONObject().put("videoId", videoId)))
+        post(endpoint, JSONObject().put("target", JSONObject().put("videoId", videoId)), allowAuthRetry = false)
         Unit
     }
 
@@ -2933,11 +2977,16 @@ object InnerTube {
                     clientVersionOverride = attempt.clientVersion,
                     clientIdHeader = attempt.clientIdHeader,
                     userAgent = attempt.userAgent ?: Net.USER_AGENT,
+                    allowAuthRetry = false,
                 )
                 // InnerTube can answer 200 with an error payload; that is
                 // a refusal, not a success.
                 innertubeErrorMessage(response)?.let { throw IOException(it) }
                 lastResponseKeys = response.keys().asSequence().take(6).joinToString(",")
+            } catch (e: SessionRejectedException) {
+                // Dead session: every remaining attempt would fail the
+                // same way (and each is a write). Abort the saga.
+                throw e
             } catch (e: IOException) {
                 lastError = e
                 continue
@@ -2999,6 +3048,7 @@ object InnerTube {
         post(
             if (subscribed) "subscription/subscribe" else "subscription/unsubscribe",
             JSONObject().put("channelIds", JSONArray().put(channelId)),
+            allowAuthRetry = false,
         )
         Unit
     }
@@ -3006,7 +3056,7 @@ object InnerTube {
     suspend fun setInWatchLater(videoId: String, add: Boolean) = withContext(Dispatchers.IO) {
         val action = if (add) JSONObject().put("action", "ACTION_ADD_VIDEO").put("addedVideoId", videoId)
         else JSONObject().put("action", "ACTION_REMOVE_VIDEO_BY_VIDEO_ID").put("removedVideoId", videoId)
-        post("browse/edit_playlist", JSONObject().put("playlistId", "WL").put("actions", JSONArray().put(action)))
+        post("browse/edit_playlist", JSONObject().put("playlistId", "WL").put("actions", JSONArray().put(action)), allowAuthRetry = false)
         Unit
     }
 
@@ -3568,14 +3618,28 @@ object InnerTube {
                         ?.let { sharpenChannelAvatarUrl(absoluteUrl(it), 96) }
                     val att = obj.optJSONObject("backstageAttachment")
                         ?: obj.optJSONObject("originalPost")?.optJSONObject("backstagePostRenderer")?.optJSONObject("backstageAttachment")
-                    val rawImage = att?.optJSONObject("backstageImageRenderer")?.optJSONObject("image")?.thumbnails()?.lastOrNull()
-                        ?: att?.optJSONObject("postMultiImageRenderer")?.optJSONArray("images")
-                            ?.optJSONObject(0)?.optJSONObject("backstageImageRenderer")
-                            ?.optJSONObject("image")?.thumbnails()?.lastOrNull()
+                    // Real post photos: single backstage image, or every
+                    // image of a multi-image post (largest thumbnail each)
+                    // so the fullscreen viewer can page through all of them.
+                    val postImages = buildList {
+                        att?.optJSONObject("backstageImageRenderer")?.optJSONObject("image")
+                            ?.thumbnails()?.lastOrNull()?.let { add(absoluteUrl(it)) }
+                        val multi = att?.optJSONObject("postMultiImageRenderer")?.optJSONArray("images")
+                        if (multi != null) {
+                            for (i in 0 until multi.length()) {
+                                multi.optJSONObject(i)?.optJSONObject("backstageImageRenderer")
+                                    ?.optJSONObject("image")?.thumbnails()?.lastOrNull()
+                                    ?.let { add(absoluteUrl(it)) }
+                            }
+                        }
+                    }.filter { it.isNotBlank() }.distinct()
+                    val rawImage = postImages.firstOrNull()
                         ?: att?.optJSONObject("videoRenderer")?.optJSONObject("thumbnail")?.thumbnails()?.lastOrNull()
+                            ?.let(::absoluteUrl)
                         ?: att?.optJSONObject("pollRenderer")?.optJSONArray("choices")
                             ?.optJSONObject(0)?.optJSONObject("image")?.thumbnails()?.lastOrNull()
-                    val image = rawImage?.let(::absoluteUrl)
+                            ?.let(::absoluteUrl)
+                    val image = rawImage
                     val likes = obj.text("voteCount") ?: obj.text("likeCount")
                     // Vote state + endpoints: outer renderer, or the
                     // original post inside a sharedPostRenderer.
@@ -3714,6 +3778,7 @@ object InnerTube {
                                 authorChannelId, likeClickTracking, dislikeClickTracking, removeClickTracking,
                                 likeAction, dislikeAction, removeAction,
                                 likeFeedback, dislikeFeedback, removeFeedback,
+                                postImages,
                             ),
                         )
                     }
@@ -4173,65 +4238,152 @@ object PostVotes {
         return true
     }
 
-    internal fun clearForTest() = entries.clear()
+    internal fun clearForTest() {
+        synchronized(pressLock) {
+            entries.clear(); desired.clear(); confirmed.clear(); running.clear()
+        }
+        sendVoteForTest = null
+    }
+
+    // Presses for one post are serialized: setPostLike is a multi-attempt
+    // verify-after-write saga, and two sagas for the same post racing
+    // could verify against each other's writes and roll back wrongly.
+    // A press during an in-flight saga only replaces the desired state;
+    // the drain loop sends the latest desired vote once the current saga
+    // settles (coalescing rapid like->dislike->like taps).
+    private class Desired(
+        val post: CommunityPost,
+        val status: LikeStatus,
+        val optimistic: PostVoteState,
+        val onError: (Throwable) -> Unit,
+    )
+
+    private val pressLock = Any()
+    private val desired = HashMap<String, Desired>()
+    private val confirmed = HashMap<String, PostVoteState>()
+    private val running = HashSet<String>()
+
+    /** Test seam: replaces the server saga. */
+    internal var sendVoteForTest: (suspend (CommunityPost, LikeStatus) -> Unit)? = null
 
     /** Optimistic press; rolls the store back and reports on failure. */
     fun press(post: CommunityPost, pressed: LikeStatus, onError: (Throwable) -> Unit) {
-        val before = stateFor(post)
-        val next = postVoteTransition(before.vote, pressed)
-        val delta = (if (next == LikeStatus.Like) 1 else 0) - (if (before.vote == LikeStatus.Like) 1 else 0)
-        val optimistic = PostVoteState(
-            next,
-            if (delta != 0) adjustedPostLikeCount(before.likeCountText, delta)?.ifBlank { null }
-            else before.likeCountText,
-        )
-        update(post.id, optimistic)
-        scope.launch {
-            runCatching { InnerTube.setPostLike(post, next) }.onFailure { e ->
-                rollbackIfCurrent(post.id, optimistic, before)
-                onError(e)
+        val startLoop = synchronized(pressLock) {
+            val before = stateFor(post)
+            if (post.id !in running) confirmed[post.id] = before
+            val next = postVoteTransition(before.vote, pressed)
+            val delta = (if (next == LikeStatus.Like) 1 else 0) - (if (before.vote == LikeStatus.Like) 1 else 0)
+            val optimistic = PostVoteState(
+                next,
+                if (delta != 0) adjustedPostLikeCount(before.likeCountText, delta)?.ifBlank { null }
+                else before.likeCountText,
+            )
+            update(post.id, optimistic)
+            desired[post.id] = Desired(post, next, optimistic, onError)
+            running.add(post.id)
+        }
+        if (startLoop) scope.launch { drain(post.id) }
+    }
+
+    private suspend fun drain(postId: String) {
+        while (true) {
+            val want = synchronized(pressLock) { desired[postId] } ?: run {
+                synchronized(pressLock) {
+                    running.remove(postId); confirmed.remove(postId)
+                }
+                return
             }
+            try {
+                sendVoteForTest?.invoke(want.post, want.status)
+                    ?: InnerTube.setPostLike(want.post, want.status)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                synchronized(pressLock) { running.remove(postId) }
+                throw e
+            } catch (e: Throwable) {
+                val giveUp = synchronized(pressLock) {
+                    if (desired[postId] === want) {
+                        desired.remove(postId)
+                        running.remove(postId)
+                        // Roll back to the last server-confirmed state,
+                        // not to a superseded optimistic one.
+                        confirmed.remove(postId)?.let { entries[postId] = it }
+                        true
+                    } else {
+                        false // a newer press superseded this one; send that
+                    }
+                }
+                if (giveUp) {
+                    want.onError(e)
+                    return
+                }
+                continue
+            }
+            val settled = synchronized(pressLock) {
+                confirmed[postId] = want.optimistic
+                if (desired[postId] === want) {
+                    desired.remove(postId)
+                    running.remove(postId)
+                    confirmed.remove(postId)
+                    true
+                } else {
+                    false
+                }
+            }
+            if (settled) return
         }
     }
 }
 
-internal fun JSONObject.walk(visit: (key: String, obj: JSONObject) -> Unit) {
+// Server JSON is untrusted-shaped: cap recursion so a pathological
+// nesting depth cannot stack-overflow the parser walks. Real InnerTube
+// responses nest a few dozen levels at most.
+internal const val JSON_WALK_MAX_DEPTH = 100
+
+internal fun JSONObject.walk(visit: (key: String, obj: JSONObject) -> Unit) = walk(0, visit)
+
+private fun JSONObject.walk(depth: Int, visit: (key: String, obj: JSONObject) -> Unit) {
+    if (depth > JSON_WALK_MAX_DEPTH) return
     val keys = keys()
     while (keys.hasNext()) {
         val k = keys.next()
         when (val v = opt(k)) {
-            is JSONObject -> { visit(k, v); v.walk(visit) }
-            is JSONArray -> v.walkArray(visit)
+            is JSONObject -> { visit(k, v); v.walk(depth + 1, visit) }
+            is JSONArray -> v.walkArray(depth + 1, visit)
         }
     }
 }
 
-private fun JSONArray.walkArray(visit: (key: String, obj: JSONObject) -> Unit) {
+private fun JSONArray.walkArray(depth: Int, visit: (key: String, obj: JSONObject) -> Unit) {
+    if (depth > JSON_WALK_MAX_DEPTH) return
     for (i in 0 until length()) {
         when (val v = opt(i)) {
-            is JSONObject -> v.walk(visit)
-            is JSONArray -> v.walkArray(visit)
+            is JSONObject -> v.walk(depth + 1, visit)
+            is JSONArray -> v.walkArray(depth + 1, visit)
         }
     }
 }
 
 
-internal fun JSONObject.forEachObject(visit: (JSONObject) -> Unit) {
+internal fun JSONObject.forEachObject(visit: (JSONObject) -> Unit) = forEachObject(0, visit)
+
+private fun JSONObject.forEachObject(depth: Int, visit: (JSONObject) -> Unit) {
+    if (depth > JSON_WALK_MAX_DEPTH) return
     visit(this)
     val keys = keys()
     while (keys.hasNext()) {
         when (val v = opt(keys.next())) {
-            is JSONObject -> v.forEachObject(visit)
-            is JSONArray -> v.forEachObjectInArray(visit)
+            is JSONObject -> v.forEachObject(depth + 1, visit)
+            is JSONArray -> v.forEachObjectInArray(depth + 1, visit)
         }
     }
 }
 
-private fun JSONArray.forEachObjectInArray(visit: (JSONObject) -> Unit) {
+private fun JSONArray.forEachObjectInArray(depth: Int, visit: (JSONObject) -> Unit) {
+    if (depth > JSON_WALK_MAX_DEPTH) return
     for (i in 0 until length()) {
         when (val v = opt(i)) {
-            is JSONObject -> v.forEachObject(visit)
-            is JSONArray -> v.forEachObjectInArray(visit)
+            is JSONObject -> v.forEachObject(depth + 1, visit)
+            is JSONArray -> v.forEachObjectInArray(depth + 1, visit)
         }
     }
 }
@@ -4288,17 +4440,18 @@ private fun JSONObject.firstImageSource(): String? = collectStrings("url").first
 
 internal fun JSONObject.collectStrings(field: String): List<String> {
     val out = mutableListOf<String>()
-    fun visitObj(o: JSONObject) {
+    fun visitObj(o: JSONObject, depth: Int) {
+        if (depth > JSON_WALK_MAX_DEPTH) return
         val keys = o.keys()
         while (keys.hasNext()) {
             val k = keys.next()
             when (val v = o.opt(k)) {
                 is String -> if (k == field && v.isNotBlank()) out += v
-                is JSONObject -> visitObj(v)
-                is JSONArray -> for (i in 0 until v.length()) (v.opt(i) as? JSONObject)?.let(::visitObj)
+                is JSONObject -> visitObj(v, depth + 1)
+                is JSONArray -> for (i in 0 until v.length()) (v.opt(i) as? JSONObject)?.let { visitObj(it, depth + 1) }
             }
         }
     }
-    visitObj(this)
+    visitObj(this, 0)
     return out
 }

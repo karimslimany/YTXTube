@@ -16,6 +16,9 @@ import java.util.Locale
  */
 object HdrSupport {
 
+    // init() enumerates codecs and runs on a background thread at startup;
+    // these flags are volatile so readers on any thread see them flip from
+    // "not yet detected" (false) to the real capability once detection ends.
     @Volatile
     private var displayHdr = false
 

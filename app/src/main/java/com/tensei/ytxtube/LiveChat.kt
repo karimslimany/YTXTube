@@ -82,7 +82,12 @@ internal data class LiveChatPage(
     val messages: List<LiveChatMessage>,
     val next: String?,
     val sendParams: String? = null,
+    val timeoutMs: Long? = null,
 )
+
+/** Server-suggested poll delay, clamped so a bogus value can't spin or stall chat. */
+internal fun liveChatPollDelayMs(timeoutMs: Long?): Long =
+    timeoutMs?.coerceIn(500L, 30_000L) ?: 2_500L
 
 internal data class LiveChatStart(
     val continuation: String,
@@ -111,10 +116,14 @@ class LiveChatState(private val scope: CoroutineScope) {
     private var sendParams: String? = null
     private var job: Job? = null
     private var sendJob: Job? = null
+    // Bumped on every start/stop: blocking IO fetches can return after a
+    // switch, and their pages/sends must not land in the new video's chat.
+    private var generation = 0
 
     fun start(id: String, channelHint: String? = null) {
         if (videoId == id && job?.isActive == true) return
         stop()
+        val gen = ++generation
         videoId = id
         channelId = channelHint
         sendParams = null
@@ -127,10 +136,13 @@ class LiveChatState(private val scope: CoroutineScope) {
             try {
                 val start: LiveChatStart = withContext(Dispatchers.IO) { LiveChatFeed.start(id) }
                     ?: run {
-                        error = "Live chat isn't available for this stream."
-                        loading = false
+                        if (gen == generation) {
+                            error = "Live chat isn't available for this stream."
+                            loading = false
+                        }
                         return@launch
                     }
+                if (gen != generation || videoId != id) return@launch
                 if (channelId == null) channelId = start.channelId
                 if (sendParams == null) sendParams = start.sendParams
                 var cursor = start.continuation
@@ -142,6 +154,7 @@ class LiveChatState(private val scope: CoroutineScope) {
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (t: Throwable) {
+                        if (gen != generation || videoId != id) return@launch
                         // Transient failures must not kill chat permanently:
                         // retry with capped backoff.
                         failures++
@@ -149,6 +162,7 @@ class LiveChatState(private val scope: CoroutineScope) {
                         delay(minOf(30_000L, 2_500L shl minOf(failures, 4)))
                         continue
                     }
+                    if (gen != generation || videoId != id) return@launch
                     failures = 0
                     error = null
                     if (page.messages.isNotEmpty()) {
@@ -166,22 +180,30 @@ class LiveChatState(private val scope: CoroutineScope) {
                     }
                     live = true
                     loading = false
-                    delay(2_500)
+                    delay(liveChatPollDelayMs(page.timeoutMs))
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (t: Throwable) {
-                error = YouTube.friendlyError(t)
-                loading = false
+                if (gen == generation && videoId == id) {
+                    error = YouTube.friendlyError(t)
+                    loading = false
+                }
             }
         }
     }
 
     fun stop() {
+        generation++
         job?.cancel()
         job = null
         sendJob?.cancel()
         sendJob = null
+        // Forget the target entirely: a send tapped after stop/switch
+        // must not post into the previous video's chat.
+        videoId = null
+        channelId = null
+        sendParams = null
         loading = false
         live = false
         sending = false
@@ -189,6 +211,9 @@ class LiveChatState(private val scope: CoroutineScope) {
 
     fun send() {
         val id = videoId ?: return
+        val gen = generation
+        val channel = channelId
+        val params = sendParams
         val text = draft.trim()
         if (text.isEmpty() || sending) return
         if (!Account.signedIn) {
@@ -201,8 +226,11 @@ class LiveChatState(private val scope: CoroutineScope) {
         sendJob = scope.launch {
             try {
                 val sent = withContext(Dispatchers.IO) {
-                    LiveChatFeed.send(id, channelId, sendParams, text)
+                    LiveChatFeed.send(id, channel, params, text)
                 }
+                // Switched/stopped while sending: the message went to the
+                // old video; don't append it (or clear the draft) here.
+                if (gen != generation || videoId != id) return@launch
                 if (sent.isEmpty()) {
                     val profile = Account.profile
                     val local = LiveChatMessage(
@@ -220,10 +248,10 @@ class LiveChatState(private val scope: CoroutineScope) {
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (t: Throwable) {
-                sendError = YouTube.friendlyError(t)
+                if (gen == generation && videoId == id) sendError = YouTube.friendlyError(t)
             } finally {
                 // An old send job must not re-enable the button for a newer one.
-                if (sendJob == coroutineContext[Job]) sending = false
+                if (gen == generation && sendJob == coroutineContext[Job]) sending = false
             }
         }
     }
@@ -240,7 +268,7 @@ object LiveChatFeed {
         root.walk { key, obj ->
             when (key) {
                 "liveChatRenderer" -> {
-                    if (token == null) token = firstContinuation(obj.optJSONArray("continuations"))
+                    if (token == null) token = firstContinuation(obj.optJSONArray("continuations"))?.first
                 }
 
                 "videoOwnerRenderer" -> {
@@ -293,6 +321,7 @@ object LiveChatFeed {
         val out = ArrayList<LiveChatMessage>()
         var next: String? = null
         var sendParams: String? = null
+        var timeoutMs: Long? = null
         root.walk { key, obj ->
             when (key) {
                 "liveChatTextMessageRenderer",
@@ -301,7 +330,10 @@ object LiveChatFeed {
                 -> parseMessage(obj)?.let(out::add)
 
                 "liveChatContinuation" -> {
-                    next = firstContinuation(obj.optJSONArray("continuations")) ?: next
+                    firstContinuation(obj.optJSONArray("continuations"))?.let { (token, timeout) ->
+                        next = token
+                        if (timeout != null) timeoutMs = timeout
+                    }
                 }
 
                 "sendLiveChatMessageEndpoint",
@@ -326,7 +358,7 @@ object LiveChatFeed {
                 }
             }
         }
-        return LiveChatPage(out.distinctBy { it.id }, next, sendParams)
+        return LiveChatPage(out.distinctBy { it.id }, next, sendParams, timeoutMs)
     }
 
     /**
@@ -351,7 +383,7 @@ object LiveChatFeed {
                     JSONArray().put(JSONObject().put("text", text)),
                 ),
             )
-        val root = InnerTube.post("live_chat/send_message", body)
+        val root = InnerTube.post("live_chat/send_message", body, allowAuthRetry = false)
         if (root.has("error")) {
             val err = root.optJSONObject("error")
             val msg = err?.optString("message") ?: "YouTube could not send your message"
@@ -424,7 +456,8 @@ object LiveChatFeed {
     private fun protoString(field: Int, value: String): ByteArray =
         protoBytes(field, value.toByteArray(Charsets.UTF_8))
 
-    private fun firstContinuation(continuations: JSONArray?): String? {
+    /** Continuation token plus the server's suggested poll timeout, if any. */
+    private fun firstContinuation(continuations: JSONArray?): Pair<String, Long?>? {
         if (continuations == null) return null
         for (i in 0 until continuations.length()) {
             val entry = continuations.optJSONObject(i) ?: continue
@@ -433,14 +466,17 @@ object LiveChatFeed {
         return null
     }
 
-    private fun continuationFrom(entry: JSONObject): String? {
+    private fun continuationFrom(entry: JSONObject): Pair<String, Long?>? {
         for (key in listOf(
             "reloadContinuationData",
             "realtimeChatRealtimeContinuationData",
             "invalidationContinuationData",
             "timedContinuationData",
         )) {
-            entry.optJSONObject(key)?.optString("continuation")?.takeIf { it.isNotBlank() }?.let { return it }
+            val data = entry.optJSONObject(key) ?: continue
+            val token = data.optString("continuation").takeIf { it.isNotBlank() } ?: continue
+            val timeout = data.optLong("timeoutMs", 0L).takeIf { it > 0 }
+            return token to timeout
         }
         return null
     }

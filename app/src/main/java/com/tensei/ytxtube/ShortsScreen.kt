@@ -66,6 +66,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -320,6 +321,12 @@ fun ShortsScreen(
     // the snap to finish started the next Short a snap late.
     val targetPage = if (feed.videos.isEmpty()) 0 else pager.targetPage.coerceIn(0, feed.videos.lastIndex)
     val current = feed.videos.getOrNull(page)
+    // Live views for async work that outlives a composition (error
+    // recovery, retry, subscribe rollback, pending tap): a plain
+    // captured `current`/`active` would be the stale value from when
+    // the coroutine was launched, not the page now on screen.
+    val currentIdState = rememberUpdatedState(current?.id)
+    val activeState = rememberUpdatedState(active)
 
     LaunchedEffect(page, feed.videos.size) {
         if (feed.videos.isNotEmpty() && page >= feed.videos.lastIndex - 3) {
@@ -407,6 +414,10 @@ fun ShortsScreen(
                     context, id, exo.currentPosition,
                     exo.duration.takeIf { it > 0 } ?: 0L,
                     isLive = feed.videos.firstOrNull { it.id == id }?.isLive == true,
+                    // Leaving the screen: don't let the persist
+                    // throttle drop this if the process dies behind
+                    // the overlay.
+                    force = true,
                 )
             }
             exo.pause()
@@ -414,6 +425,14 @@ fun ShortsScreen(
             resumeAfterOverlay = false
             exo.playWhenReady = true
         }
+    }
+
+    // Start playback only while this screen is the active surface.
+    // A source that finishes loading behind an overlay (channel,
+    // search, expanded player) must not start playing audio under
+    // it; remember the intent so becoming active resumes it instead.
+    fun playIfActive() {
+        if (activeState.value) exo.play() else resumeAfterOverlay = true
     }
 
     var info by remember { mutableStateOf<StreamInfo?>(null) }
@@ -530,8 +549,13 @@ fun ShortsScreen(
                         runCatching { StreamCache.getOrLoad(failedId) }.getOrNull()
                     }
                     // The user may have swiped away while re-extracting.
+                    // The player's media id still names the old Short
+                    // until the new page's source lands, so check the
+                    // live current id too, not only the player's.
                     if (exo.currentMediaItem?.mediaId != failedId) return@launch
+                    if (currentIdState.value != failedId) return@launch
                     val source = recovered?.let { shortsSource(context, it, failedId) }
+                    if (currentIdState.value != failedId) return@launch
                     if (source == null) {
                         loading = false
                         playError = error.message ?: "Playback failed."
@@ -540,7 +564,7 @@ fun ShortsScreen(
                     info = recovered
                     exo.setMediaSource(source)
                     exo.prepare()
-                    exo.play()
+                    playIfActive()
                 }
             }
 
@@ -581,10 +605,21 @@ fun ShortsScreen(
                 context, prevId, exo.currentPosition,
                 exo.duration.takeIf { it > 0 } ?: 0L,
                 isLive = feed.videos.firstOrNull { it.id == prevId }?.isLive == true,
+                // Page change is exactly when this must survive:
+                // bypass the persist throttle.
+                force = true,
             )
         }
+        // 2x (held or locked) belongs to the Short it was set on;
+        // the per-page reset misses feed-refresh/id swaps on the
+        // same page index, so reset centrally on every id change.
+        exo.setPlaybackSpeed(1f)
         val resumePos = if (current?.isLive == true) null
-            else ShortsResume.positionFor(context, currentId)
+            else ShortsResume.positionFor(
+                context, currentId,
+                durationMs = (current?.durationSec ?: 0L).coerceAtLeast(0L) * 1_000L,
+                isLive = false,
+            )
         SeenShorts.markSeen(context, currentId)
         loading = true
         exo.pause()
@@ -644,7 +679,7 @@ fun ShortsScreen(
             // Seek before prepare so the first frame is the resume point.
             resumePos?.let { exo.seekTo(it) }
             exo.prepare()
-            exo.play()
+            playIfActive()
             current?.let { WatchHistory.recordShort(it) }
             val loaded = withContext(Dispatchers.IO) {
                 runCatching { StreamCache.getOrLoad(currentId) }.getOrNull()
@@ -674,7 +709,7 @@ fun ShortsScreen(
         exo.setMediaSource(source)
         resumePos?.let { exo.seekTo(it) }
         exo.prepare()
-        exo.play()
+        playIfActive()
         current?.let { WatchHistory.recordShort(it) }
     }
 
@@ -1028,9 +1063,13 @@ fun ShortsScreen(
                                             }
                                         } else {
                                             lastTapAt = now
+                                            // Capture the tapped Short: a swipe
+                                            // inside the double-tap window must
+                                            // not pause the Short swiped to.
+                                            val tapId = item.id
                                             pendingTap = scope.launch {
                                                 kotlinx.coroutines.delay(280)
-                                                togglePlayback()
+                                                if (currentIdState.value == tapId) togglePlayback()
                                             }
                                         }
                                     }
@@ -1138,17 +1177,25 @@ fun ShortsScreen(
                                             StreamCache.invalidate(retryId)
                                             runCatching { StreamCache.getOrLoad(retryId) }.getOrNull()
                                         }
-                                        info = loaded
+                                        // Swiped away while re-extracting: bail
+                                        // instead of clobbering the new Short's
+                                        // info/player with this retry's source.
+                                        if (currentIdState.value != retryId) return@launch
                                         val source = loaded?.let { shortsSource(context, it, retryId) }
+                                        if (currentIdState.value != retryId) return@launch
+                                        info = loaded
                                         if (source != null) {
                                             playError = null
                                             exo.setMediaSource(source)
                                             if (!item.isLive) {
-                                                ShortsResume.positionFor(context, retryId)
-                                                    ?.let { exo.seekTo(it) }
+                                                ShortsResume.positionFor(
+                                                    context, retryId,
+                                                    durationMs = item.durationSec.coerceAtLeast(0L) * 1_000L,
+                                                    isLive = false,
+                                                )?.let { exo.seekTo(it) }
                                             }
                                             exo.prepare()
-                                            exo.play()
+                                            playIfActive()
                                         } else {
                                             loading = false
                                         }
@@ -1304,9 +1351,14 @@ fun ShortsScreen(
                                 }
                                 val target = !subscribed
                                 subscribed = target
+                                val subscribeId = item.id
                                 scope.launch {
                                     runCatching { InnerTube.setSubscribed(channelId, target) }.onFailure {
-                                        subscribed = !target
+                                        // Roll back only if this Short is
+                                        // still current; otherwise the
+                                        // write would flip the new
+                                        // Short's subscribe state.
+                                        if (currentIdState.value == subscribeId) subscribed = !target
                                         Toast.makeText(context, "Couldn't update subscription.", Toast.LENGTH_SHORT).show()
                                     }
                                 }
@@ -2116,8 +2168,18 @@ private fun createStreamSource(context: Context, stream: Stream, mediaId: String
     return ProgressiveMediaSource.Factory(dsFactory).createMediaSource(mediaItem)
 }
 
+/**
+ * Build a Short's media source off the main thread: the adaptive
+ * ladder creates and XML-parses a DASH manifest per rendition, which
+ * is CPU work that used to run on the UI thread on every swipe,
+ * retry and preload. Only the building moves — callers still call
+ * setMediaSource/prepare/play on the main (player) thread.
+ */
+private suspend fun shortsSource(context: Context, info: StreamInfo, mediaId: String): MediaSource? =
+    withContext(Dispatchers.Default) { buildShortsSource(context, info, mediaId) }
+
 @OptIn(UnstableApi::class)
-private fun shortsSource(context: Context, info: StreamInfo, mediaId: String): MediaSource? {
+private fun buildShortsSource(context: Context, info: StreamInfo, mediaId: String): MediaSource? {
     val picked = StreamSelection.pickShorts(info)
 
     // Auto/HIGH play an adaptive ladder instead of one fixed rendition: a fixed

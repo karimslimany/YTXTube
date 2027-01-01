@@ -118,6 +118,24 @@ internal fun updateChecksumMatches(actualSha256: String, expectedSha256: String)
     actualSha256.isNotEmpty() && actualSha256.equals(expectedSha256, ignoreCase = true)
 
 /**
+ * The `rel="next"` URL from a GitHub API Link header, or null when there
+ * is no next page. Only the project's own releases endpoint is ever
+ * followed, so a hostile/mangled header cannot redirect the update
+ * check (and its version decision) elsewhere.
+ */
+internal fun nextReleasesPageUrl(linkHeader: String?): String? {
+    if (linkHeader.isNullOrBlank()) return null
+    for (part in linkHeader.split(',')) {
+        val match = Regex("""<([^>]+)>\s*;\s*rel="next"""").find(part.trim()) ?: continue
+        val url = match.groupValues[1].trim()
+        return url.takeIf {
+            it.startsWith("https://api.github.com/repos/karimslimany/YTXTube/releases?")
+        }
+    }
+    return null
+}
+
+/**
  * Process-wide update-download client, built once and reused. The shared
  * [Net.client] caps a whole call at 45 s and caches to disk: a multi-MB APK
  * on a slow link would die mid-download (the same trap Downloads avoids),
@@ -160,6 +178,16 @@ class UpdateState(private val scope: CoroutineScope) {
     private var downloadJob: Job? = null
     private var downloadedVersion: String? = null
 
+    /**
+     * Ownership token for the in-flight download. Cancelling bumps it,
+     * so the cancelled job — which may still be unwinding on the IO
+     * thread while a new download has already started — can no longer
+     * mutate state, report progress, or delete the shared target file
+     * out from under its successor. Only the owning generation acts.
+     */
+    @Volatile
+    private var downloadGeneration = 0
+
     fun check(manual: Boolean = false) {
         if (checking) return
         checking = true
@@ -196,17 +224,26 @@ class UpdateState(private val scope: CoroutineScope) {
         downloading = true
         error = null
         progress = 0f
+        val generation = ++downloadGeneration
         downloadJob = scope.launch {
             val file = withContext(Dispatchers.IO) {
                 try {
-                    downloadApk(context, update) { p -> progress = p }
+                    downloadApk(
+                        context,
+                        update,
+                        ownsTarget = { generation == downloadGeneration },
+                    ) { p -> if (generation == downloadGeneration) progress = p }
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
                 } catch (_: Throwable) {
-                    File(context.cacheDir, "updates/Tubo.apk").delete()
+                    if (generation == downloadGeneration) {
+                        File(context.cacheDir, "updates/Tubo.apk").delete()
+                    }
                     null
                 }
             }
+            // A superseded job must not touch the successor's state.
+            if (generation != downloadGeneration) return@launch
             downloading = false
             downloadJob = null
             if (file != null) {
@@ -220,6 +257,11 @@ class UpdateState(private val scope: CoroutineScope) {
     }
 
     fun cancelDownload() {
+        // Invalidate the job's ownership first: even if it is still
+        // unwinding (or a new download starts immediately), it can no
+        // longer mutate state or delete the target file. The partial
+        // file it leaves is deleted by the next download's start.
+        downloadGeneration++
         downloadJob?.cancel()
         downloadJob = null
         downloading = false
@@ -272,78 +314,98 @@ class UpdateState(private val scope: CoroutineScope) {
         // list and pick the highest version below. Cache-busting avoids
         // GitHub's edge cache serving a pre-publish list.
         val bust = System.currentTimeMillis()
-        val request = Request.Builder()
-            .url("https://api.github.com/repos/karimslimany/YTXTube/releases?per_page=100&_=$bust")
-            .header("Accept", "application/vnd.github+json")
-            .header("Cache-Control", "no-cache")
-            .header("User-Agent", "Tubo/${BuildConfig.VERSION_NAME}")
-            .build()
-        val fromApi = runCatching {
-        Net.client.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) return@use null
-            val releases = org.json.JSONArray(response.body?.string().orEmpty())
-            // Pick the highest version that actually has an installable APK,
-            // not blindly the first entry: list order/cache can lag, and a
-            // release whose asset upload is still pending must not hide an
-            // older-but-newer-than-installed update.
-            var best: UpdateInfo? = null
-            for (r in 0 until releases.length()) {
-                val json = releases.optJSONObject(r) ?: continue
-                if (json.optBoolean("draft")) continue
-                val tag = json.optString("tag_name").ifBlank { continue }
-                val version = tag.removePrefix("v").removePrefix("V").trim()
-                if (version.isBlank()) continue
-                val currentBest = best
-                if (currentBest != null && !isNewer(version, currentBest.version)) continue
-                val assets = json.optJSONArray("assets") ?: continue
-                var apkUrl: String? = null
-                var size = 0L
-                var digest = ""
-                for (i in 0 until assets.length()) {
-                    val asset = assets.optJSONObject(i) ?: continue
-                    val name = asset.optString("name")
-                    if (!name.endsWith(".apk", ignoreCase = true)) continue
-                    val candidate = asset.optString("browser_download_url")
-                    // Only ever install APKs from the project's own GitHub releases.
-                    if (!candidate.startsWith("https://github.com/karimslimany/YTXTube/releases/download/")) continue
-                    val preferred = name.equals("Tubo.apk", ignoreCase = true) ||
-                        name.equals("YTXTube.apk", ignoreCase = true) ||
-                        name.equals("Premium.apk", ignoreCase = true)
-                    if (apkUrl == null || preferred) {
-                        apkUrl = candidate
-                        size = asset.optLong("size")
-                        // GitHub publishes the asset digest as "sha256:<hex>".
-                        digest = asset.optString("digest")
-                            .removePrefix("sha256:").trim().lowercase()
-                            .takeIf { it.matches(Regex("[0-9a-f]{64}")) }.orEmpty()
+        // Follow Link rel="next" up to 5 pages (500 releases): with
+        // per_page=100 alone, the highest version eventually falls off
+        // page one and the check would falsely report "up to date".
+        // Drafts and prereleases are never offered as updates.
+        var best: UpdateInfo? = null
+        var pageUrl: String? =
+            "https://api.github.com/repos/karimslimany/YTXTube/releases?per_page=100&_=$bust"
+        var pages = 0
+        while (pageUrl != null && pages < 5) {
+            pages++
+            val request = Request.Builder()
+                .url(pageUrl)
+                .header("Accept", "application/vnd.github+json")
+                .header("Cache-Control", "no-cache")
+                .header("User-Agent", "Tubo/${BuildConfig.VERSION_NAME}")
+                .build()
+            var nextUrl: String? = null
+            val pageOk = runCatching {
+                Net.client.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) return@use false
+                    nextUrl = nextReleasesPageUrl(response.header("Link"))
+                    val releases = org.json.JSONArray(response.body?.string().orEmpty())
+                    // Pick the highest version that actually has an
+                    // installable APK, not blindly the first entry: list
+                    // order/cache can lag, and a release whose asset
+                    // upload is still pending must not hide an
+                    // older-but-newer-than-installed update.
+                    for (r in 0 until releases.length()) {
+                        val json = releases.optJSONObject(r) ?: continue
+                        if (json.optBoolean("draft") || json.optBoolean("prerelease")) continue
+                        val tag = json.optString("tag_name").ifBlank { continue }
+                        val version = tag.removePrefix("v").removePrefix("V").trim()
+                        if (version.isBlank()) continue
+                        val currentBest = best
+                        if (currentBest != null && !isNewer(version, currentBest.version)) continue
+                        val assets = json.optJSONArray("assets") ?: continue
+                        var apkUrl: String? = null
+                        var size = 0L
+                        var digest = ""
+                        for (i in 0 until assets.length()) {
+                            val asset = assets.optJSONObject(i) ?: continue
+                            val name = asset.optString("name")
+                            if (!name.endsWith(".apk", ignoreCase = true)) continue
+                            val candidate = asset.optString("browser_download_url")
+                            // Only ever install APKs from the project's own GitHub releases.
+                            if (!candidate.startsWith("https://github.com/karimslimany/YTXTube/releases/download/")) continue
+                            val preferred = name.equals("Tubo.apk", ignoreCase = true) ||
+                                name.equals("YTXTube.apk", ignoreCase = true) ||
+                                name.equals("Premium.apk", ignoreCase = true)
+                            if (apkUrl == null || preferred) {
+                                apkUrl = candidate
+                                size = asset.optLong("size")
+                                // GitHub publishes the asset digest as "sha256:<hex>".
+                                digest = asset.optString("digest")
+                                    .removePrefix("sha256:").trim().lowercase()
+                                    .takeIf { it.matches(Regex("[0-9a-f]{64}")) }.orEmpty()
+                            }
+                            if (name.equals("Tubo.apk", ignoreCase = true)) break
+                        }
+                        val url = apkUrl ?: continue
+                        // The release body is the changelog (generated from
+                        // the commits in that release by the workflow).
+                        // Older releases carry a fixed generic body; treat
+                        // that as no notes so the commit-subject fallback
+                        // below fills real changes.
+                        val bodyNotes = json.optString("body").trim()
+                            .takeUnless { it.contains("Fixed Shorts — plays instantly") }
+                            .orEmpty()
+                        best = UpdateInfo(
+                            version = version,
+                            tag = tag,
+                            notes = bodyNotes,
+                            apkUrl = url,
+                            sizeBytes = size,
+                            sha256 = digest,
+                        )
                     }
-                    if (name.equals("Tubo.apk", ignoreCase = true)) break
+                    true
                 }
-                val url = apkUrl ?: continue
-                // The release body is the changelog (generated from the
-                // commits in that release by the workflow). Older releases
-                // carry a fixed generic body; treat that as no notes so
-                // the commit-subject fallback below fills real changes.
-                val bodyNotes = json.optString("body").trim()
-                    .takeUnless { it.contains("Fixed Shorts — plays instantly") }
-                    .orEmpty()
-                best = UpdateInfo(
-                    version = version,
-                    tag = tag,
-                    notes = bodyNotes,
-                    apkUrl = url,
-                    sizeBytes = size,
-                    sha256 = digest,
-                )
-            }
-            val found = best ?: return@use null
+            }.getOrDefault(false)
+            // A failed later page keeps the best found so far; a failed
+            // first page falls through to the Atom fallback below.
+            if (!pageOk) break
+            pageUrl = nextUrl
+        }
+        val fromApi = best?.let { found ->
             if (isNewer(found.version, BuildConfig.VERSION_NAME) && found.notes.isBlank()) {
                 found.copy(notes = latestChanges())
             } else {
                 found
             }
         }
-        }.getOrNull()
         // Unauthenticated GitHub API is rate-limited per IP (60/hour), and
         // mobile carrier NAT can exhaust that: fall back to the public
         // releases Atom feed, which has no such limit.
@@ -361,7 +423,11 @@ class UpdateState(private val scope: CoroutineScope) {
                 if (!response.isSuccessful) return@use null
                 val xml = response.body?.string().orEmpty()
                 var best: UpdateInfo? = null
-                val tagPattern = Regex("/(v\\d+(?:\\.\\d+)+)")
+                // The negative lookahead keeps a prerelease tag such as
+                // v2.3.7-beta from being read as the stable v2.3.7: the
+                // Atom feed has no prerelease flag, so the tag shape is
+                // the only signal.
+                val tagPattern = Regex("/(v\\d+(?:\\.\\d+)+)(?![\\w.-])")
                 // Each Atom entry carries the release body in <content>;
                 // keep it as the changelog so this fallback path shows
                 // What's New too, not just the version.
@@ -469,6 +535,7 @@ class UpdateState(private val scope: CoroutineScope) {
     private suspend fun downloadApk(
         context: Context,
         update: UpdateInfo,
+        ownsTarget: () -> Boolean,
         onProgress: (Float) -> Unit,
     ): File {
         if (!update.apkUrl.startsWith("https://github.com/karimslimany/YTXTube/releases/download/")) {
@@ -547,17 +614,20 @@ class UpdateState(private val scope: CoroutineScope) {
             }
             if (target.length() <= 0L) error("Empty download")
             if (update.sizeBytes > 0L && target.length() != update.sizeBytes) {
-                target.delete()
+                if (ownsTarget()) target.delete()
                 error("Download size mismatch")
             }
             // Verify SHA-256 against the published digest before the APK
             // ever reaches the installer (hashed during the download above).
             if (!updateChecksumMatches(actualSha256, update.sha256)) {
-                target.delete()
+                if (ownsTarget()) target.delete()
                 error("Download checksum mismatch")
             }
         } catch (t: Throwable) {
-            target.delete()
+            // Only the owning generation deletes the shared target; a
+            // cancelled job unwinding late must not delete the file its
+            // successor is writing.
+            if (ownsTarget()) target.delete()
             throw t
         }
         return target

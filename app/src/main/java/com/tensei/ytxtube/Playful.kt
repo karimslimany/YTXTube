@@ -33,8 +33,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
@@ -65,10 +67,16 @@ fun FlourishIcon(icon: ImageVector, description: String?, active: Boolean, kind:
     val shift = remember { Animatable(0f) }
     val burst = remember { Animatable(1f) }
     val first = remember { booleanArrayOf(true) }
+    // Identity values: a flourish cut short (deactivated, disposed,
+    // reduced motion) must never leave the icon frozen mid-pop.
+    suspend fun resetToIdentity() {
+        scale.snapTo(1f); rotation.snapTo(0f); shift.snapTo(0f); burst.snapTo(1f)
+    }
     LaunchedEffect(active) {
         if (first[0]) { first[0] = false; return@LaunchedEffect }
-        if (!active || reduced) return@LaunchedEffect
+        if (!active || reduced) { resetToIdentity(); return@LaunchedEffect }
         view.performHapticFeedback(if (kind == Flourish.Droop) HapticFeedbackConstants.CLOCK_TICK else HapticFeedbackConstants.CONFIRM)
+        try {
         coroutineScope {
             when (kind) {
                 Flourish.Pop -> {
@@ -100,6 +108,11 @@ fun FlourishIcon(icon: ImageVector, description: String?, active: Boolean, kind:
                     launch { scale.animateTo(1f, keyframes { durationMillis = 420; 1f at 0; 1.18f at 200; 0.92f at 300; 1f at 420 }) }
                 }
             }
+        }
+        } finally {
+            // Completed animations already end at identity; this is
+            // for cancellation (deactivate/dispose mid-flourish).
+            withContext(NonCancellable) { resetToIdentity() }
         }
     }
     Box(
@@ -152,8 +165,14 @@ fun Modifier.squishOn(active: Boolean): Modifier {
     val first = remember { booleanArrayOf(true) }
     LaunchedEffect(active) {
         if (first[0]) { first[0] = false; return@LaunchedEffect }
-        if (reduced) return@LaunchedEffect
-        s.animateTo(1f, keyframes { durationMillis = 420; 0.86f at 90; 1.07f at 240; 1f at 420 })
+        if (reduced) { s.snapTo(1f); return@LaunchedEffect }
+        try {
+            s.animateTo(1f, keyframes { durationMillis = 420; 0.86f at 90; 1.07f at 240; 1f at 420 })
+        } finally {
+            // Never leave the surface frozen off-identity if the
+            // squish is cancelled (toggle again, dispose) mid-way.
+            withContext(NonCancellable) { s.snapTo(1f) }
+        }
     }
     return graphicsLayer { scaleX = s.value; scaleY = s.value }
 }

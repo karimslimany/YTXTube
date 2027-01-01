@@ -109,6 +109,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -329,7 +330,11 @@ fun SettingsScreen(
                         subtitle = I18n.t("general_modification_sub", "Font, gestures, quality & downloads"),
                         onDismiss = { activeFloatingSection = null },
                     ) {
-                        GeneralModificationContent(context = context, onCheckUpdate = onCheckUpdate)
+                        GeneralModificationContent(
+                            context = context,
+                            onCheckUpdate = onCheckUpdate,
+                            onMessage = { cacheMessage = it },
+                        )
                     }
                 }
                 SettingsFloatingSection.STORAGE_USAGE -> {
@@ -549,6 +554,48 @@ fun SettingsScreen(
                         }
                     }
                 }
+            }
+        }
+
+        // Result feedback for settings actions (cache cleared, history
+        // cleared, folder change refused/applied, ...). cacheMessage was
+        // assigned in many places but never rendered, so every one of
+        // those actions appeared to do nothing. Rendered last so it also
+        // shows above the floating dialogs those actions live in.
+        LaunchedEffect(cacheMessage) {
+            if (cacheMessage != null) {
+                delay(4000)
+                cacheMessage = null
+            }
+        }
+        AnimatedVisibility(
+            visible = cacheMessage != null,
+            enter = slideInVertically(spring(dampingRatio = 0.85f, stiffness = 380f)) { it } + fadeIn(tween(160)),
+            exit = slideOutVertically(tween(160)) { it } + fadeOut(tween(140)),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(horizontal = 20.dp)
+                .padding(bottom = contentPadding.calculateBottomPadding() + 18.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(c.surfaceContainerHighest)
+                    .border(1.dp, c.onSurface.copy(alpha = 0.14f), RoundedCornerShape(16.dp))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = { cacheMessage = null },
+                    )
+                    .padding(horizontal = 16.dp, vertical = 11.dp),
+            ) {
+                Text(
+                    text = cacheMessage.orEmpty(),
+                    color = c.onSurface,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    textAlign = TextAlign.Center,
+                )
             }
         }
     }
@@ -1259,7 +1306,24 @@ private fun DownloadFolderSelectionDialog(
 }
 
 @Composable
-private fun GeneralModificationContent(context: Context, onCheckUpdate: () -> Unit = {}) {
+private fun GeneralModificationContent(
+    context: Context,
+    onCheckUpdate: () -> Unit = {},
+    onMessage: (String) -> Unit = {},
+) {
+    // Folder switches are refused while any download task exists (its
+    // files are referenced relative to the current folder); the result
+    // must be surfaced, not silently dropped.
+    fun reportFolderResult(ok: Boolean) {
+        onMessage(
+            when {
+                ok -> "Download folder updated"
+                Downloads.tasks.isNotEmpty() ->
+                    "Delete your downloads first, then change the download folder"
+                else -> "Couldn't use that folder"
+            },
+        )
+    }
     val c = MaterialTheme.colorScheme
     var showVideoQualityDialog by remember { mutableStateOf(false) }
     var showShortsQualityDialog by remember { mutableStateOf(false) }
@@ -1275,7 +1339,7 @@ private fun GeneralModificationContent(context: Context, onCheckUpdate: () -> Un
             } else {
                 File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "Tubo Downloads")
             }
-            Downloads.setCustomDownloadDir(path)
+            reportFolderResult(Downloads.setCustomDownloadDir(path))
         }
     }
 
@@ -1577,12 +1641,12 @@ private fun GeneralModificationContent(context: Context, onCheckUpdate: () -> Un
         DownloadFolderSelectionDialog(
             currentPath = Downloads.currentDownloadDir.absolutePath,
             onResetDefault = {
-                Downloads.resetToDefaultDownloadDir()
+                reportFolderResult(Downloads.resetToDefaultDownloadDir())
                 showFolderDialog = false
             },
             onSelectMusic = {
                 val musicDir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC), "Tubo")
-                Downloads.setCustomDownloadDir(musicDir)
+                reportFolderResult(Downloads.setCustomDownloadDir(musicDir))
                 showFolderDialog = false
             },
             onCustomPick = {

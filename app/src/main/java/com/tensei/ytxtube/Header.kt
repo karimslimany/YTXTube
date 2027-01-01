@@ -1,6 +1,6 @@
 package com.tensei.ytxtube
 
-import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -17,9 +17,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -36,6 +38,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 
@@ -59,29 +63,60 @@ fun CollapsingHeaderLayout(
     val scope = rememberCoroutineScope()
     var headerPx by remember { mutableIntStateOf(0) }
 
-    val offset = remember { Animatable(0f) }
+    // Synchronous offset state: onPostScroll runs on the main thread
+    // during scroll dispatch, so writing the state directly (the way
+    // TopAppBar scroll behaviors do) applies each delta in the same
+    // frame. The old Animatable needed a launched coroutine per delta,
+    // whose queued snapTo calls applied stale targets a frame late —
+    // and could land after, and cancel, the fling settle animation.
+    var offsetPx by remember { mutableFloatStateOf(0f) }
     val settleSpec = spring<Float>(dampingRatio = 0.9f, stiffness = 420f)
+    val settleJob = remember { arrayOfNulls<Job>(1) }
+    val reducedState = rememberUpdatedState(reduced)
 
-    LaunchedEffect(resetKey) { if (reduced) offset.snapTo(0f) else offset.animateTo(0f, settleSpec) }
+    fun settleTo(target: Float): Job? {
+        settleJob[0]?.cancel()
+        settleJob[0] = null
+        if (reducedState.value) {
+            offsetPx = target
+            return null
+        }
+        val job = scope.launch {
+            animate(offsetPx, target, animationSpec = settleSpec) { value, _ -> offsetPx = value }
+        }
+        settleJob[0] = job
+        return job
+    }
 
-    val connection = remember(reduced) {
+    LaunchedEffect(resetKey) { settleTo(0f) }
+
+    val connection = remember {
         object : NestedScrollConnection {
             override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
                 val h = headerPx.toFloat()
                 if (h <= 0f || consumed.y == 0f) return Offset.Zero
 
-
-                val target = (offset.value + consumed.y).coerceIn(-h, 0f)
-                scope.launch { offset.snapTo(target) }
+                // A fresh scroll delta wins over any settle animation.
+                settleJob[0]?.cancel()
+                settleJob[0] = null
+                offsetPx = (offsetPx + consumed.y).coerceIn(-h, 0f)
                 return Offset.Zero
             }
 
             override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
                 val h = headerPx.toFloat()
-                val v = offset.value
+                val v = offsetPx
                 if (h > 0f && v < 0f && v > -h) {
                     val target = if (v < -h / 2f) -h else 0f
-                    if (reduced) offset.snapTo(target) else offset.animateTo(target, settleSpec)
+                    // Keep the old suspend-until-settled contract, but
+                    // stay cancellable by the next scroll delta above.
+                    val job = settleTo(target)
+                    try {
+                        job?.join()
+                    } catch (e: CancellationException) {
+                        job?.cancel()
+                        throw e
+                    }
                 }
                 return Velocity.Zero
             }
@@ -106,7 +141,7 @@ fun CollapsingHeaderLayout(
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
                 .height((statusTop + 72.dp) / 2)
-                .graphicsLayer { alpha = if (headerPx > 0) (-offset.value / headerPx).coerceIn(0f, 1f) else 0f }
+                .graphicsLayer { alpha = if (headerPx > 0) (-offsetPx / headerPx).coerceIn(0f, 1f) else 0f }
                 .drawBehind { drawRect(vignette) },
         )
         Box(
@@ -114,9 +149,9 @@ fun CollapsingHeaderLayout(
                 .fillMaxWidth()
                 .onSizeChanged { headerPx = it.height }
                 .graphicsLayer {
-                    translationY = offset.value
+                    translationY = offsetPx
 
-                    alpha = if (headerPx > 0) 1f - 0.5f * (-offset.value / headerPx).coerceIn(0f, 1f) else 1f
+                    alpha = if (headerPx > 0) 1f - 0.5f * (-offsetPx / headerPx).coerceIn(0f, 1f) else 1f
                 }
                 .background(c.surface),
         ) {

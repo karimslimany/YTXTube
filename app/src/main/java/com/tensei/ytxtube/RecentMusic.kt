@@ -34,9 +34,10 @@ object RecentMusic {
             val array = JSONArray(raw)
             val out = ArrayList<VideoItem>(array.length())
             for (i in 0 until array.length()) {
+                if (out.size >= MAX) break
                 val json = array.optJSONObject(i) ?: continue
                 val id = json.optString("id")
-                if (id.isBlank()) continue
+                if (id.length != 11 || out.any { it.id == id }) continue
                 out += VideoItem(
                     id = id,
                     title = json.optString("title"),

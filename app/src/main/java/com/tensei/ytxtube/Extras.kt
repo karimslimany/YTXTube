@@ -90,19 +90,47 @@ object NewVideoAlerts {
         intent.cancel()
     }
 
+    /**
+     * Ordered seen-set update: oldest first, pruned to the newest [cap].
+     * A plain HashSet/StringSet has no order, so takeLast() pruned
+     * arbitrary ids and already-notified videos could re-alert.
+     */
+    internal fun mergeSeen(seen: Collection<String>, newIds: List<String>, cap: Int = 300): List<String> {
+        val merged = LinkedHashSet(seen)
+        merged += newIds
+        return merged.toList().takeLast(cap)
+    }
+
     suspend fun check(context: Context) {
         if (!enabled || !Account.signedIn) return
+        // Permission first: marking videos seen before this check meant
+        // alerts were silently swallowed while permission was denied and
+        // never fired once it was granted.
+        if (android.os.Build.VERSION.SDK_INT >= 33 &&
+            androidx.core.content.ContextCompat.checkSelfPermission(
+                context, android.Manifest.permission.POST_NOTIFICATIONS,
+            ) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) return
         val page = runCatching { InnerTube.subscriptionsFeed() }.getOrNull() ?: return
-        val seen = prefs?.getStringSet("seen", emptySet()).orEmpty().toMutableSet()
+        // Ordered storage ("seen_ordered", comma-joined); the legacy
+        // unordered StringSet is migrated on first read.
+        val seen = prefs?.getString("seen_ordered", null)
+            ?.split(',')?.filter { it.isNotEmpty() }
+            ?: prefs?.getStringSet("seen", emptySet()).orEmpty().toList()
         val fresh = page.videos.filter { it.id !in seen }
         val firstRun = seen.isEmpty()
-        seen += page.videos.map { it.id }
-        prefs?.edit()?.putStringSet("seen", seen.toList().takeLast(300).toSet())?.apply()
+        prefs?.edit()
+            ?.putString("seen_ordered", mergeSeen(seen, page.videos.map { it.id }).joinToString(","))
+            ?.remove("seen")
+            ?.apply()
         if (firstRun || fresh.isEmpty()) return
         val manager = context.getSystemService(android.app.NotificationManager::class.java) ?: return
-        manager.createNotificationChannel(
-            android.app.NotificationChannel("new_videos", "New videos", android.app.NotificationManager.IMPORTANCE_DEFAULT),
-        )
+        // NotificationChannel exists only on API 26+ (minSdk is 24).
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+            manager.createNotificationChannel(
+                android.app.NotificationChannel("new_videos", "New videos", android.app.NotificationManager.IMPORTANCE_DEFAULT),
+            )
+        }
         fresh.take(3).forEach { video ->
             val open = android.content.Intent(
                 android.content.Intent.ACTION_VIEW,

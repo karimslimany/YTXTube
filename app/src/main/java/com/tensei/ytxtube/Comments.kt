@@ -132,6 +132,10 @@ class CommentsState(private val scope: CoroutineScope) {
     private var next: String? = null
     val hasMore get() = next != null
     private var post: CommunityPost? = null
+    // Bumped whenever the target video/post changes: blocking fetches can
+    // return after a switch (even back to the same id), and stale pages,
+    // rollbacks and loading flags must not land on the new target.
+    private var generation = 0
 
 
     val replies = mutableStateMapOf<String, List<Comment>>()
@@ -152,11 +156,15 @@ class CommentsState(private val scope: CoroutineScope) {
         val now = liked[comment.id] != true
         liked[comment.id] = now
         if (now) disliked[comment.id] = false
+        val gen = generation
         scope.launch {
             runCatching { CommentPosting.setLiked(id, comment.id, now) }
                 .onFailure { e ->
-                    liked[comment.id] = !now
-                    onError(likeErrorMessage(e))
+                    if (e is kotlinx.coroutines.CancellationException) throw e
+                    if (gen == generation && videoId == id) {
+                        liked[comment.id] = !now
+                        onError(likeErrorMessage(e))
+                    }
                 }
         }
     }
@@ -180,13 +188,19 @@ class CommentsState(private val scope: CoroutineScope) {
 
     fun deleteComment(comment: Comment, onError: (String) -> Unit) {
         val previous = comments
+        val gen = generation
+        val id = videoId
         comments = comments.filterNot { it.id == comment.id }
         if (comment.id.startsWith("local-")) return
         scope.launch {
             runCatching { CommentPosting.deleteComment(comment.id) }
                 .onFailure {
-                    comments = previous
-                    onError(it.message ?: "Couldn't delete comment on YouTube.")
+                    if (it is kotlinx.coroutines.CancellationException) throw it
+                    // Never roll back over a different video's comments.
+                    if (gen == generation && videoId == id) {
+                        comments = previous
+                        onError(it.message ?: "Couldn't delete comment on YouTube.")
+                    }
                 }
         }
     }
@@ -196,13 +210,17 @@ class CommentsState(private val scope: CoroutineScope) {
         if (clean.isEmpty()) return
         val id = videoId ?: return
         val previous = comments
+        val gen = generation
         comments = comments.map { if (it.id == comment.id) it.copy(text = clean) else it }
         if (comment.id.startsWith("local-")) return
         scope.launch {
             runCatching { CommentPosting.editComment(id, comment.id, clean) }
                 .onFailure {
-                    comments = previous
-                    onError(it.message ?: "Couldn't edit comment on YouTube.")
+                    if (it is kotlinx.coroutines.CancellationException) throw it
+                    if (gen == generation && videoId == id) {
+                        comments = previous
+                        onError(it.message ?: "Couldn't edit comment on YouTube.")
+                    }
                 }
         }
     }
@@ -213,19 +231,22 @@ class CommentsState(private val scope: CoroutineScope) {
 
 
     fun clearFor(id: String) {
+        generation++
         job?.cancel()
         videoId = id
         comments = emptyList(); total = -1; disabled = false; error = null; next = null
-        replies.clear(); repliesLoading.clear(); replyingTo = null; draft = ""; postError = null
+        replies.clear(); repliesLoading.clear(); replyingTo = null; draft = ""; postError = null; posting = false
         loading = true
     }
 
     fun load(id: String) {
+        val gen = ++generation
         post = null
         videoId = id
         replyingTo = null
         draft = ""
         postError = null
+        posting = false
         comments = emptyList()
         total = -1
         disabled = false
@@ -237,26 +258,32 @@ class CommentsState(private val scope: CoroutineScope) {
         loading = true
         job?.cancel()
         job = scope.launch {
-            runCatching { CommentFeed.first(id) }
-                .onSuccess { page ->
-                    if (videoId != id) return@onSuccess
-                    comments = page.comments
-                    total = page.total
-                    disabled = page.disabled
-                    next = page.next
-                    arrived(page.comments)
-                }
-                .onFailure { if (videoId == id) error = YouTube.friendlyError(it) }
-            loading = false
+            try {
+                val page = CommentFeed.first(id)
+                if (gen != generation || videoId != id) return@launch
+                comments = page.comments
+                total = page.total
+                disabled = page.disabled
+                next = page.next
+                arrived(page.comments)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                if (gen == generation && videoId == id) error = YouTube.friendlyError(t)
+            } finally {
+                if (gen == generation) loading = false
+            }
         }
     }
 
     fun loadPost(post: CommunityPost) {
+        val gen = ++generation
         this.post = post
         videoId = post.id
         replyingTo = null
         draft = ""
         postError = null
+        posting = false
         comments = emptyList()
         total = post.comments?.let { InnerTube.parseViews(it) }?.takeIf { it >= 0 }?.toInt() ?: -1
         disabled = false
@@ -268,17 +295,21 @@ class CommentsState(private val scope: CoroutineScope) {
         loading = true
         job?.cancel()
         job = scope.launch {
-            runCatching { CommentFeed.postFirst(post) }
-                .onSuccess { page ->
-                    if (videoId != post.id) return@onSuccess
-                    comments = page.comments
-                    if (page.total > 0) total = page.total
-                    disabled = false
-                    next = page.next
-                    arrived(page.comments)
-                }
-                .onFailure { if (videoId == post.id) error = YouTube.friendlyError(it) }
-            loading = false
+            try {
+                val page = CommentFeed.postFirst(post)
+                if (gen != generation || videoId != post.id) return@launch
+                comments = page.comments
+                if (page.total > 0) total = page.total
+                disabled = false
+                next = page.next
+                arrived(page.comments)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                if (gen == generation && videoId == post.id) error = YouTube.friendlyError(t)
+            } finally {
+                if (gen == generation) loading = false
+            }
         }
     }
 
@@ -292,18 +323,24 @@ class CommentsState(private val scope: CoroutineScope) {
         val page = next ?: return
         if (loading) return
         loading = true
+        val gen = generation
+        val forPost = post
         job = scope.launch {
-            runCatching { if (post != null) CommentFeed.postMore(page, post?.id) else CommentFeed.more(page, id) }
-                .onSuccess { more ->
-                    if (videoId != id) return@onSuccess
-
-                    val seen = comments.mapTo(HashSet()) { it.id }
-                    comments = comments + more.comments.filter { seen.add(it.id) }
-                    next = more.next
-                    arrived(more.comments)
-                }
-                .onFailure { if (videoId == id) error = YouTube.friendlyError(it) }
-            loading = false
+            try {
+                val more = if (forPost != null) CommentFeed.postMore(page, forPost.id) else CommentFeed.more(page, id)
+                if (gen != generation || videoId != id) return@launch
+                val seen = comments.mapTo(HashSet()) { it.id }
+                val added = more.comments.filter { seen.add(it.id) }
+                comments = comments + added
+                next = nextPageToken(page, more.next, added.size)
+                arrived(more.comments)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                if (gen == generation && videoId == id) error = YouTube.friendlyError(t)
+            } finally {
+                if (gen == generation) loading = false
+            }
         }
     }
 
@@ -312,12 +349,24 @@ class CommentsState(private val scope: CoroutineScope) {
         val page = comment.repliesToken ?: return
         if (repliesLoading[comment.id] == true || replies.containsKey(comment.id)) return
         repliesLoading[comment.id] = true
+        val gen = generation
+        val forPost = post
         scope.launch {
-            // Post comment threads answer on /browse, video threads on
-            // /next — using the video path for a post returned nothing.
-            runCatching { if (post != null) CommentFeed.postMore(page, post?.id) else CommentFeed.more(page, id) }
-                .onSuccess { if (videoId == id) { replies[comment.id] = it.comments; arrived(it.comments) } }
-            repliesLoading.remove(comment.id)
+            try {
+                // Post comment threads answer on /browse, video threads on
+                // /next — using the video path for a post returned nothing.
+                val result = if (forPost != null) CommentFeed.postMore(page, forPost.id) else CommentFeed.more(page, id)
+                if (gen == generation && videoId == id) {
+                    replies[comment.id] = result.comments
+                    arrived(result.comments)
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                // Replies stay unloaded; tapping again retries.
+            } finally {
+                if (gen == generation) repliesLoading.remove(comment.id)
+            }
         }
     }
 
@@ -351,12 +400,16 @@ class CommentsState(private val scope: CoroutineScope) {
         if (text.isEmpty() || posting) return
         val target = replyingTo
         val threadId = target?.id?.substringBefore('.')
+        val gen = generation
         posting = true
         postError = null
         scope.launch {
             runCatching {
                 if (threadId == null) CommentPosting.comment(id, text) else CommentPosting.reply(id, threadId, text)
             }.onSuccess {
+                // Posted to the previous video: don't insert it (or clear
+                // the draft) in the video now on screen.
+                if (gen != generation || videoId != id) return@onSuccess
                 val profile = Account.profile
                 val mine = Comment(
                     id = "local-${System.nanoTime()}",
@@ -375,8 +428,13 @@ class CommentsState(private val scope: CoroutineScope) {
                 }
                 draft = ""
                 replyingTo = null
-            }.onFailure { postError = it.message ?: "Couldn't post your comment." }
-            posting = false
+            }.onFailure {
+                if (it is kotlinx.coroutines.CancellationException) throw it
+                if (gen == generation && videoId == id) {
+                    postError = it.message ?: "Couldn't post your comment."
+                }
+            }
+            if (gen == generation) posting = false
         }
     }
 }

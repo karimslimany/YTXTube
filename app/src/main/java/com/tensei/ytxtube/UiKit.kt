@@ -681,6 +681,7 @@ fun CommunityCard(post: CommunityPost, modifier: Modifier = Modifier) {
     var expanded by remember(post.id) { mutableStateOf(false) }
     var menuOpen by remember(post.id) { mutableStateOf(false) }
     var showComments by remember(post.id) { mutableStateOf(false) }
+    var viewerOpen by remember(post.id) { mutableStateOf(false) }
     val postUrl = "https://www.youtube.com/post/${post.id}"
 
     Column(
@@ -788,19 +789,40 @@ fun CommunityCard(post: CommunityPost, modifier: Modifier = Modifier) {
             }
         }
 
-        // Edge-to-edge image
+        // Edge-to-edge image. Real post photos open the fullscreen
+        // viewer; video/poll attachments keep opening the post.
         if (!post.image.isNullOrBlank()) {
             Spacer(Modifier.height(10.dp))
-            Thumbnail(
-                post.image,
-                Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(4f / 3f)
-                    .clickable {
-                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(postUrl)))
-                    },
-                radius = 0,
-            )
+            Box {
+                Thumbnail(
+                    post.image,
+                    Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(4f / 3f)
+                        .clickable {
+                            if (post.images.isNotEmpty()) viewerOpen = true
+                            else context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(postUrl)))
+                        },
+                    radius = 0,
+                )
+                if (post.images.size > 1) {
+                    Text(
+                        "1 / ${post.images.size}",
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(10.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(Color.Black.copy(alpha = 0.6f))
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                    )
+                }
+            }
+        }
+        if (viewerOpen && post.images.isNotEmpty()) {
+            PostImageViewer(post.images, initialIndex = 0) { viewerOpen = false }
         }
 
         // Action bar matching 15838.jpeg proportions & sizes

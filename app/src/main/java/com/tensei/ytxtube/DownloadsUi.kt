@@ -449,7 +449,10 @@ private fun DownloadRow(task: DownloadTask, onOpen: (() -> Unit)?) {
 }
 
 private fun statusText(task: DownloadTask): String = when (task.status) {
-    DownloadStatus.Complete -> "Downloaded · ${formatBytes(task.file.length())}"
+    // task.total is set to the finished file's length on completion (and
+    // by the restore scan); reading task.file.length() here was disk IO
+    // on the main thread for every row, every recomposition.
+    DownloadStatus.Complete -> "Downloaded · ${formatBytes(if (task.total > 0) task.total else task.downloaded)}"
     DownloadStatus.Downloading -> "Downloading ${(task.progress * 100).toInt()}%"
     DownloadStatus.Processing -> "Combining video and audio…"
     DownloadStatus.Queued -> "Waiting to download"

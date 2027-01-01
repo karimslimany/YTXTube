@@ -214,22 +214,28 @@ private constructor(
     return withContext(Dispatchers.Main) {
       suspendCancellableCoroutine { cont ->
         if (BuildConfig.DEBUG) Log.d(TAG, "generatePoToken() called")
-        addPoTokenEmitter(identifier, cont)
-        cont.invokeOnCancellation { poTokenContinuations.remove(identifier, cont) }
-        val quotedId = org.json.JSONObject.quote(identifier)
+        // Nonce key per mint: concurrent mints for the same identifier
+        // (or different ones) must not overwrite each other's
+        // continuation, and the JS closure captures the key locally
+        // instead of reading a shared global at callback time, which
+        // could resume the wrong mint with another identifier's token.
+        val key = identifier + "\u0000" + java.util.UUID.randomUUID()
+        addPoTokenEmitter(key, cont)
+        cont.invokeOnCancellation { poTokenContinuations.remove(key, cont) }
+        val quotedKey = org.json.JSONObject.quote(key)
         webView.evaluateJavascript(
-          """try {
-                        identifier = $quotedId
-                        u8Identifier = ${stringToU8(identifier)}
+          """(function(key) {
+                    try {
+                        var u8Identifier = ${stringToU8(identifier)};
                         obtainPoToken(u8Identifier).then(function(poTokenU8) {
-                            poTokenU8String = poTokenU8.join(",")
-                            $JS_INTERFACE.onObtainPoTokenResult(identifier, poTokenU8String)
+                            $JS_INTERFACE.onObtainPoTokenResult(key, poTokenU8.join(","));
                         }).catch(function(error) {
-                            $JS_INTERFACE.onObtainPoTokenError(identifier, error + "\n" + (error.stack || ''))
-                        })
+                            $JS_INTERFACE.onObtainPoTokenError(key, error + "\n" + (error.stack || ''));
+                        });
                     } catch (error) {
-                        $JS_INTERFACE.onObtainPoTokenError(identifier, error + "\n" + error.stack)
-                    }""",
+                        $JS_INTERFACE.onObtainPoTokenError(key, error + "\n" + error.stack);
+                    }
+                  })($quotedKey)""",
           null
         )
       }

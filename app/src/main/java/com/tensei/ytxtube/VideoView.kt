@@ -96,6 +96,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -224,6 +225,21 @@ fun VideoContent(
     val context = LocalContext.current
     val audioManager = remember(context) { context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager }
     val activity = context as? Activity
+    // The fullscreen brightness swipe overrides the window brightness; hand
+    // it back to the system (-1f) when fullscreen ends or this leaves
+    // composition, instead of leaving the whole app at that brightness.
+    DisposableEffect(fullscreen, activity) {
+        onDispose {
+            if (fullscreen && activity != null) {
+                val window = activity.window
+                val attrs = window.attributes
+                if (attrs.screenBrightness >= 0f) {
+                    attrs.screenBrightness = -1f
+                    window.attributes = attrs
+                }
+            }
+        }
+    }
     var gestureHud by remember { mutableStateOf<Pair<ImageVector, Pair<String, Float>>?>(null) }
 
     LaunchedEffect(gestureHud) {
@@ -1795,6 +1811,19 @@ private fun Scrubber(
 ) {
     var dragFraction by remember { mutableStateOf<Float?>(null) }
     val currentPositionMs by rememberUpdatedState(positionMs)
+    // Duration (live streams grow it every second) and the callbacks are read
+    // through updated state so the gesture detector below does not restart —
+    // and kill an in-progress drag — on every duration change.
+    val currentDurationMs by rememberUpdatedState(durationMs)
+    val currentOnPreview by rememberUpdatedState(onPreview)
+    val currentOnSeek by rememberUpdatedState(onSeek)
+    val currentOnDraggingChanged by rememberUpdatedState(onDraggingChanged)
+    val currentDragging by rememberUpdatedState(dragFraction != null)
+    // Leaving composition mid-drag (controls hidden, fullscreen exit) must
+    // not leave the player stuck in scrub-dragging state.
+    DisposableEffect(Unit) {
+        onDispose { if (currentDragging) currentOnDraggingChanged(false) }
+    }
     val duration = durationMs.coerceAtLeast(1L)
     val playedFraction = dragFraction ?: (positionMs.toFloat() / duration).coerceIn(0f, 1f)
     val bufferedFraction = (bufferedMs.toFloat() / duration).coerceIn(0f, 1f)
@@ -1813,52 +1842,67 @@ private fun Scrubber(
         modifier = modifier
             .fillMaxWidth()
             .height(touchHeight)
-            .pointerInput(enabled, durationMs, relativeDrag, tapToSeek, edgeToEdge, trackHeight) {
-                if (!enabled || durationMs <= 0) return@pointerInput
+            // Only the zero/non-zero duration transition is a key: restarting
+            // on every duration value would cancel a drag on live streams,
+            // but a scrubber that started with no duration must wake up once
+            // one is known. The value itself is read via currentDurationMs.
+            .pointerInput(enabled, durationMs > 0, relativeDrag, tapToSeek, edgeToEdge, trackHeight) {
+                if (!enabled || currentDurationMs <= 0) return@pointerInput
                 val slop = viewConfiguration.touchSlop * 0.35f
                 val endInset = if (edgeToEdge) 0f else (trackHeight / 2).toPx()
-                awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false)
-                    down.consume()
-                    val width = (size.width - endInset * 2f).coerceAtLeast(1f)
-                    var fraction = (currentPositionMs.toFloat() / duration).coerceIn(0f, 1f)
-                    var dragged = false
-                    var slopAccum = Offset.Zero
-                    while (true) {
-                        val event = awaitPointerEvent()
-                        val change = event.changes.firstOrNull { it.id == down.id } ?: run {
-                            if (dragged) onDraggingChanged(false)
-                            break
-                        }
-                        if (!change.pressed) {
-                            if (dragged) onSeek((fraction * durationMs).toLong())
-                            else if (tapToSeek) {
-                                val x = (change.position.x - endInset).coerceIn(0f, width)
-                                onSeek((x / width * durationMs).toLong())
+                try {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        down.consume()
+                        val width = (size.width - endInset * 2f).coerceAtLeast(1f)
+                        var fraction = (currentPositionMs.toFloat() / currentDurationMs.coerceAtLeast(1L)).coerceIn(0f, 1f)
+                        var dragged = false
+                        var slopAccum = Offset.Zero
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: run {
+                                if (dragged) currentOnDraggingChanged(false)
+                                break
                             }
-                            dragFraction = null
-                            if (dragged) onDraggingChanged(false)
-                            break
-                        }
-                        val delta = change.positionChange()
-                        if (!dragged) {
-                            slopAccum += delta
-                            if (slopAccum.getDistance() < slop) continue
-                            dragged = true
-                            onDraggingChanged(true)
-                            fraction = (currentPositionMs.toFloat() / duration).coerceIn(0f, 1f)
-                            dragFraction = fraction
-                            onPreview((fraction * durationMs).toLong())
-                        } else {
-                            fraction = if (relativeDrag) {
-                                (fraction + delta.x / width).coerceIn(0f, 1f)
+                            if (!change.pressed) {
+                                if (dragged) currentOnSeek((fraction * currentDurationMs).toLong())
+                                else if (tapToSeek) {
+                                    val x = (change.position.x - endInset).coerceIn(0f, width)
+                                    currentOnSeek((x / width * currentDurationMs).toLong())
+                                }
+                                dragFraction = null
+                                if (dragged) currentOnDraggingChanged(false)
+                                break
+                            }
+                            val delta = change.positionChange()
+                            if (!dragged) {
+                                slopAccum += delta
+                                if (slopAccum.getDistance() < slop) continue
+                                dragged = true
+                                currentOnDraggingChanged(true)
+                                fraction = (currentPositionMs.toFloat() / currentDurationMs.coerceAtLeast(1L)).coerceIn(0f, 1f)
+                                dragFraction = fraction
+                                currentOnPreview((fraction * currentDurationMs).toLong())
                             } else {
-                                ((change.position.x - endInset) / width).coerceIn(0f, 1f)
+                                fraction = if (relativeDrag) {
+                                    (fraction + delta.x / width).coerceIn(0f, 1f)
+                                } else {
+                                    ((change.position.x - endInset) / width).coerceIn(0f, 1f)
+                                }
+                                dragFraction = fraction
+                                currentOnPreview((fraction * currentDurationMs).toLong())
                             }
-                            dragFraction = fraction
-                            onPreview((fraction * durationMs).toLong())
+                            change.consume()
                         }
-                        change.consume()
+                    }
+                } finally {
+                    // Detector cancelled/restarted mid-drag (enabled toggled,
+                    // leaving composition): clear the drag instead of leaving
+                    // the player in scrub-dragging state. Normal drag end has
+                    // already nulled dragFraction, so this is a no-op then.
+                    if (dragFraction != null) {
+                        dragFraction = null
+                        currentOnDraggingChanged(false)
                     }
                 }
             },

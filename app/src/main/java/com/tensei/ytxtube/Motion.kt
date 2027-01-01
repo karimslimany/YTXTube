@@ -48,13 +48,28 @@ object Motion {
 }
 
 
+/**
+ * Process-wide cache for the system animator-scale setting: it is a
+ * global value, so reading it through the content resolver once per
+ * composable instance (every pressable, flourish, header…) was pure
+ * binder-IPC waste. The first caller fills it; PowerSaver stays a
+ * live state read below, so saver toggles still recompose callers.
+ */
+private object ReducedMotionCache {
+    var systemReduced by mutableStateOf<Boolean?>(null)
+}
+
 @Composable
 fun rememberReducedMotion(): Boolean {
     val context = LocalContext.current
-    val systemReduced = remember(context) {
-        runCatching {
+    val systemReduced = ReducedMotionCache.systemReduced ?: run {
+        val computed = runCatching {
             Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
         }.getOrDefault(1f) == 0f
+        // Fill the singleton during this first composition so every
+        // later caller in the same pass hits the cache, not the IPC.
+        ReducedMotionCache.systemReduced = computed
+        computed
     }
     // Battery/heat saver also calms animations down.
     return systemReduced || PowerSaver.active

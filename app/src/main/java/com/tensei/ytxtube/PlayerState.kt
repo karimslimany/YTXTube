@@ -440,6 +440,12 @@ class PlayerState(private val scope: CoroutineScope) {
         inWatchLater = false
         audioOptions = emptyList()
         captionText = null
+        // Captions from the previous video must never leak into this one:
+        // activeCues drive captionText in syncFromPlayer, and a stale
+        // loadedSubtitleUrl would suppress re-fetching the same track.
+        activeCues = emptyList()
+        loadedSubtitleUrl = null
+        subtitleFetchJob?.cancel()
         speedPanelOpen = false
         videoZoom = 1f
         portraitFullscreen = false
@@ -497,6 +503,10 @@ class PlayerState(private val scope: CoroutineScope) {
                 if (!d.playable) error = "No playable stream was found for this video."
                 else if (startPlayback) startPlayback(d.item)
 
+                // Related fallback (up to 7 /next rounds) must not block
+                // playback: fetch it async and merge, guarded by video id,
+                // like the dislikes fetch below.
+                loadFallbackRelated(item.id, d.item.title)
                 scope.launch(kotlinx.coroutines.Dispatchers.IO) {
                     val dislikes = fetchDislikeCount(item.id)
                     if (dislikes >= 0) {
@@ -679,6 +689,26 @@ class PlayerState(private val scope: CoroutineScope) {
         uploaded = null,
     ).also { known[media.mediaId] = it }
 
+    /** Async related-fallback merge; no-op when extractor related is full. */
+    private fun loadFallbackRelated(itemId: String, title: String) {
+        if ((details?.related?.size ?: 0) >= 80) return
+        scope.launch(Dispatchers.IO) {
+            val extra = runCatching { YouTube.fallbackRelated(itemId, title) }
+                .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+                .getOrDefault(emptyList())
+            if (extra.isEmpty()) return@launch
+            withContext(Dispatchers.Main) {
+                if (current?.id != itemId) return@withContext
+                val d = details?.takeIf { it.item.id == itemId } ?: return@withContext
+                val merged = mergeRelated(d.related, extra, itemId)
+                if (merged.size != d.related.size) {
+                    details = d.copy(related = merged)
+                    merged.forEach { known[it.id] = it }
+                }
+            }
+        }
+    }
+
     private fun autoPlayNext() {
         val curr = current ?: return
         val currId = curr.id
@@ -699,7 +729,14 @@ class PlayerState(private val scope: CoroutineScope) {
             if (isMusicMode) openMusic(next, expand = expanded) else open(next, expand = expanded)
         } else {
             scope.launch {
-                runCatching { YouTube.details(currId) }
+                // details() no longer blocks on the related fallback, so
+                // fetch it here when the extractor list alone is thin.
+                runCatching {
+                    val d = YouTube.details(currId)
+                    if (d.related.size >= 80) d
+                    else d.copy(related = mergeRelated(d.related, YouTube.fallbackRelated(currId, d.item.title), currId))
+                }
+                    .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
                     .onSuccess { d ->
                         if (current?.id != currId) return@onSuccess
                         val list = d.related.filter { it.id != currId }
@@ -1009,13 +1046,21 @@ class PlayerState(private val scope: CoroutineScope) {
                 ?: CaptionTracks.get(videoId)?.firstOrNull { it.languageTag == code }?.url
         }
 
+        if (url == null) {
+            // No track for this language/video: drop any cues still loaded
+            // from a previous video or language instead of showing them.
+            activeCues = emptyList()
+            loadedSubtitleUrl = null
+            captionText = null
+            return
+        }
         // Skip re-fetching the same VTT: this is called from several paths
         // per video open, and cancellation doesn't stop the blocking fetch.
-        if (url != null && !(url == loadedSubtitleUrl && activeCues.isNotEmpty())) {
+        if (!(url == loadedSubtitleUrl && activeCues.isNotEmpty())) {
             subtitleFetchJob = scope.launch(Dispatchers.IO) {
                 val cues = SubtitleParser.fetchAndParse(url)
                 withContext(Dispatchers.Main) {
-                    if (current?.id != videoId) return@withContext
+                    if (current?.id != videoId || selectedSubtitleLanguage != code) return@withContext
                     loadedSubtitleUrl = url
                     activeCues = cues
                     val pos = controller?.currentPosition ?: 0L
@@ -1260,7 +1305,13 @@ class PlayerState(private val scope: CoroutineScope) {
         )
         current = item
         loadJob = scope.launch {
-            runCatching { YouTube.details(item.id) }.onSuccess { details = it; current = it.item; refreshTracks() }
+            runCatching { YouTube.details(item.id) }
+                .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+                .onSuccess {
+                    if (current?.id != item.id) return@onSuccess
+                    details = it; current = it.item; refreshTracks()
+                    loadFallbackRelated(item.id, it.item.title)
+                }
         }
     }
 
@@ -1333,6 +1384,8 @@ class PlayerState(private val scope: CoroutineScope) {
             } else {
                 captionText = null
                 activeCues = emptyList()
+                loadedSubtitleUrl = null
+                subtitleFetchJob?.cancel()
             }
         }
 
@@ -1340,9 +1393,9 @@ class PlayerState(private val scope: CoroutineScope) {
             val text = cueGroup.cues
                 .mapNotNull { cue -> cue.text?.toString()?.takeIf { it.isNotBlank() } }
                 .joinToString("\n")
-            if (text.isNotBlank()) {
-                captionText = text
-            }
+            // A blank cue group means the line ended: clear instead of
+            // leaving the previous line stuck on screen.
+            captionText = text.ifBlank { null }
         }
 
         override fun onVideoSizeChanged(videoSize: VideoSize) = takeVideoSize(videoSize)

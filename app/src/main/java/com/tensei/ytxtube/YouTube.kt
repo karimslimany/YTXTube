@@ -113,6 +113,9 @@ data class CommunityPost(
     val likeFeedbackToken: String? = null,
     val dislikeFeedbackToken: String? = null,
     val removeFeedbackToken: String? = null,
+    /** All real post images (backstage/multi), largest thumbnail each;
+     *  empty for video/poll attachments, which are not openable photos. */
+    val images: List<String> = emptyList(),
 )
 
 @Immutable
@@ -428,10 +431,13 @@ object YouTube {
             }.orEmpty(),
             likes = info.likeCount,
             subscribers = info.uploaderSubscriberCount,
-            related = info.relatedItems.filterIsInstance<StreamInfoItem>().mapNotNull { it.toVideoItem() }.let { list ->
-                if (list.size >= 80) list
-                else (list + fetchFallbackRelated(id, info.name)).distinctBy { it.id }.filter { it.id != id }
-            },
+            // Extractor related only: the /next fallback (up to 7 rounds)
+            // used to block playback start. Callers merge fallbackRelated()
+            // asynchronously when this list is thin (<80).
+            related = mergeRelated(
+                info.relatedItems.filterIsInstance<StreamInfoItem>().mapNotNull { it.toVideoItem() },
+                emptyList(), id,
+            ),
             playable = picked.isPlayable,
             quality = picked.playedHeight?.let { "${it}p${if (picked.hdr) " HDR" else ""}" }
                 ?: if (isLive) "Live" else null,
@@ -441,6 +447,10 @@ object YouTube {
                 ?.takeIf { it.width > 0 && it.height > 0 }?.let { it.width.toFloat() / it.height },
         )
     }
+
+    /** Related fallback via /next continuations; call off the playback path. */
+    suspend fun fallbackRelated(id: String, title: String): List<VideoItem> =
+        withContext(Dispatchers.IO) { fetchFallbackRelated(id, title) }
 
     private suspend fun fetchFallbackRelated(id: String, title: String): List<VideoItem> {
         val parsed = runCatching {
@@ -650,6 +660,10 @@ object YouTube {
 
 
 
+/** Related merge: existing order first, no duplicates, never the video itself. */
+internal fun mergeRelated(existing: List<VideoItem>, extra: List<VideoItem>, selfId: String): List<VideoItem> =
+    (existing + extra).distinctBy { it.id }.filter { it.id != selfId }
+
 object StreamCache {
     private const val MAX_AGE_MS = 30 * 60 * 1000L // stream URLs are IP-bound and expire; 4h cache caused frequent 403s
     private class Entry(val info: StreamInfo, val loadedAt: Long)
@@ -681,7 +695,7 @@ object StreamCache {
                     entries.put(id, Entry(it, System.currentTimeMillis()))
                     Net.noteMediaHost(StreamSelection.pick(it).let { p -> (p.video ?: p.muxed)?.content })
                     CaptionTracks.put(id, CaptionTracks.fromStreamInfo(it))
-                    if (it.subtitles.isEmpty()) runCatching { CaptionTracks.load(id) }
+                    if (it.subtitles.isEmpty()) loadCaptionTracksAsync(id)
                 }
             } catch (t: Throwable) {
                 if (t is org.schabi.newpipe.extractor.exceptions.SignInConfirmNotBotException) {
@@ -691,7 +705,7 @@ object StreamCache {
                         entries.put(id, Entry(it, System.currentTimeMillis()))
                         Net.noteMediaHost(StreamSelection.pick(it).let { p -> (p.video ?: p.muxed)?.content })
                         CaptionTracks.put(id, CaptionTracks.fromStreamInfo(it))
-                        if (it.subtitles.isEmpty()) runCatching { CaptionTracks.load(id) }
+                        if (it.subtitles.isEmpty()) loadCaptionTracksAsync(id)
                     }
                 } else throw t
             }
@@ -712,6 +726,25 @@ object StreamCache {
         }
     }
 
+
+    private val captionLoadsInFlight = ConcurrentHashMap.newKeySet<String>()
+
+    /**
+     * Caption-track fallback is fire-and-forget: it runs after the stream
+     * is cached and must not block getOrLoad waiters (playback start) on
+     * an extra player-response fetch. The captions sheet also loads on
+     * demand, so a still-running prefetch loses nothing.
+     */
+    private fun loadCaptionTracksAsync(id: String) {
+        if (!captionLoadsInFlight.add(id)) return
+        prefetcher.execute {
+            try {
+                runCatching { CaptionTracks.load(id) }
+            } finally {
+                captionLoadsInFlight.remove(id)
+            }
+        }
+    }
 
     /**
      * Shorts and the next-up queue can resolve several videos at once; a single prefetch thread
@@ -1376,6 +1409,33 @@ fun sharpenChannelAvatarUrl(url: String, minEdgePx: Int): String {
     val ceiling = if ("/ytc/" in normalized) 96 else 800
     val edge = minOf(minEdgePx, ceiling).coerceAtLeast(current)
     return normalized.replace(AVATAR_EDGE_REPLACE, "=s$edge")
+}
+
+private val POST_IMAGE_WH = Regex("=w(\\d+)-h(\\d+)")
+private val POST_IMAGE_S = Regex("=s(\\d+)(?=[-?]|$)")
+
+/**
+ * Largest useful variant of a post photo URL for the fullscreen viewer.
+ * Google image URLs carry the served size in the path (=w640-h480 / =s640);
+ * scale both edges proportionally up to a 2048px long edge, preserving any
+ * trailing crop/format params. Non-Google URLs are returned unchanged.
+ */
+fun fullSizePostImageUrl(url: String): String {
+    if ("googleusercontent.com" !in url && "ggpht.com" !in url) return url
+    POST_IMAGE_WH.find(url)?.let { m ->
+        val w = m.groupValues[1].toIntOrNull() ?: return url
+        val h = m.groupValues[2].toIntOrNull() ?: return url
+        val longEdge = maxOf(w, h)
+        if (longEdge <= 0 || longEdge >= 2048) return url
+        val scale = 2048f / longEdge
+        return url.replaceRange(m.range, "=w${(w * scale).toInt()}-h${(h * scale).toInt()}")
+    }
+    POST_IMAGE_S.find(url)?.let { m ->
+        val edge = m.groupValues[1].toIntOrNull() ?: return url
+        if (edge <= 0 || edge >= 2048) return url
+        return url.replaceRange(m.range, "=s2048")
+    }
+    return url
 }
 
 internal fun upscaleGgphtThumbnail(url: String, targetWidth: Int): String {

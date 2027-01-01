@@ -4,35 +4,54 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import java.security.InvalidKeyException
 import java.security.KeyStore
+import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
-
-
-
-
-
 class SecureStore(context: Context, name: String) {
     private val prefs = context.getSharedPreferences(name, Context.MODE_PRIVATE)
 
-    fun put(key: String, value: String?, commit: Boolean = false) {
+    /**
+     * Stores [value] encrypted, or removes the key when null. Returns
+     * whether the value was actually persisted (commit result when
+     * [commit], otherwise true once queued); callers that care can check,
+     * existing callers may ignore it. A KeyStore failure must not crash
+     * sign-in/out on the main thread, so failures return false.
+     */
+    fun put(key: String, value: String?, commit: Boolean = false): Boolean {
         if (value == null) {
-            prefs.edit().remove(key).also { if (commit) it.commit() else it.apply() }
-            return
+            val editor = prefs.edit().remove(key)
+            return if (commit) editor.commit() else { editor.apply(); true }
         }
-        // A KeyStore failure must not crash sign-in/out on the main thread.
-        runCatching {
-            val cipher = Cipher.getInstance(TRANSFORMATION)
-            cipher.init(Cipher.ENCRYPT_MODE, secretKey())
-            val sealed = cipher.iv + cipher.doFinal(value.toByteArray(Charsets.UTF_8))
-            prefs.edit().putString(key, Base64.encodeToString(sealed, Base64.NO_WRAP))
-                .also { if (commit) it.commit() else it.apply() }
+        return try {
+            encryptAndStore(key, value, commit)
+        } catch (_: InvalidKeyException) {
+            // Key invalidated (lock-screen/biometric change, keystore
+            // reset): every value under the alias is unreadable. Delete
+            // alias + this value, regenerate once, and retry the write.
+            regenerateAlias()
+            prefs.edit().remove(key).apply()
+            runCatching { encryptAndStore(key, value, commit) }.getOrDefault(false)
+        } catch (_: AEADBadTagException) {
+            regenerateAlias()
+            prefs.edit().remove(key).apply()
+            runCatching { encryptAndStore(key, value, commit) }.getOrDefault(false)
+        } catch (_: Throwable) {
+            false
         }
     }
 
+    private fun encryptAndStore(key: String, value: String, commit: Boolean): Boolean {
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.ENCRYPT_MODE, secretKey())
+        val sealed = cipher.iv + cipher.doFinal(value.toByteArray(Charsets.UTF_8))
+        val editor = prefs.edit().putString(key, Base64.encodeToString(sealed, Base64.NO_WRAP))
+        return if (commit) editor.commit() else { editor.apply(); true }
+    }
 
     fun get(key: String): String? {
         val stored = runCatching { prefs.getString(key, null) }.getOrNull() ?: return null
@@ -45,8 +64,19 @@ class SecureStore(context: Context, name: String) {
             val cipher = Cipher.getInstance(TRANSFORMATION)
             cipher.init(Cipher.DECRYPT_MODE, secretKey(), GCMParameterSpec(128, sealed, 0, IV_BYTES))
             String(cipher.doFinal(sealed, IV_BYTES, sealed.size - IV_BYTES), Charsets.UTF_8)
-        } catch (_: javax.crypto.AEADBadTagException) {
+        } catch (_: AEADBadTagException) {
+            // Value no longer decrypts under the alias (key rotated/reset
+            // or value corrupted): drop the value, and the first time per
+            // process also delete + regenerate the alias so later writes
+            // start from a known-good key. Once per process only — all
+            // stores share the alias, and deleting it again for every
+            // stale value would destroy values written after regeneration.
             prefs.edit().remove(key).apply()
+            regenerateAliasOncePerProcess()
+            null
+        } catch (_: InvalidKeyException) {
+            prefs.edit().remove(key).apply()
+            regenerateAliasOncePerProcess()
             null
         } catch (_: IllegalArgumentException) {
             prefs.edit().remove(key).apply()
@@ -62,17 +92,18 @@ class SecureStore(context: Context, name: String) {
 
     fun clear() = prefs.edit().clear().apply()
 
-    @Volatile private var cachedKey: SecretKey? = null
-
-    @Synchronized
-    private fun secretKey(): SecretKey {
+    private fun secretKey(): SecretKey = synchronized(aliasLock) {
         cachedKey?.let { return it }
         val keyStore = KeyStore.getInstance(KEYSTORE).apply { load(null) }
         (keyStore.getEntry(ALIAS, null) as? KeyStore.SecretKeyEntry)?.let {
             cachedKey = it.secretKey
             return it.secretKey
         }
-        return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE).apply {
+        generateKey().also { cachedKey = it }
+    }
+
+    private fun generateKey(): SecretKey =
+        KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE).apply {
             init(
                 KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
                     .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
@@ -80,14 +111,39 @@ class SecureStore(context: Context, name: String) {
                     .setKeySize(256)
                     .build(),
             )
-        }.generateKey().also { cachedKey = it }
+        }.generateKey()
+
+    /** Deletes the alias and immediately regenerates a fresh key. */
+    private fun regenerateAlias() {
+        synchronized(aliasLock) {
+            runCatching {
+                val keyStore = KeyStore.getInstance(KEYSTORE).apply { load(null) }
+                if (keyStore.containsAlias(ALIAS)) keyStore.deleteEntry(ALIAS)
+            }
+            cachedKey = null
+            runCatching { cachedKey = generateKey() }
+        }
+    }
+
+    private fun regenerateAliasOncePerProcess() {
+        synchronized(aliasLock) {
+            if (aliasRegenerated) return
+            aliasRegenerated = true
+        }
+        regenerateAlias()
     }
 
     private companion object {
         const val KEYSTORE = "AndroidKeyStore"
         // Legacy keystore alias, kept so existing signed-in sessions survive the rebrand.
-    const val ALIAS = "flashtube_account"
+        const val ALIAS = "flashtube_account"
         const val TRANSFORMATION = "AES/GCM/NoPadding"
         const val IV_BYTES = 12
+
+        // The alias (and cached key) are shared by every SecureStore
+        // instance/prefs file, so they live process-wide, not per store.
+        @Volatile private var cachedKey: SecretKey? = null
+        private val aliasLock = Any()
+        private var aliasRegenerated = false
     }
 }

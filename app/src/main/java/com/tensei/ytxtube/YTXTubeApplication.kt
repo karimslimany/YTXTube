@@ -61,7 +61,8 @@ class YTXTubeApplication : Application(), ImageLoaderFactory {
         YoutubeStreamExtractor.setFetchIosClient(true)
         HdrItags.install()
         ThemeSettings.init(this)
-        HdrSupport.init(this)
+        // HdrSupport.init enumerates every codec; it runs on the bg-init
+        // thread below instead of blocking cold start here.
         QualityPreference.init(this)
         PlaybackSpeed.init(this)
         PlaybackPresets.init(this)
@@ -85,6 +86,15 @@ class YTXTubeApplication : Application(), ImageLoaderFactory {
         // thread. Each is idempotent and first use happens well after start.
         Thread({
             android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
+            runCatching {
+                HdrSupport.init(this)
+                // QualityPreference.init already ran on the main thread, where
+                // its HDR default read HdrSupport.isSupported as false.
+                // Re-reading it now picks up the detected support; every
+                // QualityPreference setter persists to prefs first, so this
+                // re-read cannot lose a change made in the meantime.
+                QualityPreference.init(this)
+            }
             runCatching { NewVideoAlerts.init(this) }
             runCatching { SponsorBlock.init(this) }
             runCatching { SearchHistory.init(this) }

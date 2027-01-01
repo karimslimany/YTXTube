@@ -107,13 +107,34 @@ object ShortsResume {
                 trim(entries)
             }
         }
-        persist(context, force)
+        // Clearing (finished/live/too early) always persists at once:
+        // a throttled write lost to process death would resurrect a
+        // finished Short's near-end position on the next launch.
+        persist(context, force || resume == null)
     }
 
-    /** Saved resume position for a Short, or null to start at 0. */
-    fun positionFor(context: Context, videoId: String): Long? {
+    /**
+     * Saved resume position for a Short, or null to start at 0.
+     * The stored value is re-checked against [resumeDecision] with
+     * the duration/live state known now: at save time the duration
+     * may have been unknown (0), so a near-end position could slip
+     * in, and a stale entry must not resume a live stream. An entry
+     * the decision now rejects is cleared (and persisted) here.
+     */
+    fun positionFor(
+        context: Context,
+        videoId: String,
+        durationMs: Long = 0L,
+        isLive: Boolean = false,
+    ): Long? {
         if (videoId.isBlank()) return null
         init(context)
-        return synchronized(entries) { entries[videoId]?.first }
+        val stored = synchronized(entries) { entries[videoId]?.first } ?: return null
+        val decision = resumeDecision(stored, durationMs, isLive)
+        if (decision == null) {
+            synchronized(entries) { entries.remove(videoId) }
+            persist(context, force = true)
+        }
+        return decision
     }
 }

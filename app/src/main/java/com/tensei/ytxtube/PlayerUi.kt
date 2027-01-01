@@ -225,22 +225,28 @@ fun PlayerScreen(
         }
     }
     val ambientColor by animateColorAsState(dominantColor, tween(600), label = "ambient")
-    // No infinite redraw while paused.
-    val ambientDrift = if (GlassQuality.effectsSupported && state.isPlaying) {
-        val ambientMotion = androidx.compose.animation.core.rememberInfiniteTransition(label = "ambientDrift")
-        val drift by ambientMotion.animateFloat(
-            initialValue = 0f,
-            targetValue = 1f,
-            animationSpec = androidx.compose.animation.core.infiniteRepeatable(
-                animation = tween(14_000, easing = androidx.compose.animation.core.LinearEasing),
-                repeatMode = androidx.compose.animation.core.RepeatMode.Reverse,
-            ),
-            label = "ambientDriftValue",
-        )
-        drift
-    } else {
-        0.5f
-    }
+    // No infinite redraw while paused. The drift is quantized to 0.02 steps
+    // and only read inside drawBehind below, so the full-screen gradients
+    // redraw a few times a second instead of every frame (and reading the
+    // raw animation value here no longer recomposes the whole screen).
+    val ambientDriftState: androidx.compose.runtime.State<Float> =
+        if (GlassQuality.effectsSupported && state.isPlaying) {
+            val ambientMotion = androidx.compose.animation.core.rememberInfiniteTransition(label = "ambientDrift")
+            val drift = ambientMotion.animateFloat(
+                initialValue = 0f,
+                targetValue = 1f,
+                animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+                    animation = tween(14_000, easing = androidx.compose.animation.core.LinearEasing),
+                    repeatMode = androidx.compose.animation.core.RepeatMode.Reverse,
+                ),
+                label = "ambientDriftValue",
+            )
+            remember(drift) {
+                derivedStateOf { (drift.value * 50f).toInt().coerceIn(0, 50) / 50f }
+            }
+        } else {
+            remember { mutableStateOf(0.5f) }
+        }
 
     val isDark = isDarkTheme()
     val isAmoled = ThemeSettings.mode == "amoled"
@@ -277,6 +283,7 @@ fun PlayerScreen(
                 // AMOLED is meant to be pure black. The drifting status-bar/player glow
                 // is a normal-theme effect only; low-end devices skip it to keep playback smooth.
                 if (isAmoled || !GlassQuality.effectsSupported || state.isMusicMode || size.width < 10f || size.height < 10f) return@drawBehind
+                val ambientDrift = ambientDriftState.value
                 val topStrength = if (isAmoled) 0.40f else if (isDark) 0.35f else 0.22f
                 val bodyStrength = if (isAmoled) 0.30f else if (isDark) 0.26f else 0.16f
                 val aspect = state.stageAspect.coerceAtLeast(0.5f)

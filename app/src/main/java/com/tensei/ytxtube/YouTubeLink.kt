@@ -9,6 +9,19 @@ internal data class YouTubeLinkTarget(
     val channelUrl: String? = null,
 )
 
+// The (?![\w-]) boundary stops a 12+ char id from matching its first 11
+// chars and silently opening a different video.
+internal val YouTubeUrlRegex = Regex(
+    """(?i)\b(?:https?://|vnd\.youtube:(?://)?)?(?:(?:www\.|m\.|music\.)?youtube\.com/(?:watch\?(?:.*&)?v=|shorts/|live/|embed/|v/)|youtu\.be/)([\w-]{11})(?![\w-])""",
+)
+internal val VideoIdRegex = Regex("""^[\w-]{11}$""")
+
+// Bare protocol forms: vnd.youtube:<id> and vnd.youtube://<id>
+// (the //www.youtube.com/watch?v=<id> form is covered by YouTubeUrlRegex).
+private val VndYouTubeRegex = Regex(
+    """(?i)\bvnd\.youtube:(?://)?(?:shorts/)?([\w-]{11})(?![\w-])""",
+)
+
 internal fun parseIncomingIntent(intent: Intent?): YouTubeLinkTarget? {
     if (intent == null) return null
     val raw = when (intent.action) {
@@ -21,14 +34,17 @@ internal fun parseIncomingIntent(intent: Intent?): YouTubeLinkTarget? {
 
 internal fun parseYouTubeLink(text: String): YouTubeLinkTarget? {
     if (text.isBlank()) return null
-    val urlRegex = MainActivity.YOUTUBE_URL_REGEX
-    val match = urlRegex.find(text)
+    val match = YouTubeUrlRegex.find(text)
     if (match != null) {
         val videoId = match.groupValues[1]
         val isShort = match.value.contains("/shorts/", ignoreCase = true)
         return YouTubeLinkTarget(videoId, isShort)
     }
-    if (text.matches(MainActivity.VIDEO_ID_REGEX)) {
+    VndYouTubeRegex.find(text)?.let { vnd ->
+        val isShort = vnd.value.contains("shorts/", ignoreCase = true)
+        return YouTubeLinkTarget(vnd.groupValues[1], isShort)
+    }
+    if (text.matches(VideoIdRegex)) {
         return YouTubeLinkTarget(text, false)
     }
     // Playlist / channel / handle links (YouTube and YouTube Music).

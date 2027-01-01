@@ -26,10 +26,6 @@ object PlayerFallback {
     private val VIDEO_ID_REGEX = Regex("^[A-Za-z0-9_-]{11}$")
     private val WATCH_V_REGEX = Regex("""[?&]v=([A-Za-z0-9_-]{11})""")
     private val WATCH_PATH_REGEX = Regex("""/(?:shorts|embed|live)/([A-Za-z0-9_-]{11})""")
-    private val PLAYER_RESP_REGEX = Regex(
-        """(var\s+ytInitialPlayerResponse\s*=\s*|\bwindow\["ytInitialPlayerResponse"]\s*=\s*|\bytInitialPlayerResponse\s*=\s*)(\{.+?\});""",
-        RegexOption.DOT_MATCHES_ALL,
-    )
 
     private val cache = android.util.LruCache<String, Cached>(MAX_CACHE_ENTRIES)
 
@@ -71,17 +67,43 @@ object PlayerFallback {
             "/reel" in url -> JSONObject().put("playerResponse", answer).toString()
             "/watch" in url -> {
                 val safeJson = answer.toString().replace("</", "<\\/")
-                if ("ytInitialPlayerResponse" in responseText) {
-                    responseText.replace(PLAYER_RESP_REGEX) { "var ytInitialPlayerResponse = $safeJson;" }
-                } else {
-                    "<!DOCTYPE html><html><head><script>var ytInitialPlayerResponse = $safeJson;</script></head><body></body></html>"
-                }
+                // Balanced-brace scan, not a non-greedy regex: the old
+                // `\{.+?\});` stopped at the first `});` inside the nested
+                // player response and left the rest of the object dangling.
+                replaceInitialPlayerResponse(responseText, safeJson)
+                    ?: if ("ytInitialPlayerResponse" in responseText) {
+                        // Assignment present but its object could not be
+                        // scanned; serve the page untouched rather than
+                        // corrupting it with a partial replacement.
+                        responseText
+                    } else {
+                        "<!DOCTYPE html><html><head><script>var ytInitialPlayerResponse = $safeJson;</script></head><body></body></html>"
+                    }
             }
             else -> answer.toString()
         }
     }
 
+    // One in-flight fetch per video: concurrent callers (player request,
+    // caption rescue) for the same blocked video share the result instead
+    // of each running the sequential client ladder.
+    private val inFlightLocks = java.util.concurrent.ConcurrentHashMap<String, Any>()
+
     private fun fetchFallback(videoId: String): JSONObject? {
+        val lock = inFlightLocks.computeIfAbsent(videoId) { Any() }
+        try {
+            synchronized(lock) {
+                // The caller ahead of us may have just populated the cache.
+                val cached = cache.get(videoId)
+                if (cached != null && System.currentTimeMillis() - cached.at < CACHE_MS) return cached.answer
+                return fetchFallbackLocked(videoId)
+            }
+        } finally {
+            inFlightLocks.remove(videoId, lock)
+        }
+    }
+
+    private fun fetchFallbackLocked(videoId: String): JSONObject? {
         val failedAt = failures.get(videoId)
         if (failedAt != null && System.currentTimeMillis() - failedAt < FAILURE_CACHE_MS) return null
 
@@ -271,4 +293,59 @@ object PlayerFallback {
             return JSONObject(text)
         }
     }
+}
+
+private val PLAYER_RESP_ASSIGN_REGEX = Regex(
+    """(var\s+ytInitialPlayerResponse\s*=\s*|window\["ytInitialPlayerResponse"]\s*=\s*|window\.ytInitialPlayerResponse\s*=\s*|(?<![\w$.])ytInitialPlayerResponse\s*=\s*)""",
+)
+
+/**
+ * End index (exclusive) of the JSON object starting at [start] in [text],
+ * scanning balanced braces while ignoring braces inside strings (and
+ * escaped quotes inside them). -1 when [start] is not an opening brace or
+ * the object never closes. Pure logic, unit-tested.
+ */
+internal fun balancedJsonObjectEnd(text: String, start: Int): Int {
+    if (start !in text.indices || text[start] != '{') return -1
+    var depth = 0
+    var inString = false
+    var escaped = false
+    for (i in start until text.length) {
+        val c = text[i]
+        if (inString) {
+            when {
+                escaped -> escaped = false
+                c == '\\' -> escaped = true
+                c == '"' -> inString = false
+            }
+            continue
+        }
+        when (c) {
+            '"' -> inString = true
+            '{' -> depth++
+            '}' -> {
+                depth--
+                if (depth == 0) return i + 1
+            }
+        }
+    }
+    return -1
+}
+
+/**
+ * [html] with its ytInitialPlayerResponse object replaced by [json], or
+ * null when there is no such assignment or its object cannot be scanned.
+ * Everything outside the assignment is preserved verbatim. Pure logic,
+ * unit-tested.
+ */
+internal fun replaceInitialPlayerResponse(html: String, json: String): String? {
+    val match = PLAYER_RESP_ASSIGN_REGEX.find(html) ?: return null
+    val objectStart = match.range.last + 1
+    val objectEnd = balancedJsonObjectEnd(html, objectStart)
+    if (objectEnd < 0) return null
+    var end = objectEnd
+    if (end < html.length && html[end] == ';') end++
+    return html.substring(0, match.range.first) +
+        "var ytInitialPlayerResponse = $json;" +
+        html.substring(end)
 }

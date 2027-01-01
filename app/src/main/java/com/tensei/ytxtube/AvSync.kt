@@ -56,6 +56,21 @@ object AvSync {
     private var sampleCount = 0
     private var nextSample = 0
     private var lastSampledNs = 0L
+    private var framesSinceSample = 0
+
+    /**
+     * Forget the previous video's samples and offset on a media transition;
+     * the fast initial sampling below re-locks within a few frames. Called
+     * on the main thread, like [onFrameDrawn].
+     */
+    fun reset() {
+        sampleCount = 0
+        nextSample = 0
+        lastSampledNs = 0L
+        framesSinceSample = 0
+        releaseNs = 0L
+        offsetUs = 0L
+    }
 
     private var watching = false
     private var lastDrawnNs = 0L
@@ -98,6 +113,11 @@ object AvSync {
         val intendedNs = released + framePeriodNs * 8 / 10
         val gapUs = (framePresentNs - intendedNs) / 1000
         if (gapUs !in -MAX_GAP_US..MAX_GAP_US) return
+        // Sample every frame until the first median locks, then only every
+        // 10th frame: the median sort below was running at frame rate for
+        // a value that only ever moves by display-latency steps.
+        if (sampleCount >= MIN_SAMPLES && ++framesSinceSample < SAMPLE_EVERY_FRAMES) return
+        framesSinceSample = 0
         samples[nextSample] = gapUs
         nextSample = (nextSample + 1) % WINDOW
         if (sampleCount < WINDOW) sampleCount++
@@ -118,6 +138,7 @@ object AvSync {
 
     private const val WINDOW = 61
     private const val MIN_SAMPLES = 15
+    private const val SAMPLE_EVERY_FRAMES = 10
     private const val MIN_SCHEDULED_NS = 1_000_000L
     private const val MAX_GAP_US = 150_000L
     private const val MAX_OFFSET_US = 100_000L

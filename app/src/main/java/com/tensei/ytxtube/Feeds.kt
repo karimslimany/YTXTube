@@ -51,6 +51,10 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 
+/** Next continuation, or null when the server repeats the token with no new items (would loop). */
+internal fun nextPageToken(current: String?, next: String?, newItems: Int): String? =
+    if (next != null && next == current && newItems == 0) null else next
+
 @Stable
 class FeedState(
     private val scope: CoroutineScope,
@@ -81,6 +85,9 @@ class FeedState(
     var refreshing by mutableStateOf(false)
         private set
     private var next: String? = null
+    // Bumped by refresh/reset: a blocking loader can return after its
+    // job was cancelled, and its page must not overwrite the newer load.
+    private var loadGeneration = 0
     private var loaded = false
     private var lastLoadedAtMs = 0L
 
@@ -103,9 +110,11 @@ class FeedState(
         refreshing = videos.isNotEmpty()
         error = null
         job?.cancel()
+        val gen = ++loadGeneration
         val myJob = scope.launch {
             try {
                 val page = if (freshOnRefresh && shown.isNotEmpty()) loadFresh() else loader(null)
+                if (gen != loadGeneration) return@launch
                 lastLoadedAtMs = System.currentTimeMillis()
                 videos = page.videos
                 posts = page.posts
@@ -119,9 +128,9 @@ class FeedState(
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (t: Throwable) {
-                error = friendly(t)
+                if (gen == loadGeneration) error = friendly(t)
             } finally {
-                if (job === coroutineContext[Job]) {
+                if (gen == loadGeneration && job === coroutineContext[Job]) {
                     loading = false
                     refreshing = false
                 }
@@ -134,25 +143,30 @@ class FeedState(
         val token = next ?: return
         if (loading) return
         loading = true
+        val gen = loadGeneration
         val myJob = scope.launch {
             try {
                 val page = loader(token)
+                if (gen != loadGeneration) return@launch
                 val seen = videos.mapTo(HashSet()) { it.id }
                 val added = page.videos.filter { seen.add(it.id) }
                 videos = videos + added
                 val seenPosts = posts.mapTo(HashSet()) { it.id }
-                posts = posts + page.posts.filter { seenPosts.add(it.id) }
+                val addedPosts = page.posts.filter { seenPosts.add(it.id) }
+                posts = posts + addedPosts
                 if (freshOnRefresh) {
                     if (shown.size > maxShown) shown.clear()
                     added.forEach { v -> shown += v.id }
                 }
-                next = page.next
+                // Same token again with nothing new: pagination would
+                // loop forever re-fetching this page. Stop.
+                next = nextPageToken(token, page.next, added.size + addedPosts.size)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (t: Throwable) {
-                error = friendly(t)
+                if (gen == loadGeneration) error = friendly(t)
             } finally {
-                if (job === coroutineContext[Job]) loading = false
+                if (gen == loadGeneration && job === coroutineContext[Job]) loading = false
             }
         }
         job = myJob
@@ -166,8 +180,10 @@ class FeedState(
         var pages = 1
         while (fresh.size < FRESH_TARGET && token != null && pages < FRESH_PAGES) {
             val page = loader(token)
+            val before = fresh.size
             page.videos.filter { it.id !in shown }.forEach { fresh.putIfAbsent(it.id, it) }
-            token = page.next
+            // Same token + nothing new = loop; stop paginating.
+            token = nextPageToken(token, page.next, fresh.size - before)
             pages++
         }
         if (fresh.isEmpty()) return first
@@ -175,6 +191,7 @@ class FeedState(
     }
 
     fun reset() {
+        loadGeneration++
         job?.cancel()
         shown.clear()
         videos = emptyList(); shorts = emptyList(); posts = emptyList(); next = null; loaded = false; loading = false; error = null

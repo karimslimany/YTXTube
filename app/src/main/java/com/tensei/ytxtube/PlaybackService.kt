@@ -139,6 +139,11 @@ class PlaybackService : MediaLibraryService() {
         player.setVideoFrameMetadataListener { _, releaseTimeNs, _, _ -> AvSync.onFrameReleased(releaseTimeNs) }
         sponsorSkipper = SponsorSkipper(player).also(player::addListener)
         player.addListener(SpeedKeeper(player))
+        // AV-sync samples from the previous video (possibly another frame
+        // rate) must not pollute the next one's median.
+        player.addListener(object : Player.Listener {
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) = AvSync.reset()
+        })
 
 
         if (AudioOnly.enabled) {
@@ -516,9 +521,12 @@ private class StreamRecoverer(
         Log.w("YTXTube", "skipping unplayable ${player.currentMediaItem?.mediaId} for queued item")
         attempts = 0
         lastId = null
+        // Preserve the user's play/pause intent: an unplayable item the user
+        // had paused must not start the next one playing on its own.
+        val wasPlayWhenReady = player.playWhenReady
         player.seekTo(next, 0L)
         player.prepare()
-        player.play()
+        if (wasPlayWhenReady) player.play()
     }
 
     private fun resume(item: MediaItem, positionMs: Long, downgrade: Boolean) {
@@ -593,10 +601,28 @@ private class SponsorSkipper(private val player: ExoPlayer) : Player.Listener {
         io.shutdownNow()
     }
 
+    // Written on the main thread, read on the io thread to drop queued work.
+    @Volatile private var currentId: String? = null
+    // (id, index) the skip messages were last scheduled for, main thread only.
+    private var scheduledId: String? = null
+    private var scheduledIndex = -1
+
     override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
         if (released) return
-        val id = mediaItem?.mediaId?.takeIf { it.isNotBlank() } ?: return
+        val id = mediaItem?.mediaId?.takeIf { it.isNotBlank() } ?: run {
+            currentId = null
+            return
+        }
+        currentId = id
+        // Disabled means no network fetch at all, not just no skipping.
+        if (!SponsorBlock.enabled) return
+        // A repeat loop replays the same (id, index) after its messages have
+        // already fired, so it must schedule them again.
+        val repeat = reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT
         io.execute {
+            // Drop a queued fetch that was superseded (or disabled) while it
+            // waited behind an earlier one on the single io thread.
+            if (released || !SponsorBlock.enabled || currentId != id) return@execute
             val segments = SponsorBlock.fetch(id)
             main.post {
                 if (released) return@post
@@ -609,6 +635,13 @@ private class SponsorSkipper(private val player: ExoPlayer) : Player.Listener {
 
                 if (player.currentMediaItem?.mediaId != id) return@post
                 val index = player.currentMediaItemIndex
+                // A duplicate transition for the same item (queue rebuild,
+                // resume) would stack a second set of skip messages.
+                if (!repeat && scheduledId == id && scheduledIndex == index) return@post
+                if (segments.isNotEmpty()) {
+                    scheduledId = id
+                    scheduledIndex = index
+                }
                 segments.forEach { segment ->
                     player.createMessage { _, _ -> skip(id, segment) }
                         .setLooper(Looper.getMainLooper())

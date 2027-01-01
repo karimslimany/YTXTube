@@ -55,21 +55,148 @@ private const val TAG = "YTXTubeDl"
 internal fun downloadTaskKey(videoId: String, height: Int, hdr: Boolean): String =
     if (hdr) "$videoId@${height}hdr" else "$videoId@$height"
 
-/** True when internal cache can stage [stagedBytes] with 20% headroom. */
 /**
  * Files "clear cache & downloads" may delete: known task files and this
- * app's work files only — never unrelated files in a shared user folder.
+ * app's own work files only — never unrelated files in a shared user
+ * folder. Work files are exactly what [Downloads.workFile] creates
+ * (`<id>_<height>[hdr]_<video|audio>.part`, plus its `.chunks` sidecar
+ * and the sidecar's `.tmp` publish file); a foreign `movie.part` or
+ * `backup.chunks` in the same folder is not ours to delete.
  */
-internal fun isOwnedDownloadFile(name: String, knownTaskFiles: Set<String>): Boolean =
-    name in knownTaskFiles || name.endsWith(".part") || name.endsWith(".chunks")
+private val OWNED_WORK_FILE =
+    Regex("""[A-Za-z0-9_-]{1,64}_\d{1,5}(?:hdr)?_(?:video|audio)\.part(?:\.chunks(?:\.tmp)?)?""")
 
+internal fun isOwnedDownloadFile(name: String, knownTaskFiles: Set<String>): Boolean =
+    name in knownTaskFiles || OWNED_WORK_FILE.matches(name)
+
+/** Thumbnails this app writes: `thumbs/<id>.jpg` (plus its `.tmp` staging). */
+private val OWNED_THUMB_FILE = Regex("""[A-Za-z0-9_-]{1,64}\.jpg(?:\.tmp)?""")
+
+internal fun isOwnedThumbFile(name: String): Boolean = OWNED_THUMB_FILE.matches(name)
+
+/** True when internal cache can stage [stagedBytes] with 20% headroom. */
 internal fun muxStagingFits(usableSpace: Long, stagedBytes: Long): Boolean =
     stagedBytes <= 0L || usableSpace >= stagedBytes + stagedBytes / 5
 
 /** Restored entries become file paths: reject anything escaping the dir. */
 internal fun restoredDownloadEntryValid(id: String, height: Int, name: String): Boolean =
-    height >= 0 && name.isNotBlank() && '/' !in name && '\\' !in name &&
-        name != "." && name != ".." && id.matches(Regex("[A-Za-z0-9_-]{1,32}"))
+    height in 0..4320 && name.isNotBlank() && '/' !in name && '\\' !in name &&
+        name != "." && name != ".." && id.matches(Regex("[A-Za-z0-9_-]{11}"))
+
+/** A download file name exactly as [Downloads.fileNameFor] writes it. */
+internal data class ParsedDownloadFileName(
+    val title: String,
+    val height: Int,
+    val hdr: Boolean,
+    val videoId: String,
+    val container: String,
+)
+
+private val DOWNLOAD_FILE_NAME =
+    Regex("""(.+) \[(?:(\d{2,5})p( HDR)?|Audio)\] ([A-Za-z0-9_-]{11})\.(mp4|webm|m4a)""")
+
+/**
+ * Strict inverse of [Downloads.fileNameFor] for the restore scan: only
+ * names this app could have written are adopted as completed downloads.
+ * A loose "ends in .m4a / contains [1080p]" test adopted unrelated user
+ * files (any song in a shared Music folder became a "download"), and it
+ * missed `[720p HDR]` files entirely. Audio is `.m4a` at height 0; video
+ * heights are `.mp4`/`.webm`.
+ */
+internal fun parseDownloadFileName(name: String): ParsedDownloadFileName? {
+    val match = DOWNLOAD_FILE_NAME.matchEntire(name) ?: return null
+    val (title, heightText, hdrText, id, ext) = match.destructured
+    if (title.isBlank()) return null
+    return if (heightText.isEmpty()) {
+        if (ext != "m4a") null
+        else ParsedDownloadFileName(title.trim(), 0, false, id, "mp4")
+    } else {
+        if (ext == "m4a") return null
+        val height = heightText.toIntOrNull()?.takeIf { it > 0 } ?: return null
+        ParsedDownloadFileName(title.trim(), height, hdrText.isNotEmpty(), id, ext)
+    }
+}
+
+/** Parsed chunk-progress sidecar: fully fetched chunks + mid-chunk bytes. */
+internal data class ChunkSidecarState(val done: Set<Int>, val partials: Map<Int, Long>)
+
+private val SIDECAR_ENTRY = Regex("""(0|[1-9]\d*)(?::(0|[1-9]\d*))?""")
+
+/**
+ * Strict sidecar grammar, the inverse of [ChunkProgressSidecar.persist]:
+ * `<chunkSize>,<entry>,...` where an entry is `<index>` (chunk complete)
+ * or `<index>:<bytes>` (that many bytes of the chunk are on disk).
+ * Anything the writer could never produce — a malformed entry, a zero /
+ * full / oversize partial, a conflicting duplicate — leaves that chunk
+ * pending (re-fetched and overwritten) instead of trusting it as done:
+ * the old lenient parse treated `3:abc`, `3:0` and `3:999999999` as a
+ * completed chunk, splicing unwritten bytes into the finished file.
+ * Identical duplicates are deduplicated.
+ */
+internal fun parseChunkSidecar(
+    content: String,
+    chunkSize: Long,
+    chunkCount: Int,
+    chunkLength: (Int) -> Long,
+): ChunkSidecarState {
+    val empty = ChunkSidecarState(emptySet(), emptyMap())
+    val tokens = content.split(',')
+    if (tokens.firstOrNull()?.toLongOrNull() != chunkSize) return empty
+    // The writer emits a trailing comma when nothing is recorded yet.
+    val entries = tokens.drop(1).let { if (it.lastOrNull() == "") it.dropLast(1) else it }
+    val done = HashSet<Int>()
+    val partials = HashMap<Int, Long>()
+    val conflicted = HashSet<Int>()
+    for (entry in entries) {
+        val match = SIDECAR_ENTRY.matchEntire(entry) ?: continue
+        val index = match.groupValues[1].toIntOrNull() ?: continue
+        if (index !in 0 until chunkCount || index in conflicted) continue
+        val bytesText = match.groupValues[2]
+        if (bytesText.isEmpty()) {
+            // A plain entry conflicting with an earlier partial is ambiguous.
+            if (partials.remove(index) != null) {
+                conflicted += index
+            } else {
+                done += index
+            }
+        } else {
+            val bytes = bytesText.toLongOrNull() ?: continue
+            if (bytes <= 0L || bytes >= chunkLength(index)) {
+                // Zero/full/oversize partial: not done, just pending.
+                done -= index
+                partials -= index
+                conflicted += index
+            } else if (index in done || (partials[index] != null && partials[index] != bytes)) {
+                done -= index
+                partials -= index
+                conflicted += index
+            } else {
+                partials[index] = bytes
+            }
+        }
+    }
+    return ChunkSidecarState(done, partials)
+}
+
+/** A parsed `Content-Range: bytes <start>-<end>/<total>` header. */
+internal data class ContentRange(val start: Long, val end: Long, val total: Long)
+
+private val CONTENT_RANGE = Regex("""bytes (\d+)-(\d+)/(\d+)""")
+
+/**
+ * Strict Content-Range parse. `*` totals and malformed values return
+ * null: range responses are only trusted when they state exactly which
+ * bytes they carry, so a misbehaving server can never splice bytes at
+ * the wrong offset into a download.
+ */
+internal fun parseContentRange(header: String?): ContentRange? {
+    val match = header?.trim()?.let { CONTENT_RANGE.matchEntire(it) } ?: return null
+    val start = match.groupValues[1].toLongOrNull() ?: return null
+    val end = match.groupValues[2].toLongOrNull() ?: return null
+    val total = match.groupValues[3].toLongOrNull() ?: return null
+    if (start < 0L || end < start || total <= end) return null
+    return ContentRange(start, end, total)
+}
 
 /**
  * Work dispenser for the bounded download lanes: each lane atomically
@@ -190,6 +317,8 @@ object Downloads {
     private const val MAX_ACTIVE = 2
     private const val PERSIST_KEY = "tasks"
     private const val TIMEOUT_KEY = "timeout_paused"
+    /** Sanity cap for restored byte counts (1 TB). */
+    private const val MAX_RESTORED_BYTES = 1_000_000_000_000L
 
     /** True after Android 15's dataSync timeout paused the downloads. */
     @Volatile
@@ -304,17 +433,22 @@ object Downloads {
     }
 
     /**
-     * Android 15 capped the dataSync foreground service: pause only the
-     * Downloading/Queued tasks, remember their keys, and mark them Paused
-     * before cancelling jobs so nothing restarts them in the background.
-     * They resume when the app next comes to the foreground.
+     * Android 15 capped the dataSync foreground service: pause the
+     * Downloading/Queued/Processing tasks, remember their keys, and mark
+     * them Paused before cancelling jobs so nothing restarts them in the
+     * background. Processing is included: the mux runs under the same
+     * job/service, and leaving it running past the timeout risks the
+     * system killing the process mid-mux; its parts stay on disk, so the
+     * resume re-checks the (complete) chunks and re-muxes. They resume
+     * when the app next comes to the foreground.
      */
     @Synchronized
     fun pauseForTimeout() {
         if (!initialized) return
         timedOut = true
         val affected = tasks.filter {
-            it.status == DownloadStatus.Downloading || it.status == DownloadStatus.Queued
+            it.status == DownloadStatus.Downloading || it.status == DownloadStatus.Queued ||
+                it.status == DownloadStatus.Processing
         }
         prefs.edit().putStringSet(TIMEOUT_KEY, affected.map { it.key }.toSet()).apply()
         affected.forEach { it.status = DownloadStatus.Paused }
@@ -367,9 +501,12 @@ object Downloads {
     }
 
     fun setCustomDownloadDir(newDir: File): Boolean {
-        // Switching folders mid-download would split parts/target across
-        // directories; refuse while anything is active.
-        if (jobs.isNotEmpty()) return false
+        // Task files are referenced by name relative to the current
+        // folder, so switching with ANY task present (complete, paused
+        // or active) would orphan its file/parts in the old folder and
+        // point the task at a same-named file in the new one. Refuse
+        // until the download list is empty; Settings surfaces why.
+        if (!initialized || tasks.isNotEmpty() || jobs.isNotEmpty()) return false
         runCatching { newDir.mkdirs() }
         if (!newDir.isDirectory || !newDir.canWrite()) return false
         dir = newDir
@@ -378,7 +515,7 @@ object Downloads {
     }
 
     fun resetToDefaultDownloadDir(): Boolean {
-        if (jobs.isNotEmpty()) return false
+        if (!initialized || tasks.isNotEmpty() || jobs.isNotEmpty()) return false
         val def = defaultDownloadDir().apply { runCatching { mkdirs() } }
         dir = def
         prefs.edit().remove(KEY_CUSTOM_DIR).apply()
@@ -596,9 +733,21 @@ object Downloads {
         tasks.clear()
         lastPersist.clear()
         lastReport.clear()
-        prefs.edit().putString(PERSIST_KEY, "[]").apply()
+        // No task may stay marked wifi-/timeout-paused: those keys would
+        // otherwise linger and could auto-resume a future task that
+        // happens to reuse the same key.
+        wifiPausedKeys.clear()
+        timedOut = false
+        prefs.edit().putString(PERSIST_KEY, "[]").remove(TIMEOUT_KEY).apply()
 
-        runCatching { dir.listFiles()?.forEach { if (it.isFile && it.name.endsWith(".part")) it.delete() } }
+        // Orphaned work files of ours only — never a foreign *.part that
+        // happens to sit in a shared download folder.
+        runCatching {
+            dir.listFiles()?.forEach {
+                if (it.isFile && isOwnedDownloadFile(it.name, emptySet())) it.delete()
+            }
+        }
+        DownloadService.sync(appContext)
     }
 
     /**
@@ -616,7 +765,11 @@ object Downloads {
                 d.listFiles()?.forEach { file ->
                     if (file.isFile && isOwnedDownloadFile(file.name, known)) file.delete()
                 }
-                File(d, "thumbs").listFiles()?.forEach { if (it.isFile) it.delete() }
+                // Only our `<id>.jpg` thumbnails: a shared folder's thumbs
+                // directory may hold other apps'/the user's images.
+                File(d, "thumbs").listFiles()?.forEach {
+                    if (it.isFile && isOwnedThumbFile(it.name)) it.delete()
+                }
             }
         }
     }
@@ -770,11 +923,17 @@ object Downloads {
             val target = task.file
             target.delete()
             muxFast(vWork, aWork, target, option.container, currentCoroutineContext()[Job])
+            // Verify the mux actually produced a file BEFORE deleting the
+            // parts: on failure the retry re-muxes from the parts still on
+            // disk instead of re-downloading both streams from zero.
+            if (!target.exists() || target.length() <= 0L) {
+                target.delete()
+                throw IOException("Could not finish the download")
+            }
             vWork.delete()
             aWork.delete()
             File(vWork.path + ".chunks").delete()
             File(aWork.path + ".chunks").delete()
-            if (!target.exists() || target.length() <= 0L) throw IOException("Could not finish the download")
             task.total = target.length()
             task.downloaded = task.total
         }
@@ -823,21 +982,35 @@ object Downloads {
                 .build()
         }
 
-        var res = runCatching { downloadClient.newCall(makeProbeRequest(url, false)).execute() }.getOrNull()
-        if (res == null || !res.isSuccessful) {
-            res?.close()
-            res = runCatching { downloadClient.newCall(makeProbeRequest(url, true)).execute() }.getOrNull()
+        // Two request shapes (plain, then googlevideo's range query param).
+        // A 206 is only trusted with a strict Content-Range starting at
+        // 0: without one, the old fallback read the 1-byte
+        // body's Content-Length as the whole video size. A 200 means the
+        // server ignored the range; its Content-Length is the total and
+        // the transfer goes sequential.
+        var lastCode = -1
+        for (addRangeQuery in listOf(false, true)) {
+            val response = runCatching {
+                downloadClient.newCall(makeProbeRequest(url, addRangeQuery)).execute()
+            }.getOrNull() ?: continue
+            response.use {
+                lastCode = it.code
+                if (it.code == 206) {
+                    // Start and total must be stated exactly; the window
+                    // end may be larger than the 1 byte asked for (the
+                    // body is discarded either way).
+                    val range = parseContentRange(it.header("Content-Range"))
+                    if (range != null && range.start == 0L) {
+                        return Remote(range.total, ranges = true)
+                    }
+                } else if (it.code == 200) {
+                    val total = it.body?.contentLength()?.takeIf { len -> len > 0L }
+                    if (total != null) return Remote(total, ranges = false)
+                }
+            }
         }
-        val response = res ?: throw IOException("Could not connect to video server")
-        response.use {
-            if (!it.isSuccessful) throw HttpStatusException(it.code)
-            val contentRange = it.header("Content-Range")
-            val total = contentRange?.substringAfterLast('/')?.toLongOrNull()
-                ?: it.body?.contentLength()?.takeIf { len -> len > 0L }
-                ?: -1L
-            if (total <= 0L) throw IOException("Could not determine the video size")
-            return Remote(total, ranges = it.code == 206)
-        }
+        if (lastCode > 0 && lastCode != 200 && lastCode != 206) throw HttpStatusException(lastCode)
+        throw IOException("Could not determine the video size")
     }
 
     /**
@@ -904,14 +1077,19 @@ object Downloads {
                         throw HttpStatusException(response.code)
                     }
                     val body = response.body ?: throw IOException("Empty response body")
-                    // A 206 must start exactly where we asked; a 206 from
-                    // offset 0 written at our offset would corrupt the file
+                    // A 206 must carry a strict Content-Range starting
+                    // exactly where we asked (and agreeing on the total);
+                    // a 206 from offset 0 — or with no range stated at
+                    // all — written at our offset would corrupt the file
                     // and wedge every later resume.
-                    if (response.code == 206 && downloaded > 0) {
-                        val start = response.header("Content-Range")
-                            ?.substringAfter("bytes ", "")?.substringBefore('-')?.toLongOrNull()
-                        if (start != null && start != downloaded) {
-                            throw IOException("Server resumed from wrong offset ($start != $downloaded)")
+                    if (response.code == 206) {
+                        val range = parseContentRange(response.header("Content-Range"))
+                            ?: throw IOException("Server sent no valid Content-Range")
+                        if (range.start != downloaded) {
+                            throw IOException("Server resumed from wrong offset (${range.start} != $downloaded)")
+                        }
+                        if (remote.total > 0 && range.total != remote.total) {
+                            throw IOException("Server size changed (${range.total} != ${remote.total})")
                         }
                     }
                     val isPartial = response.code == 206
@@ -998,18 +1176,14 @@ object Downloads {
         val resumable = file.exists() && file.length() == total && sidecar.exists()
         if (resumable) {
             runCatching {
-                val parts = sidecar.readText().split(',')
-                if (parts.firstOrNull()?.toLongOrNull() == chunkSize) {
-                    parts.drop(1).forEach { entry ->
-                        val idx = entry.substringBefore(':').toIntOrNull() ?: return@forEach
-                        if (idx !in 0 until chunkCount) return@forEach
-                        val bytes = entry.substringAfter(':', "").toLongOrNull()
-                        if (bytes != null && bytes > 0 && bytes < chunkLength(idx, chunkSize, total)) {
-                            partials[idx] = bytes
-                        } else {
-                            done.add(idx)
-                        }
+                // A genuine sidecar is a few bytes per chunk; anything far
+                // larger is foreign/corrupt and must not be read whole.
+                if (sidecar.length() <= chunkCount * 24L + 64L) {
+                    val state = parseChunkSidecar(sidecar.readText(), chunkSize, chunkCount) { idx ->
+                        chunkLength(idx, chunkSize, total)
                     }
+                    done.addAll(state.done)
+                    partials.putAll(state.partials)
                 }
             }
         }
@@ -1099,6 +1273,17 @@ object Downloads {
                     .build()
                 downloadClient.newCall(request).execute().use { response ->
                     if (response.code != 206) throw HttpStatusException(response.code)
+                    // The body is written at start+fetched sight unseen, so
+                    // the response must state it carries exactly the bytes
+                    // asked for — same start, end and total. Anything else
+                    // (missing/malformed range, shifted window, a different
+                    // file size) would splice wrong bytes into the chunk.
+                    val range = parseContentRange(response.header("Content-Range"))
+                    if (range == null || range.start != start + fetched ||
+                        range.end != start + length - 1 || range.total != total
+                    ) {
+                        throw IOException("Server sent wrong Content-Range: ${response.header("Content-Range")}")
+                    }
                     val body = response.body ?: throw IOException("Empty response body")
                     val source = body.source()
                     RandomAccessFile(file, "rw").use { raf ->
@@ -1184,6 +1369,9 @@ object Downloads {
             } else {
                 mux(tmpV, tmpA, tmpOut, container, job)
             }
+            // An empty staged output is a failed mux, not a finished
+            // download: fall through to the direct mux below.
+            if (!tmpOut.exists() || tmpOut.length() <= 0L) throw IOException("Mux produced no output")
             copyFast(tmpOut, out, job)
         } catch (t: Throwable) {
             if (t is CancellationException) throw t
@@ -1514,31 +1702,51 @@ object Downloads {
         val raw = prefs.getString(PERSIST_KEY, null)
         if (raw != null) runCatching {
             val array = JSONArray(raw)
+            val seenKeys = HashSet<String>()
+            val seenFiles = HashSet<String>()
             for (i in 0 until array.length()) {
                 val json = array.optJSONObject(i) ?: continue
                 val height = json.optInt("height")
                 val name = json.optString("file")
+                val id = json.optString("id")
 
                 // Restored names/ids become file paths: reject anything that
                 // could escape the download directory.
-                if (!restoredDownloadEntryValid(json.optString("id"), height, name)) continue
+                if (!restoredDownloadEntryValid(id, height, name)) continue
                 val status = runCatching {
                     DownloadStatus.valueOf(json.optString("status"))
                 }.getOrDefault(DownloadStatus.Paused)
                 val container = json.optString("container")
-                    .ifBlank { if (name.endsWith(".webm")) "webm" else "mp4" }
+                    .takeIf { it == "mp4" || it == "webm" }
+                    ?: if (name.endsWith(".webm")) "webm" else "mp4"
+                val hdr = json.optBoolean("hdr", name.contains(" HDR]"))
+                // One task per key/file: duplicates would collide in the
+                // jobs map and double-delete the same file.
+                if (!seenKeys.add(downloadTaskKey(id, height, hdr))) continue
+                if (!seenFiles.add(name)) continue
+                // Clamp every numeric/text field: restored state may be
+                // stale or tampered, and absurd values (negative totals,
+                // downloaded > total, megabyte titles) must not reach the
+                // UI, progress math or file paths.
+                val total = json.optLong("total", -1L).let {
+                    if (it < 0L) -1L else it.coerceAtMost(MAX_RESTORED_BYTES)
+                }
+                val downloaded = json.optLong("downloaded").coerceIn(
+                    0L, if (total > 0L) total else MAX_RESTORED_BYTES,
+                )
                 val task = DownloadTask(
-                    videoId = json.optString("id"),
-                    title = json.optString("title"),
-                    channel = json.optString("channel"),
-                    thumbnail = json.optString("thumb").takeIf { it.isNotBlank() && it != "null" },
-                    durationSec = json.optLong("duration"),
+                    videoId = id,
+                    title = json.optString("title").take(500),
+                    channel = json.optString("channel").take(200),
+                    thumbnail = json.optString("thumb")
+                        .takeIf { it.startsWith("https://") && it.length <= 2048 },
+                    durationSec = json.optLong("duration").coerceIn(0L, 7L * 24 * 3600),
                     height = height,
                     fileName = name,
                     container = container,
-                    hdr = json.optBoolean("hdr", name.contains(" HDR]")),
-                    downloaded = json.optLong("downloaded"),
-                    total = json.optLong("total", -1L),
+                    hdr = hdr,
+                    downloaded = downloaded,
+                    total = total,
                     status = if (status == DownloadStatus.Complete) status else DownloadStatus.Paused,
                 )
                 task.thumbFile = json.optString("thumbFile")
@@ -1547,47 +1755,45 @@ object Downloads {
                             File(it).canonicalPath.startsWith(dir.canonicalPath + File.separator)
                     }
                 if (status == DownloadStatus.Complete && !task.file.exists()) continue
-                if (tasks.any { it.fileName == name }) continue
                 tasks.add(task)
             }
-        }.onFailure { ok = false; Log.w(TAG, "could not restore downloads", it) }
+        }.onFailure {
+            ok = false
+            Log.w(TAG, "could not restore downloads", it)
+            // Preserve the unreadable store before the next persist()
+            // overwrites it, mirroring the other local stores. Capped so
+            // a pathological value cannot bloat prefs forever.
+            runCatching {
+                prefs.edit().putString("$PERSIST_KEY.corrupt", raw.take(512 * 1024)).apply()
+            }
+        }
 
 
 
         runCatching {
             val existing = tasks.mapTo(HashSet()) { it.fileName }
+            val existingKeys = tasks.mapTo(HashSet()) { it.key }
             dir.listFiles()?.forEach { f ->
                 if (!f.isFile || f.length() <= 0L) return@forEach
-                val name = f.name
-                if (name.endsWith(".part") || name.startsWith(".")) return@forEach
-                if (!existing.add(name)) return@forEach
-                val audio = name.endsWith(".m4a")
-                val ext = when {
-                    audio -> ".m4a"
-                    name.endsWith(".webm") -> ".webm"
-                    else -> ".mp4"
+                // Only names exactly as fileNameFor writes them (incl.
+                // [720p HDR] and [Audio], 11-char id): unrelated media in
+                // a shared folder must not be adopted as downloads.
+                val parsed = parseDownloadFileName(f.name) ?: return@forEach
+                if (!existing.add(f.name)) return@forEach
+                if (!existingKeys.add(downloadTaskKey(parsed.videoId, parsed.height, parsed.hdr))) {
+                    return@forEach
                 }
-                if (!name.endsWith(ext)) return@forEach
-                val stem = name.removeSuffix(ext)
-                val id = stem.takeLast(11)
-                if (id.length != 11) return@forEach
-                val label = stem.dropLast(12).trim()
-                val cut = label.lastIndexOf(" [")
-                val title = (if (cut > 0) label.substring(0, cut) else label).trim()
-                val height = Regex("\\[(\\d+)p]").find(label)?.groupValues?.get(1)?.toIntOrNull()
-                    ?: if (audio) 0 else -1
-                if (height < 0) return@forEach
                 tasks.add(
                     DownloadTask(
-                        videoId = id,
-                        title = title.ifBlank { "Downloaded video" },
+                        videoId = parsed.videoId,
+                        title = parsed.title.ifBlank { "Downloaded video" },
                         channel = "",
-                        thumbnail = feedThumbnailUrl(id),
+                        thumbnail = feedThumbnailUrl(parsed.videoId),
                         durationSec = 0L,
-                        height = height,
-                        fileName = name,
-                        container = if (ext == ".webm") "webm" else "mp4",
-                        hdr = label.contains(" HDR]"),
+                        height = parsed.height,
+                        fileName = f.name,
+                        container = parsed.container,
+                        hdr = parsed.hdr,
                         downloaded = f.length(),
                         total = f.length(),
                         status = DownloadStatus.Complete,
@@ -1620,7 +1826,10 @@ object Downloads {
     private suspend fun fetchThumbnail(task: DownloadTask) {
         val url = task.thumbnail?.takeIf { it.startsWith("https://") } ?: return
         if (task.thumbFile?.let { File(it).exists() } == true) return
-        runCatching {
+        // Best-effort, but cancellation is not a failure to swallow: the
+        // old runCatching ate CancellationException, so a paused/removed
+        // task's job kept running (and could persist) after cancellation.
+        try {
             withContext(Dispatchers.IO) {
                 val thumbsDir = File(dir, "thumbs").apply { mkdirs() }
                 val out = File(thumbsDir, "${safeId(task.videoId)}.jpg")
@@ -1638,6 +1847,7 @@ object Downloads {
                         tmp.outputStream().buffered().use { sink ->
                             val buffer = ByteArray(32 * 1024)
                             while (true) {
+                                currentCoroutineContext().ensureActive()
                                 val read = source.read(buffer)
                                 if (read <= 0) break
                                 total += read
@@ -1657,6 +1867,10 @@ object Downloads {
                     persist()
                 }
             }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            // Best-effort artwork; the remote URL remains the fallback.
         }
     }
 

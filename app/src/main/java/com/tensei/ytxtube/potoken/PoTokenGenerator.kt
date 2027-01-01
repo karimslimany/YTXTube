@@ -14,6 +14,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Adoption decision for the background prewarm: adopt only a live,
@@ -51,13 +52,18 @@ class PoTokenGenerator {
     if (!webViewSupported || webViewBadImpl) return
     initScope.launch {
       try {
-        webPoTokenGenLock.withLock {
-          if (webPoTokenGenerator == null) {
-            if (com.tensei.ytxtube.BuildConfig.DEBUG) Log.d(TAG, "Pre-initializing PoTokenWebView in background...")
-            webPoTokenSessionId = "init-" + System.currentTimeMillis()
-            webPoTokenGenerator =
-              PoTokenWebView.getNewPoTokenGenerator(YTXTubeApplication.appContext)
-            webPoTokenStreamingPot = webPoTokenGenerator!!.generatePoToken(webPoTokenSessionId!!)
+        // Bounded: a wedged prewarm must not hold the generator lock
+        // forever and block every real mint behind it. Creation/mint
+        // are cancellation-safe (half-built WebViews tear down).
+        withTimeout(PREWARM_TIMEOUT_MS) {
+          webPoTokenGenLock.withLock {
+            if (webPoTokenGenerator == null) {
+              if (com.tensei.ytxtube.BuildConfig.DEBUG) Log.d(TAG, "Pre-initializing PoTokenWebView in background...")
+              webPoTokenSessionId = "init-" + System.currentTimeMillis()
+              webPoTokenGenerator =
+                PoTokenWebView.getNewPoTokenGenerator(YTXTubeApplication.appContext)
+              webPoTokenStreamingPot = webPoTokenGenerator!!.generatePoToken(webPoTokenSessionId!!)
+            }
           }
         }
       } catch (e: Exception) {
@@ -67,11 +73,16 @@ class PoTokenGenerator {
         // dangling "init-…" session with no generator) so the first real
         // request recreates from scratch. initScope runs on Main, which is
         // where WebView.close() must happen.
-        webPoTokenGenLock.withLock {
-          runCatching { webPoTokenGenerator?.close() }
-          webPoTokenGenerator = null
-          webPoTokenStreamingPot = null
-          webPoTokenSessionId = null
+        // Bounded cleanup lock too: if another mint legitimately holds
+        // it, that mint owns the state and cleanup must not queue
+        // behind it (or wedge) — skip and let it settle.
+        withTimeoutOrNull(CLEANUP_LOCK_TIMEOUT_MS) {
+          webPoTokenGenLock.withLock {
+            runCatching { webPoTokenGenerator?.close() }
+            webPoTokenGenerator = null
+            webPoTokenStreamingPot = null
+            webPoTokenSessionId = null
+          }
         }
       }
     }
@@ -94,16 +105,20 @@ class PoTokenGenerator {
       }
     } catch (e: TimeoutCancellationException) {
       Log.w(TAG, "poToken generation timed out after ${POTOKEN_TIMEOUT_MS}ms; proceeding without PoToken")
+      // Bounded: cleanup after a timeout must not itself hang forever
+      // on the lock (e.g. a prewarm still holding it).
       runBlocking {
-        webPoTokenGenLock.withLock {
-          try {
-            withContext(Dispatchers.Main) { webPoTokenGenerator?.close() }
-          } catch (closeEx: Exception) {
-            Log.e(TAG, "Exception closing PoTokenWebView during timeout cleanup", closeEx)
+        withTimeoutOrNull(CLEANUP_LOCK_TIMEOUT_MS) {
+          webPoTokenGenLock.withLock {
+            try {
+              withContext(Dispatchers.Main) { webPoTokenGenerator?.close() }
+            } catch (closeEx: Exception) {
+              Log.e(TAG, "Exception closing PoTokenWebView during timeout cleanup", closeEx)
+            }
+            webPoTokenGenerator = null
+            webPoTokenStreamingPot = null
+            webPoTokenSessionId = null
           }
-          webPoTokenGenerator = null
-          webPoTokenStreamingPot = null
-          webPoTokenSessionId = null
         }
       }
       null
@@ -122,6 +137,8 @@ class PoTokenGenerator {
 
   private companion object {
     const val POTOKEN_TIMEOUT_MS = 8_000L
+    const val PREWARM_TIMEOUT_MS = 20_000L
+    const val CLEANUP_LOCK_TIMEOUT_MS = 5_000L
   }
 
   private suspend fun getWebClientPoToken(

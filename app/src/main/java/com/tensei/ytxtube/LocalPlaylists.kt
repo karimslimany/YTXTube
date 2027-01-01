@@ -15,6 +15,8 @@ object LocalPlaylists {
     private const val PREFS = "local_playlists"
     private const val KEY = "playlists"
     const val ID_PREFIX = "LP:"
+    private const val MAX_PLAYLISTS = 100
+    private const val MAX_VIDEOS_PER_PLAYLIST = 1000
 
     data class LocalPlaylist(val name: String, val videos: List<VideoItem>)
 
@@ -28,6 +30,11 @@ object LocalPlaylists {
     @Volatile
     private var loaded = false
 
+    // JSON serialization of up to 100x1000 items must not run on the
+    // caller's (main) thread; snapshots are immutable lists, queued in
+    // order on one thread like WatchHistory's persist.
+    private val io = java.util.concurrent.Executors.newSingleThreadExecutor()
+
     @Synchronized
     fun load() {
         if (loaded) return
@@ -40,16 +47,18 @@ object LocalPlaylists {
             val array = JSONArray(raw)
             val out = ArrayList<LocalPlaylist>(array.length())
             for (i in 0 until array.length()) {
+                if (out.size >= MAX_PLAYLISTS) break
                 val json = array.optJSONObject(i) ?: continue
-                val name = json.optString("name")
-                if (name.isBlank()) continue
+                val name = json.optString("name").take(60)
+                if (name.isBlank() || out.any { it.name == name }) continue
                 val vArray = json.optJSONArray("videos")
                 val vids = ArrayList<VideoItem>(vArray?.length() ?: 0)
                 if (vArray != null) {
                     for (j in 0 until vArray.length()) {
+                        if (vids.size >= MAX_VIDEOS_PER_PLAYLIST) break
                         val v = vArray.optJSONObject(j) ?: continue
                         val id = v.optString("id")
-                        if (id.isBlank()) continue
+                        if (id.isBlank() || vids.any { it.id == id }) continue
                         vids += VideoItem(
                             id = id,
                             title = v.optString("title"),
@@ -81,6 +90,10 @@ object LocalPlaylists {
     @Synchronized
     fun create(name: String): LocalPlaylist {
         load()
+        // At the cap, hand back the newest existing playlist instead of
+        // growing without bound; the caller's add() then still saves the
+        // video somewhere visible rather than into a phantom playlist.
+        if (playlists.size >= MAX_PLAYLISTS) return playlists.last()
         val clean = name.trim().take(60).ifBlank { "Playlist ${playlists.size + 1}" }
         var unique = clean
         var n = 2
@@ -101,6 +114,7 @@ object LocalPlaylists {
         val index = playlists.indexOfFirst { it.name == playlistName }
         if (index < 0) return false
         val current = playlists[index]
+        if (current.videos.size >= MAX_VIDEOS_PER_PLAYLIST) return false
         if (current.videos.any { it.id == video.id }) return false
         val updated = current.copy(videos = listOf(video.copy(localUri = null)) + current.videos)
         playlists = playlists.toMutableList().also { it[index] = updated }
@@ -127,9 +141,12 @@ object LocalPlaylists {
     }
 
     private fun persist() {
+        // Snapshot under the caller's lock; serialize off-thread.
+        val snapshot = playlists
+        io.execute {
         runCatching {
             val array = JSONArray()
-            playlists.forEach { p ->
+            snapshot.forEach { p ->
                 val vArray = JSONArray()
                 p.videos.forEach { v ->
                     vArray.put(
@@ -142,6 +159,7 @@ object LocalPlaylists {
                 array.put(JSONObject().put("name", p.name).put("videos", vArray))
             }
             prefs.edit().putString(KEY, array.toString()).apply()
+        }
         }
     }
 }

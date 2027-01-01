@@ -48,7 +48,20 @@ object SharedVideoTexture {
 
             runCatching { view.setSurfaceTexture(kept) }
                 .onSuccess { runCatching { fresh.release() } }
-                .onFailure { Log.w("Tubo", "couldn't re-attach the video texture", it) }
+                .onFailure {
+                    // The view is showing the fresh texture while the player
+                    // still renders into the kept one: adopt the fresh
+                    // texture instead of leaving a frozen/black frame, then
+                    // release the old pair. version++ re-points the player
+                    // at the new surface via VideoSurface's DisposableEffect.
+                    Log.w("Tubo", "couldn't re-attach the video texture; adopting the fresh one", it)
+                    val oldSurface = surface
+                    texture = fresh
+                    surface = Surface(fresh)
+                    version++
+                    runCatching { oldSurface?.release() }
+                    runCatching { kept.release() }
+                }
         }
     }
 

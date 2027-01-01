@@ -54,8 +54,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -96,12 +94,29 @@ fun isMusicTrack(video: VideoItem): Boolean {
 }
 
 @Stable
-class MusicFeedState(private val scope: CoroutineScope) {
+class MusicFeedState(val scope: CoroutineScope) {
     var shelves by mutableStateOf<List<MusicShelf>>(emptyList())
     var recentPlays by mutableStateOf<List<VideoItem>>(emptyList())
     var likedTracks by mutableStateOf<List<VideoItem>>(emptyList())
     var loading by mutableStateOf(false)
     var error by mutableStateOf<String?>(null)
+
+    // UI state lives here (hoisted in MainActivity) so switching tabs,
+    // which disposes MusicScreen, keeps scroll/search/open mix.
+    val listState = androidx.compose.foundation.lazy.LazyListState()
+    var trackOptionsFor by mutableStateOf<VideoItem?>(null)
+    var isSearching by mutableStateOf(false)
+    var searchQuery by mutableStateOf("")
+    var searchResults by mutableStateOf<List<VideoItem>>(emptyList())
+    var searchLoading by mutableStateOf(false)
+    var searchSuggestions by mutableStateOf<List<String>>(emptyList())
+    var suggestJob: Job? = null
+    var searchJob: Job? = null
+    var mix by mutableStateOf<MusicShelfItem?>(null)
+    var mixSongs by mutableStateOf<List<VideoItem>>(emptyList())
+    var mixLoading by mutableStateOf(false)
+    var mixError by mutableStateOf<String?>(null)
+    var scrolledToTopOnce by mutableStateOf(false)
 
     private var initialLoaded = false
     private var job: Job? = null
@@ -172,6 +187,7 @@ class MusicFeedState(private val scope: CoroutineScope) {
 @Composable
 fun MusicScreen(
     lib: LibraryData,
+    state: MusicFeedState,
     contentPadding: PaddingValues,
     onOpen: (VideoItem) -> Unit,
     onSearch: () -> Unit,
@@ -180,12 +196,10 @@ fun MusicScreen(
     onPlayLast: (VideoItem) -> Unit = {},
     onOpenQueue: (List<VideoItem>, Int) -> Unit = { list, index -> list.getOrNull(index)?.let(onOpen) },
     scrollToTop: Int = 0,
+    backEnabled: Boolean = true,
 ) {
-    val scope = rememberCoroutineScope()
-    val state = remember { MusicFeedState(scope) }
-
-
-    val listState = remember { androidx.compose.foundation.lazy.LazyListState() }
+    val scope = state.scope
+    val listState = state.listState
     var lastScrollSignal by remember { mutableIntStateOf(scrollToTop) }
     LaunchedEffect(scrollToTop) {
         if (scrollToTop != lastScrollSignal) {
@@ -195,7 +209,7 @@ fun MusicScreen(
     }
 
 
-    var scrolledToTopOnce by remember { mutableStateOf(false) }
+    var scrolledToTopOnce by state::scrolledToTopOnce
     LaunchedEffect(state.loading) {
         if (!state.loading && !scrolledToTopOnce) {
             scrolledToTopOnce = true
@@ -204,22 +218,22 @@ fun MusicScreen(
     }
     val context = LocalContext.current
 
-    var trackOptionsFor by remember { mutableStateOf<VideoItem?>(null) }
+    var trackOptionsFor by state::trackOptionsFor
 
 
-    var isSearching by rememberSaveable { mutableStateOf(false) }
-    var searchQuery by rememberSaveable { mutableStateOf("") }
-    var searchResults by remember { mutableStateOf<List<VideoItem>>(emptyList()) }
-    var searchLoading by remember { mutableStateOf(false) }
-    var searchSuggestions by remember { mutableStateOf<List<String>>(emptyList()) }
-    var suggestJob by remember { mutableStateOf<Job?>(null) }
-    var searchJob by remember { mutableStateOf<Job?>(null) }
+    var isSearching by state::isSearching
+    var searchQuery by state::searchQuery
+    var searchResults by state::searchResults
+    var searchLoading by state::searchLoading
+    var searchSuggestions by state::searchSuggestions
+    var suggestJob by state::suggestJob
+    var searchJob by state::searchJob
 
 
-    var mix by remember { mutableStateOf<MusicShelfItem?>(null) }
-    var mixSongs by remember { mutableStateOf<List<VideoItem>>(emptyList()) }
-    var mixLoading by remember { mutableStateOf(false) }
-    var mixError by remember { mutableStateOf<String?>(null) }
+    var mix by state::mix
+    var mixSongs by state::mixSongs
+    var mixLoading by state::mixLoading
+    var mixError by state::mixError
     val loadMix: (MusicShelfItem) -> Unit = { item ->
         mix = item
         mixSongs = emptyList()
@@ -233,9 +247,9 @@ fun MusicScreen(
         }
     }
 
-    BackHandler(enabled = mix != null) { mix = null }
+    BackHandler(enabled = backEnabled && mix != null) { mix = null }
 
-    BackHandler(enabled = isSearching) {
+    BackHandler(enabled = backEnabled && isSearching) {
         if (searchQuery.isNotEmpty()) {
             searchQuery = ""
             searchResults = emptyList()
@@ -247,7 +261,6 @@ fun MusicScreen(
     LaunchedEffect(Unit) {
         state.ensureLoaded(lib)
         lib.history.ensureLoaded()
-        listState.scrollToItem(0, 0)
     }
 
     val isDark = isDarkTheme()
@@ -1265,7 +1278,8 @@ private fun MusicMixScreen(
     Box(
         Modifier
             .fillMaxSize()
-            .background(c.surface),
+            .background(c.surface)
+            .overlayTouchBlock(),
     ) {
         Column(Modifier.fillMaxSize()) {
             BackScreenHeader(onBack = onBack) {

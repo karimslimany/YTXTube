@@ -98,6 +98,13 @@ class ChannelState(val url: String, private val scope: CoroutineScope) {
 
     private var next: String? = null
     private var shortsNext: String? = null
+    private var communityNext: String? = null
+    // A tab that loaded successfully but is empty must not refetch on
+    // every revisit; only a failed load is retried.
+    private var shortsLoaded = false
+    private var liveLoaded = false
+    private var communityLoaded = false
+    private var subscribeInFlight = false
     val hasMore get() = next != null
 
     init { load() }
@@ -105,9 +112,9 @@ class ChannelState(val url: String, private val scope: CoroutineScope) {
     fun selectTab(tab: ChannelTab) {
         activeTab = tab
         when (tab) {
-            ChannelTab.Shorts -> if (shorts.isEmpty() && !shortsLoading) loadShorts()
-            ChannelTab.Live -> if (liveVideos.isEmpty() && !liveLoading) loadLive()
-            ChannelTab.Community -> if (communityPosts.isEmpty() && !communityLoading) loadCommunity()
+            ChannelTab.Shorts -> if (!shortsLoaded && !shortsLoading) loadShorts()
+            ChannelTab.Live -> if (!liveLoaded && !liveLoading) loadLive()
+            ChannelTab.Community -> if (!communityLoaded && !communityLoading) loadCommunity()
             ChannelTab.Videos -> {}
         }
     }
@@ -141,10 +148,12 @@ class ChannelState(val url: String, private val scope: CoroutineScope) {
 
     fun loadLive() {
         val d = details ?: return
+        if (liveLoading) return
         liveLoading = true
         scope.launch {
             runCatching { YouTube.channelLive(d, null) }
                 .onSuccess { p ->
+                    liveLoaded = true
                     liveVideos = p.videos.ifEmpty { videos.filter { it.isLive } }
                 }
                 .onFailure {
@@ -162,6 +171,7 @@ class ChannelState(val url: String, private val scope: CoroutineScope) {
         scope.launch {
             runCatching { YouTube.channelShorts(d, null) }
                 .onSuccess { p ->
+                    shortsLoaded = true
                     shorts = p.videos
                     shortsNext = p.next
                 }
@@ -189,16 +199,36 @@ class ChannelState(val url: String, private val scope: CoroutineScope) {
 
     fun loadCommunity() {
         val d = details ?: return
+        if (communityLoading) return
         communityLoading = true
         scope.launch {
             runCatching { YouTube.channelCommunity(d, null) }
                 .onSuccess { p ->
+                    communityLoaded = true
                     communityPosts = p.posts
+                    communityNext = p.next
                 }
                 .onFailure {
                     if (it is kotlinx.coroutines.CancellationException) throw it
                     communityPosts = emptyList()
                 }
+            communityLoading = false
+        }
+    }
+
+    fun loadMoreCommunity() {
+        val d = details ?: return
+        val page = communityNext ?: return
+        if (communityLoading) return
+        communityLoading = true
+        scope.launch {
+            runCatching { YouTube.channelCommunity(d, page) }
+                .onSuccess { p ->
+                    val seen = communityPosts.mapTo(HashSet()) { it.id }
+                    communityPosts = communityPosts + p.posts.filter { seen.add(it.id) }
+                    communityNext = p.next
+                }
+                .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
             communityLoading = false
         }
     }
@@ -223,10 +253,18 @@ class ChannelState(val url: String, private val scope: CoroutineScope) {
     fun toggleSubscribe(onError: (String) -> Unit) {
         val id = details?.id ?: return
         val before = subscribed ?: return
+        // Rapid taps otherwise fire overlapping toggles that can land
+        // out of order and leave the server opposite the UI.
+        if (subscribeInFlight) return
+        subscribeInFlight = true
         subscribed = !before
         scope.launch {
-            runCatching { InnerTube.setSubscribed(id, !before) }
-                .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it; subscribed = before; onError("Couldn't update your subscription.") }
+            try {
+                runCatching { InnerTube.setSubscribed(id, !before) }
+                    .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it; subscribed = before; onError("Couldn't update your subscription.") }
+            } finally {
+                subscribeInFlight = false
+            }
         }
     }
 }
@@ -316,15 +354,16 @@ fun ChannelScreen(
     val nearEnd by remember {
         derivedStateOf { (list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) >= list.layoutInfo.totalItemsCount - 4 }
     }
-    LaunchedEffect(nearEnd, state.activeTab, state.videos.size, state.shorts.size) {
+    LaunchedEffect(nearEnd, state.activeTab, state.videos.size, state.shorts.size, state.communityPosts.size) {
         if (!nearEnd) return@LaunchedEffect
         when (state.activeTab) {
             ChannelTab.Videos -> if (state.videos.isNotEmpty()) state.loadMore()
             ChannelTab.Shorts -> if (state.shorts.isNotEmpty()) state.loadMoreShorts()
+            ChannelTab.Community -> if (state.communityPosts.isNotEmpty()) state.loadMoreCommunity()
             else -> {}
         }
     }
-    Box(Modifier.fillMaxSize().background(c.surface)) {
+    Box(Modifier.fillMaxSize().background(c.surface).overlayTouchBlock()) {
     CollapsingHeaderLayout(
         header = {
         BackScreenHeader(onBack = onBack) {
@@ -447,7 +486,7 @@ fun ChannelScreen(
                         }
                     }
                     ChannelTab.Community -> {
-                        if (state.communityLoading) {
+                        if (state.communityLoading && state.communityPosts.isEmpty()) {
                             item {
                                 Box(Modifier.fillMaxWidth().padding(48.dp), Alignment.Center) {
                                     CircularProgressIndicator(color = c.primary, strokeWidth = 4.dp, modifier = Modifier.size(32.dp))
@@ -463,6 +502,11 @@ fun ChannelScreen(
                             }
                         } else {
                             items(state.communityPosts, key = { it.id }, contentType = { "community-post" }) { post -> CommunityCard(post) }
+                            if (state.communityLoading) item {
+                                Box(Modifier.fillMaxWidth().padding(28.dp), Alignment.Center) {
+                                    CircularProgressIndicator(color = c.primary, strokeWidth = 4.dp, modifier = Modifier.size(32.dp))
+                                }
+                            }
                         }
                     }
                 }

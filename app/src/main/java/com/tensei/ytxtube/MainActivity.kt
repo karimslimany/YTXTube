@@ -120,8 +120,8 @@ class MainActivity : ComponentActivity() {
         const val ACTION_PIP_AUDIO_ONLY = "com.tensei.ytxtube.PIP_AUDIO_ONLY"
         const val ACTION_PIP_NEXT = "com.tensei.ytxtube.PIP_NEXT"
         const val ACTION_PIP_PREVIOUS = "com.tensei.ytxtube.PIP_PREVIOUS"
-        val YOUTUBE_URL_REGEX = Regex("""(?i)\b(?:https?://|vnd\.youtube:)?(?:(?:www\.|m\.|music\.)?youtube\.com/(?:watch\?(?:.*&)?v=|shorts/|live/|embed/|v/)|youtu\.be/)([\w-]{11})""")
-        val VIDEO_ID_REGEX = Regex("""^[\w-]{11}$""")
+        val YOUTUBE_URL_REGEX = YouTubeUrlRegex
+        val VIDEO_ID_REGEX = VideoIdRegex
     }
     internal var audioOnlyFromPip = false
     private val pipAudioReceiver = object : android.content.BroadcastReceiver() {
@@ -295,6 +295,9 @@ fun YtxTubeApp() {
     var updateFeedbackError by remember { mutableStateOf(false) }
     val search = remember { SearchState(scope) }
     val lib = remember { LibraryData(scope) }
+    // Hoisted so a tab switch (which disposes MusicScreen) keeps its
+    // feed, scroll, search and open mix instead of refetching.
+    val musicState = remember { MusicFeedState(scope) }
     var signingIn by remember { mutableStateOf(false) }
     var openSettings by remember { mutableStateOf(false) }
     LaunchedEffect(updateState.message) {
@@ -489,6 +492,13 @@ fun YtxTubeApp() {
             return
         }
         if (target.isShort) {
+            // The Shorts entry renders under these overlays/sheets, so
+            // they must go or the linked Short opens hidden behind them.
+            openChannel = null
+            openPlaylist = null
+            openAllSubscriptions = false
+            player.sheet = null
+            optionsFor = null
             player.expanded = false
             shortsEntry = VideoItem(
                 id = target.videoId,
@@ -758,12 +768,15 @@ fun YtxTubeApp() {
                         openPlaylist == null && shortsEntry == null,
                 )
                 Tab.Music -> MusicScreen(
-                    lib, contentPadding, onOpen = player::openMusic, onSearch = { openSearch = true },
+                    lib, musicState, contentPadding, onOpen = player::openMusic, onSearch = { openSearch = true },
                     onAccount = { openSettings = true },
                     onPlayNext = player::playNextMusic,
                     onPlayLast = player::playLastMusic,
                     onOpenQueue = { items, index -> player.openMusicQueue(items, index) },
                     scrollToTop = scrollToTop[Tab.Music] ?: 0,
+                    backEnabled = !player.expanded && !openSettings && !openSearch && !signingIn &&
+                        !showFullscreen && !openAllSubscriptions && openChannel == null &&
+                        openPlaylist == null && shortsEntry == null,
                 )
                 Tab.Shorts -> ShortsScreen(
                     onBack = { tab = Tab.Home },
