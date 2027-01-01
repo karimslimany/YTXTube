@@ -89,6 +89,43 @@ class HypeParseTest {
         assertTrue(JSONObject(offer.options.single().bodyJson).getString("params") == "p9")
     }
 
+    @Test fun overflowMenuItemOutsidePrimaryInfoCaptured() {
+        // Official Android app shape (device-verified 2027-01-01): Hype
+        // sits in the overflow (...) sheet with subtitle "Boost this
+        // rising creator's videos", outside videoPrimaryInfoRenderer.
+        val next = JSONObject(
+            """
+            {"contents":{"slimVideoMetadataRenderer":{"menu":{"menuRenderer":{"items":[
+              {"menuServiceItemRenderer":{"text":{"runs":[{"text":"Download"}]},
+                "serviceEndpoint":{"commandMetadata":{"webCommandMetadata":{"sendPost":true,"apiUrl":"/youtubei/v1/offline/video_formats"}},
+                  "offlineVideoEndpoint":{"videoId":"abc12345678"}}}},
+              {"listItemViewModel":{"title":{"content":"Hype"},
+                "subtitle":{"content":"Boost this rising creator's videos"},
+                "rendererContext":{"commandContext":{"onTap":{"innertubeCommand":{
+                  "clickTrackingParams":"ctMenu",
+                  "commandMetadata":{"webCommandMetadata":{"sendPost":true,"apiUrl":"/youtubei/v1/hype/send"}},
+                  "hypeEndpoint":{"target":{"videoId":"abc12345678"},"params":"pm"}}}}}}}
+            ]}}}}}
+            """.trimIndent(),
+        )
+        val offer = parseHypeOffer(next, clientName = "ANDROID")!!
+        assertEquals(1, offer.options.size)
+        assertEquals("Hype", offer.options.single().label)
+        assertEquals("hype/send", offer.options.single().apiPath)
+        assertEquals("ANDROID", offer.options.single().clientName)
+        assertEquals("ctMenu", offer.options.single().clickTracking)
+    }
+
+    @Test fun longTitleContainingHypeIsNotAButton() {
+        val next = nextWithMenu(
+            """{"items":[{"menuServiceItemRenderer":{
+              "text":{"runs":[{"text":"This hype train video explains everything about hype"}]},
+              "serviceEndpoint":{"commandMetadata":{"webCommandMetadata":{"sendPost":true,"apiUrl":"/youtubei/v1/like/like"}},
+                "likeEndpoint":{"target":{"videoId":"abc12345678"}}}}}]}""",
+        )
+        assertNull(parseHypeOffer(next))
+    }
+
     @Test fun leaderboardBadgeIsNotAButton() {
         val next = nextWithMenu(
             """{"topLevelButtons":[

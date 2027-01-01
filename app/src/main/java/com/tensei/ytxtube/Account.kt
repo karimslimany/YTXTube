@@ -159,6 +159,8 @@ data class HypeOption(
     val apiPath: String,
     val bodyJson: String,
     val clickTracking: String?,
+    /** Client context the offer came from; the send reuses it verbatim. */
+    val clientName: String = "WEB",
 )
 
 @Immutable
@@ -946,7 +948,7 @@ private val HYPE_WORD = Regex("(?i)\\bhype\\b")
 
 /** Own label fields of a button/menu object (not its children's). */
 private fun hypeLabelOf(obj: JSONObject): String? {
-    for (key in listOf("title", "tooltip", "accessibilityText", "text", "label")) {
+    for (key in listOf("title", "tooltip", "accessibilityText", "text", "label", "subtitle", "description")) {
         val v = obj.opt(key) ?: continue
         val s = when (v) {
             is String -> v
@@ -1020,10 +1022,18 @@ private fun hypeDirectCommand(obj: JSONObject): HypeOption? {
         }
     }
     // Only the object's own command carriers, not arbitrary children.
-    for (key in listOf("onTap", "serviceEndpoint", "command", "navigationEndpoint", "rendererContext")) {
+    // The official app's overflow-menu Hype item (verified on device
+    // 2027-01-01) may carry its command under any of these, or the
+    // visited node may itself be the innertubeCommand.
+    for (key in listOf(
+        "onTap", "onTapCommand", "tapCommand", "serviceEndpoint", "command",
+        "innertubeCommand", "navigationEndpoint", "endpoint", "action",
+        "commandContext", "rendererContext",
+    )) {
         obj.optJSONObject(key)?.let { search(it, 0) }
         if (found != null) break
     }
+    if (found == null && obj.has("commandMetadata")) search(obj, 0)
     return found
 }
 
@@ -1033,24 +1043,32 @@ private fun hypeDirectCommand(obj: JSONObject): HypeOption? {
  * probe 2027-01-01: WEB+ANDROID, leaderboard videos, gl US/EG/DZ), so a
  * null here means YouTube did not offer Hype for this viewer/video.
  */
-internal fun parseHypeOffer(next: JSONObject): HypeOffer? {
-    var menu: JSONObject? = null
-    next.walk { key, obj ->
-        if (key == "videoPrimaryInfoRenderer" && menu == null) {
-            menu = obj.optJSONObject("videoActions")?.optJSONObject("menuRenderer")
-        }
-    }
-    val root = menu ?: return null
+internal fun parseHypeOffer(next: JSONObject, clientName: String = "WEB"): HypeOffer? {
+    // Search the WHOLE response, not only videoPrimaryInfoRenderer's
+    // menu: on the official Android app Hype lives in the overflow
+    // (...) bottom sheet (Ask/Save/Download/Hype/Thanks/Report,
+    // verified on device 2027-01-01), whose menu items can sit under
+    // slim metadata / engagement structures the WEB primary-info menu
+    // does not have. A hype-labelled node with a real POST command is
+    // required either way, so points/badges alone never make a button.
     val options = mutableListOf<HypeOption>()
     fun visit(o: JSONObject, inHype: Boolean) {
         val label = hypeLabelOf(o)
-        val isHype = label != null && HYPE_WORD.containsMatchIn(label) &&
-            !label.contains("leaderboard", ignoreCase = true)
+        // Short labels only: a long title/description merely containing
+        // the word "hype" must never turn its command into the button.
+        val isHype = label != null && label.length <= 48 &&
+            !label.contains("leaderboard", ignoreCase = true) &&
+            (HYPE_WORD.containsMatchIn(label) ||
+                label.contains("Boost this rising creator", ignoreCase = true))
         if (isHype || inHype) {
             hypeDirectCommand(o)?.let { opt ->
-                val named = if (label != null && (isHype || label.contains("point", ignoreCase = true))) {
-                    opt.copy(label = label)
-                } else opt
+                val named = when {
+                    label != null && HYPE_WORD.containsMatchIn(label) ->
+                        opt.copy(label = label, clientName = clientName)
+                    label != null && label.contains("Boost this rising creator", ignoreCase = true) ->
+                        opt.copy(label = "Hype", clientName = clientName)
+                    else -> opt.copy(clientName = clientName)
+                }
                 if (options.none { it.apiPath == named.apiPath && it.bodyJson == named.bodyJson }) {
                     options += named
                 }
@@ -1066,7 +1084,7 @@ internal fun parseHypeOffer(next: JSONObject): HypeOffer? {
             }
         }
     }
-    visit(root, false)
+    visit(next, false)
     if (options.isEmpty()) return null
     var points: String? = null
     next.walk { key, obj ->
@@ -2457,7 +2475,20 @@ object InnerTube {
                     ?.optString("browseId")?.takeIf { it.startsWith("UC") }?.let { if (channelId == null) channelId = it }
             }
         }
-        VideoAccountState(like, subscribed, channelId, hype = parseHypeOffer(next))
+        // Hype is offered in the official app's overflow menu; the
+        // signed-in WEB /next above may omit it while the ANDROID
+        // context (what the official app sends) carries the menu item.
+        // Only pay the extra request when WEB offered nothing.
+        val hype = parseHypeOffer(next) ?: runCatching {
+            val androidNext = post(
+                "next", JSONObject().put("videoId", videoId),
+                clientName = "ANDROID", clientVersionOverride = "20.10.38",
+                clientIdHeader = "3",
+                userAgent = "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip",
+            )
+            parseHypeOffer(androidNext, clientName = "ANDROID")
+        }.getOrNull()
+        VideoAccountState(like, subscribed, channelId, hype = hype)
     }
 
     /**
@@ -2468,11 +2499,22 @@ object InnerTube {
      * and never retry blindly.
      */
     suspend fun sendHype(option: HypeOption): String? = withContext(Dispatchers.IO) {
-        val resp = post(
-            option.apiPath,
-            JSONObject(option.bodyJson),
-            clickTrackingParams = option.clickTracking,
-        )
+        val resp = if (option.clientName == "ANDROID") {
+            post(
+                option.apiPath,
+                JSONObject(option.bodyJson),
+                clickTrackingParams = option.clickTracking,
+                clientName = "ANDROID", clientVersionOverride = "20.10.38",
+                clientIdHeader = "3",
+                userAgent = "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip",
+            )
+        } else {
+            post(
+                option.apiPath,
+                JSONObject(option.bodyJson),
+                clickTrackingParams = option.clickTracking,
+            )
+        }
         resp.optJSONObject("error")?.let { err ->
             throw IOException(
                 err.optString("message").ifBlank { null }
