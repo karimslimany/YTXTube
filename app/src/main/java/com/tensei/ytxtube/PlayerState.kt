@@ -832,6 +832,36 @@ class PlayerState(private val scope: CoroutineScope) {
         }
     }
 
+    var hypeSending by mutableStateOf(false)
+        private set
+
+    /**
+     * Send one free Hype. No optimistic state and no retry: hype cannot
+     * be undone, counts against 3/week, and a silent retry could spend
+     * two. On success re-read account state so the offer/points refresh
+     * from the server.
+     */
+    fun sendHype(option: HypeOption) {
+        val id = current?.id ?: return
+        if (hypeSending) return
+        hypeSending = true
+        scope.launch {
+            runCatching { InnerTube.sendHype(option) }
+                .onSuccess { toast ->
+                    actionMessage = toast ?: "Hyped! Points sent."
+                    runCatching { InnerTube.videoState(id) }.onSuccess {
+                        if (current?.id == id) accountState = it
+                    }
+                }
+                .onFailure {
+                    if (it is kotlinx.coroutines.CancellationException) throw it
+                    actionMessage = it.message?.takeIf { m -> m.isNotBlank() }
+                        ?: "Couldn't hype this video."
+                }
+            hypeSending = false
+        }
+    }
+
     fun toggleWatchLater() {
         val id = current?.id ?: return
         val add = !inWatchLater

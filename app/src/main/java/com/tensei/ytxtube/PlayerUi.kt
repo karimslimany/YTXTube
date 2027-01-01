@@ -96,6 +96,9 @@ import androidx.compose.material.icons.rounded.ThumbDown
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.ThumbUp
 import androidx.compose.material.icons.rounded.WatchLater
+import androidx.compose.material.icons.rounded.Whatshot
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -742,6 +745,54 @@ private fun AccountActions(state: PlayerState) {
             description = "Dislike",
         ) {
             state.toggleDislike()
+        }
+    }
+    // Hype appears only when YouTube itself offered it in the signed-in
+    // /next response (eligible channel/video/viewer) — never guessed.
+    val hype = state.accountState?.hype
+    var showHype by remember(state.current?.id) { mutableStateOf(false) }
+    if (hype != null) {
+        ActionPill(
+            icon = Icons.Rounded.Whatshot,
+            label = hype.pointsLabel?.let { "Hype $it" } ?: "Hype",
+            active = false,
+            flourish = Flourish.Pop,
+            shape = CircleShape,
+            description = "Hype this video",
+        ) {
+            if (!state.hypeSending) showHype = true
+        }
+        if (showHype) {
+            AlertDialog(
+                onDismissRequest = { showHype = false },
+                title = { Text("Hype this video?") },
+                text = {
+                    Text(
+                        "Hype sends points to this video's leaderboard ranking. " +
+                            "It uses one of your 3 free hypes this week and can't be undone.",
+                    )
+                },
+                confirmButton = {
+                    if (hype.options.size == 1) {
+                        TextButton(onClick = {
+                            showHype = false
+                            state.sendHype(hype.options.first())
+                        }) { Text(hype.options.first().label) }
+                    } else {
+                        Row {
+                            hype.options.forEach { option ->
+                                TextButton(onClick = {
+                                    showHype = false
+                                    state.sendHype(option)
+                                }) { Text(option.label) }
+                            }
+                        }
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showHype = false }) { Text("Cancel") }
+                },
+            )
         }
     }
     ActionPill(

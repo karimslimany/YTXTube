@@ -139,7 +139,33 @@ data class ChannelHeaderMeta(val handle: String?, val subscribers: Long, val vid
 enum class LikeStatus { Like, Dislike, None }
 
 @Immutable
-data class VideoAccountState(val like: LikeStatus, val subscribed: Boolean?, val channelId: String?)
+data class VideoAccountState(
+    val like: LikeStatus,
+    val subscribed: Boolean?,
+    val channelId: String?,
+    val hype: HypeOffer? = null,
+)
+
+/**
+ * One server-offered Hype action, captured verbatim from the signed-in
+ * /next response: the innertubeCommand's apiUrl plus its endpoint object
+ * as the request body (the same shape the web client sends for like:
+ * commandMetadata.webCommandMetadata.apiUrl + likeEndpoint{target,params}).
+ * Hype is never guessed client-side — no renderer, no button.
+ */
+@Immutable
+data class HypeOption(
+    val label: String,
+    val apiPath: String,
+    val bodyJson: String,
+    val clickTracking: String?,
+)
+
+@Immutable
+data class HypeOffer(
+    val options: List<HypeOption>,
+    val pointsLabel: String?,
+)
 
 class NotSignedInException : IOException("Not signed in")
 
@@ -914,6 +940,142 @@ internal enum class PostIdentityMode {
     PageHalf,
     /** X-Goog-PageId = full datasync token. */
     FullHeader,
+}
+
+private val HYPE_WORD = Regex("(?i)\\bhype\\b")
+
+/** Own label fields of a button/menu object (not its children's). */
+private fun hypeLabelOf(obj: JSONObject): String? {
+    for (key in listOf("title", "tooltip", "accessibilityText", "text", "label")) {
+        val v = obj.opt(key) ?: continue
+        val s = when (v) {
+            is String -> v
+            is JSONObject -> v.optString("content").ifBlank { null }
+                ?: v.optString("simpleText").ifBlank { null }
+                ?: v.optJSONArray("runs")?.let { runs ->
+                    buildString {
+                        for (i in 0 until runs.length()) {
+                            append(runs.optJSONObject(i)?.optString("text").orEmpty())
+                        }
+                    }.ifBlank { null }
+                }
+            else -> null
+        }
+        if (!s.isNullOrBlank()) return s.trim()
+    }
+    obj.optString("iconName").ifBlank { null }?.let { return it }
+    obj.optJSONObject("icon")?.optString("iconType")?.ifBlank { null }?.let { return it }
+    return null
+}
+
+private val HYPE_POPUP_KEYS = setOf(
+    "openPopupAction", "showSheetCommand", "modalEndpoint", "popup",
+    "sheetViewModel", "confirmDialogRenderer", "dialogViewModel",
+)
+
+/**
+ * The direct innertubeCommand of a button object: apiUrl + endpoint body,
+ * without descending into popup/sheet content (those inner buttons are
+ * separate options, e.g. the points card).
+ */
+private fun hypeDirectCommand(obj: JSONObject): HypeOption? {
+    var found: HypeOption? = null
+    fun search(o: JSONObject, depth: Int) {
+        if (found != null || depth > 8) return
+        val meta = o.optJSONObject("commandMetadata")?.optJSONObject("webCommandMetadata")
+        val apiUrl = meta?.optString("apiUrl")?.ifBlank { null }
+        if (apiUrl != null && meta.optBoolean("sendPost", true)) {
+            val path = apiUrl.removePrefix("/youtubei/v1/")
+            if (path != apiUrl && !path.startsWith("browse") && !path.startsWith("search") &&
+                !path.startsWith("share/") && !path.contains("sign_in")
+            ) {
+                val keys = o.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    if (k.endsWith("Endpoint")) {
+                        o.optJSONObject(k)?.let { endpoint ->
+                            found = HypeOption(
+                                label = hypeLabelOf(obj) ?: "Hype",
+                                apiPath = path,
+                                bodyJson = endpoint.toString(),
+                                clickTracking = o.optString("clickTrackingParams").ifBlank { null },
+                            )
+                        }
+                        if (found != null) return
+                    }
+                }
+            }
+        }
+        val keys = o.keys()
+        while (keys.hasNext() && found == null) {
+            val k = keys.next()
+            if (k in HYPE_POPUP_KEYS) continue
+            when (val v = o.opt(k)) {
+                is JSONObject -> search(v, depth + 1)
+                is JSONArray -> for (i in 0 until v.length()) {
+                    v.optJSONObject(i)?.let { search(it, depth + 1) }
+                    if (found != null) break
+                }
+            }
+        }
+    }
+    // Only the object's own command carriers, not arbitrary children.
+    for (key in listOf("onTap", "serviceEndpoint", "command", "navigationEndpoint", "rendererContext")) {
+        obj.optJSONObject(key)?.let { search(it, 0) }
+        if (found != null) break
+    }
+    return found
+}
+
+/**
+ * Extract the server-offered Hype action from a signed-in /next response.
+ * Anonymous responses carry hype points/badges but no button (verified by
+ * probe 2027-01-01: WEB+ANDROID, leaderboard videos, gl US/EG/DZ), so a
+ * null here means YouTube did not offer Hype for this viewer/video.
+ */
+internal fun parseHypeOffer(next: JSONObject): HypeOffer? {
+    var menu: JSONObject? = null
+    next.walk { key, obj ->
+        if (key == "videoPrimaryInfoRenderer" && menu == null) {
+            menu = obj.optJSONObject("videoActions")?.optJSONObject("menuRenderer")
+        }
+    }
+    val root = menu ?: return null
+    val options = mutableListOf<HypeOption>()
+    fun visit(o: JSONObject, inHype: Boolean) {
+        val label = hypeLabelOf(o)
+        val isHype = label != null && HYPE_WORD.containsMatchIn(label) &&
+            !label.contains("leaderboard", ignoreCase = true)
+        if (isHype || inHype) {
+            hypeDirectCommand(o)?.let { opt ->
+                val named = if (label != null && (isHype || label.contains("point", ignoreCase = true))) {
+                    opt.copy(label = label)
+                } else opt
+                if (options.none { it.apiPath == named.apiPath && it.bodyJson == named.bodyJson }) {
+                    options += named
+                }
+            }
+        }
+        val keys = o.keys()
+        while (keys.hasNext()) {
+            when (val v = o.opt(keys.next())) {
+                is JSONObject -> visit(v, inHype || isHype)
+                is JSONArray -> for (i in 0 until v.length()) {
+                    v.optJSONObject(i)?.let { visit(it, inHype || isHype) }
+                }
+            }
+        }
+    }
+    visit(root, false)
+    if (options.isEmpty()) return null
+    var points: String? = null
+    next.walk { key, obj ->
+        if (key == "hypePointsEntity" && points == null) {
+            points = obj.optJSONObject("compactRollToNumber")?.optString("text")?.ifBlank { null }
+                ?: obj.optJSONObject("compactRollFromNumber")?.optString("text")?.ifBlank { null }
+        }
+    }
+    return HypeOffer(options, points)
 }
 
 object InnerTube {
@@ -2295,7 +2457,36 @@ object InnerTube {
                     ?.optString("browseId")?.takeIf { it.startsWith("UC") }?.let { if (channelId == null) channelId = it }
             }
         }
-        VideoAccountState(like, subscribed, channelId)
+        VideoAccountState(like, subscribed, channelId, hype = parseHypeOffer(next))
+    }
+
+    /**
+     * Send one free Hype exactly as the server offered it (apiUrl +
+     * endpoint body verbatim). Returns YouTube's own confirmation text
+     * when the response carries one. Hype cannot be undone and counts
+     * against the viewer's 3 free hypes/week, so callers confirm first
+     * and never retry blindly.
+     */
+    suspend fun sendHype(option: HypeOption): String? = withContext(Dispatchers.IO) {
+        val resp = post(
+            option.apiPath,
+            JSONObject(option.bodyJson),
+            clickTrackingParams = option.clickTracking,
+        )
+        resp.optJSONObject("error")?.let { err ->
+            throw IOException(
+                err.optString("message").ifBlank { null }
+                    ?: err.optString("status").ifBlank { null }
+                    ?: "YouTube refused the hype.",
+            )
+        }
+        var toast: String? = null
+        resp.walk { key, obj ->
+            if (toast == null && (key == "toastRenderer" || key == "notificationTextRenderer")) {
+                toast = obj.text("text") ?: obj.text("responseText")
+            }
+        }
+        toast
     }
 
 

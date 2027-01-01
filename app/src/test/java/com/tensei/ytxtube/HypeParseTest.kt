@@ -1,0 +1,102 @@
+package com.tensei.ytxtube
+
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * Hype is server-offered only: anonymous /next responses (probed live
+ * 2027-01-01, WEB+ANDROID leaderboard videos) carry hype points/badges
+ * but no button, so parsing must return null there and only surface a
+ * button when the signed-in response carries a real innertubeCommand
+ * (apiUrl + endpoint body, the shape the like button uses).
+ */
+class HypeParseTest {
+
+    private fun nextWithMenu(menu: String, extra: String = "") = JSONObject(
+        """
+        {"contents":{"twoColumnWatchNextResults":{"results":{"results":{"contents":[
+          {"videoPrimaryInfoRenderer":{"videoActions":{"menuRenderer":$menu}}}
+        ]}}}}$extra}
+        """.trimIndent(),
+    )
+
+    @Test fun anonymousShapeHasNoHype() {
+        // Like/share/save only, plus a "#1 hyped" badge elsewhere.
+        val next = nextWithMenu(
+            """{"topLevelButtons":[
+              {"buttonViewModel":{"iconName":"SHARE","title":"Share","onTap":{"innertubeCommand":{
+                "commandMetadata":{"webCommandMetadata":{"sendPost":true,"apiUrl":"/youtubei/v1/share/get_share_panel"}},
+                "shareEndpoint":{"serializedShareEntity":"x"}}}}}
+            ],"flexibleItems":[]}""",
+            extra = ""","frameworkUpdates":{"entityBatchUpdate":{"mutations":[
+              {"payload":{"hypePointsEntity":{"compactRollToNumber":{"text":"8.5M"}}}}]}}""",
+        )
+        assertNull(parseHypeOffer(next))
+    }
+
+    @Test fun directHypeButtonCapturedVerbatim() {
+        val next = nextWithMenu(
+            """{"topLevelButtons":[],"flexibleItems":[
+              {"menuFlexibleItemRenderer":{"menuItem":{"buttonViewModel":{
+                "iconName":"HYPE","title":"Hype",
+                "onTap":{"serialCommand":{"commands":[
+                  {"logGestureCommand":{"trackingParams":"log"}},
+                  {"innertubeCommand":{
+                    "clickTrackingParams":"ct123",
+                    "commandMetadata":{"webCommandMetadata":{"sendPost":true,"apiUrl":"/youtubei/v1/hype/send"}},
+                    "hypeEndpoint":{"target":{"videoId":"abc12345678"},"params":"Cg0K"}}}
+                ]}}}}}}
+            ]}""",
+            extra = ""","frameworkUpdates":{"entityBatchUpdate":{"mutations":[
+              {"payload":{"hypePointsEntity":{"compactRollToNumber":{"text":"8.5M"}}}}]}}""",
+        )
+        val offer = parseHypeOffer(next)!!
+        assertEquals("8.5M", offer.pointsLabel)
+        assertEquals(1, offer.options.size)
+        val opt = offer.options.single()
+        assertEquals("Hype", opt.label)
+        assertEquals("hype/send", opt.apiPath)
+        assertEquals("ct123", opt.clickTracking)
+        val body = JSONObject(opt.bodyJson)
+        assertEquals("abc12345678", body.getJSONObject("target").getString("videoId"))
+        assertEquals("Cg0K", body.getString("params"))
+    }
+
+    @Test fun popupCardOptionsCapturedWithLabels() {
+        val next = nextWithMenu(
+            """{"items":[
+              {"menuServiceItemRenderer":{
+                "text":{"runs":[{"text":"Hype"}]},
+                "icon":{"iconType":"HYPE"},
+                "serviceEndpoint":{"openPopupAction":{"popup":{"confirmDialogRenderer":{
+                  "confirmButton":{"buttonRenderer":{
+                    "text":{"runs":[{"text":"Hype 2K points"}]},
+                    "serviceEndpoint":{
+                      "clickTrackingParams":"ct9",
+                      "commandMetadata":{"webCommandMetadata":{"sendPost":true,"apiUrl":"/youtubei/v1/hype/send"}},
+                      "hypeEndpoint":{"target":{"videoId":"abc12345678"},"params":"p9"}}}}
+                }}}}}
+              }
+            ]}""",
+        )
+        val offer = parseHypeOffer(next)!!
+        assertEquals(1, offer.options.size)
+        assertEquals("Hype 2K points", offer.options.single().label)
+        assertEquals("hype/send", offer.options.single().apiPath)
+        assertTrue(JSONObject(offer.options.single().bodyJson).getString("params") == "p9")
+    }
+
+    @Test fun leaderboardBadgeIsNotAButton() {
+        val next = nextWithMenu(
+            """{"topLevelButtons":[
+              {"buttonViewModel":{"title":"#1 hyped","onTap":{"innertubeCommand":{
+                "commandMetadata":{"webCommandMetadata":{"apiUrl":"/youtubei/v1/browse"}},
+                "browseEndpoint":{"browseId":"FEhype_leaderboard"}}}}}
+            ]}""",
+        )
+        assertNull(parseHypeOffer(next))
+    }
+}
