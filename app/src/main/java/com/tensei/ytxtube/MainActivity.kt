@@ -170,7 +170,7 @@ class MainActivity : ComponentActivity() {
             )
         }
         enableEdgeToEdge(statusBarStyle = barStyle, navigationBarStyle = barStyle)
-        setHighestRefreshRate()
+        RefreshRate.attach(this)
         enableHdrOutput()
 
         if (Build.VERSION.SDK_INT >= 33 &&
@@ -199,7 +199,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        setHighestRefreshRate()
+        RefreshRate.onResume()
         Downloads.onAppForeground()
         if (audioOnlyFromPip) {
             audioOnlyFromPip = false
@@ -208,8 +208,21 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        RefreshRate.detach(this)
         runCatching { unregisterReceiver(pipAudioReceiver) }
         super.onDestroy()
+    }
+
+    override fun dispatchTouchEvent(event: android.view.MotionEvent): Boolean {
+        // Any touch means the user is interacting: restore the panel's
+        // full refresh rate at once (the playback cap re-applies after
+        // an idle stretch, see RefreshRate).
+        if (event.actionMasked == android.view.MotionEvent.ACTION_DOWN ||
+            event.actionMasked == android.view.MotionEvent.ACTION_MOVE
+        ) {
+            RefreshRate.onUserInteraction()
+        }
+        return super.dispatchTouchEvent(event)
     }
 
     // Shorts keep playing audio-only in the background (no PiP).
@@ -231,17 +244,6 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         intentHandler?.invoke(intent)
-    }
-
-    private fun setHighestRefreshRate() {
-        // Let Android's adaptive refresh-rate scheduler use 90/120Hz for UI gestures
-        // and drop to 60Hz (or lower on LTPO) during video playback and idle states.
-        runCatching {
-            val lp = window.attributes
-            lp.preferredDisplayModeId = 0
-            lp.preferredRefreshRate = 0f
-            window.attributes = lp
-        }
     }
 
     /**

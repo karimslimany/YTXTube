@@ -183,6 +183,32 @@ fun VideoContent(
             controlsVisible = false
         }
     }
+    // Battery: once controls hide and the video is simply playing,
+    // cap the panel at a content-matched refresh rate (60Hz for
+    // up-to-60fps video) like the official app; any touch restores
+    // full rate via MainActivity.dispatchTouchEvent. Mini-player
+    // (not interactive) never caps — the user is browsing then.
+    LaunchedEffect(
+        state.isPlaying,
+        controlsVisible,
+        state.scrubDragging,
+        state.videoFps,
+        state.isMusicMode,
+        interactive,
+        PowerSaver.active,
+    ) {
+        val cap = if (state.isPlaying && !controlsVisible && !state.scrubDragging &&
+            interactive && !state.isMusicMode
+        ) {
+            playbackCapHz(state.videoFps, PowerSaver.active)
+        } else {
+            0f
+        }
+        RefreshRate.setPlaybackCap(RefreshCapSource.VIDEO, cap)
+    }
+    DisposableEffect(Unit) {
+        onDispose { RefreshRate.setPlaybackCap(RefreshCapSource.VIDEO, 0f) }
+    }
     val reduced = rememberReducedMotion()
     val visibleAlpha by animateFloatAsState(
         targetValue = if (controlsVisible) 1f else 0f,

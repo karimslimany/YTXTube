@@ -192,7 +192,7 @@ private class ShortsFeedState(
             seen += videos.map { it.id }
             next = warm.next
             loaded = true
-            StreamCache.prefetchAll(videos.take(8).map { it.id })
+            StreamCache.prefetchAll(videos.take(shortsPrefetchCount(PowerSaver.active)).map { it.id })
         }
         scope.launch {
             runCatching { InnerTube.shorts(null, seen) }
@@ -213,7 +213,7 @@ private class ShortsFeedState(
                         // Start resolving streams the moment the list lands,
                         // not when the pager settles — extraction is the
                         // slow part, and the first Shorts should be warm.
-                        StreamCache.prefetchAll(videos.take(8).map { it.id })
+                        StreamCache.prefetchAll(videos.take(shortsPrefetchCount(PowerSaver.active)).map { it.id })
                     }
                 }
                 .onFailure { if (warm == null) error = YouTube.friendlyError(it) }
@@ -262,7 +262,7 @@ private class ShortsFeedState(
                     if (newItems.isNotEmpty()) {
                         videos = videos + newItems
                         seen += newItems.map { it.id }
-                        StreamCache.prefetchAll(newItems.take(8).map { it.id })
+                        StreamCache.prefetchAll(newItems.take(shortsPrefetchCount(PowerSaver.active)).map { it.id })
                     }
                     next = page.next ?: "anon_shorts:${(videos.size / 10) % 9}:start"
                 }
@@ -607,6 +607,21 @@ fun ShortsScreen(
                 view.keepScreenOn = false
             }
         }
+    }
+    // Battery: a settled, playing Short caps the panel at 60Hz like
+    // long-form playback; swiping (any touch) restores full rate at
+    // once so paging stays at 90/120Hz, and the cap re-applies after
+    // an idle stretch. Comments/menu/scrubbing release it.
+    LaunchedEffect(actuallyPlaying, active, commentsOpen, menuOpen, scrubbing, duration, PowerSaver.active) {
+        val cap = if (actuallyPlaying && active && !commentsOpen && !menuOpen && !scrubbing) {
+            playbackCapHz(exo.videoFormat?.frameRate ?: 0f, PowerSaver.active)
+        } else {
+            0f
+        }
+        RefreshRate.setPlaybackCap(RefreshCapSource.SHORTS, cap)
+    }
+    DisposableEffect(Unit) {
+        onDispose { RefreshRate.setPlaybackCap(RefreshCapSource.SHORTS, 0f) }
     }
     // Progress updates: Player.Listener events do not fire continuously
     // during playback, so a poll is still needed while frames advance —

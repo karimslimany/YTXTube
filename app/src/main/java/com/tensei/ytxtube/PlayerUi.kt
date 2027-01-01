@@ -225,15 +225,20 @@ fun PlayerScreen(
         }
     }
     val ambientColor by animateColorAsState(dominantColor, tween(600), label = "ambient")
-    // No infinite redraw while paused. The drift is quantized to 0.02 steps
-    // and only read inside drawBehind below, so the full-screen gradients
-    // redraw a few times a second instead of every frame (and reading the
-    // raw animation value here no longer recomposes the whole screen).
+    // No infinite redraw while paused — or while simply watching with
+    // controls hidden: an infinite transition keeps the frame clock
+    // (and a 90/120Hz panel) awake even when its value is only read
+    // quantized in drawBehind, which is exactly the battery drain the
+    // refresh-rate cap exists to stop. The drift resumes the moment
+    // controls come back; a frozen glow mid-video is imperceptible.
+    // Plain (non-snapshot) holder so freezing/resuming the drift
+    // neither jumps the glow nor recomposes on every frame.
+    val ambientDriftHolder = remember { floatArrayOf(0.5f) }
     val ambientDriftState: androidx.compose.runtime.State<Float> =
-        if (GlassQuality.effectsSupported && state.isPlaying) {
+        if (GlassQuality.effectsSupported && state.isPlaying && state.videoControlsVisible) {
             val ambientMotion = androidx.compose.animation.core.rememberInfiniteTransition(label = "ambientDrift")
             val drift = ambientMotion.animateFloat(
-                initialValue = 0f,
+                initialValue = ambientDriftHolder[0],
                 targetValue = 1f,
                 animationSpec = androidx.compose.animation.core.infiniteRepeatable(
                     animation = tween(14_000, easing = androidx.compose.animation.core.LinearEasing),
@@ -241,11 +246,15 @@ fun PlayerScreen(
                 ),
                 label = "ambientDriftValue",
             )
+            LaunchedEffect(drift) {
+                androidx.compose.runtime.snapshotFlow { drift.value }
+                    .collect { ambientDriftHolder[0] = it }
+            }
             remember(drift) {
                 derivedStateOf { (drift.value * 50f).toInt().coerceIn(0, 50) / 50f }
             }
         } else {
-            remember { mutableStateOf(0.5f) }
+            remember { mutableStateOf(ambientDriftHolder[0]) }
         }
 
     val isDark = isDarkTheme()

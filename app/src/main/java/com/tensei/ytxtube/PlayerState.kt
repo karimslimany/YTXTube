@@ -70,6 +70,9 @@ class PlayerState(private val scope: CoroutineScope) {
 
     var isPlaying by mutableStateOf(false)
         private set
+    /** Frame rate of the playing video format, 0 while unknown. */
+    var videoFps by mutableFloatStateOf(0f)
+        private set
     var isBuffering by mutableStateOf(false)
         private set
     var positionMs by mutableLongStateOf(0L)
@@ -1356,6 +1359,7 @@ class PlayerState(private val scope: CoroutineScope) {
         bufferedMs = player.bufferedPosition.coerceAtLeast(0L)
         durationMs = player.duration.takeIf { it > 0 } ?: ((current?.durationSec ?: 0L) * 1000L)
         speed = player.playbackParameters.speed
+        videoFps = player.videoFormat?.frameRate?.takeIf { it > 0f } ?: 0f
         loopEnabled = player.repeatMode == Player.REPEAT_MODE_ONE
 
         if (selectedSubtitleLanguage != null && activeCues.isNotEmpty()) {
@@ -1555,11 +1559,27 @@ fun rememberPlayerState(): PlayerState {
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer) }
     }
-    LaunchedEffect(state.isPlaying, PowerSaver.active, uiStarted) {
+    LaunchedEffect(
+        state.isPlaying,
+        PowerSaver.active,
+        uiStarted,
+        state.videoControlsVisible,
+        state.selectedSubtitleLanguage,
+        state.scrubDragging,
+    ) {
         while (isActive && state.isPlaying && uiStarted) {
             state.syncFromPlayer()
-            // Battery/heat saver: poll position half as often.
-            delay(if (PowerSaver.active) 1_000 else 500)
+            // Controls hidden and no captions: nothing on screen needs
+            // sub-second position, so wake the main looper half as
+            // often through a long video (see positionPollMs).
+            delay(
+                positionPollMs(
+                    powerSaver = PowerSaver.active,
+                    controlsVisible = state.videoControlsVisible,
+                    captionsOn = state.selectedSubtitleLanguage != null,
+                    scrubbing = state.scrubDragging,
+                ),
+            )
         }
     }
     return state
