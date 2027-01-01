@@ -337,6 +337,15 @@ class PlayerState(private val scope: CoroutineScope) {
 
     var actionMessage by mutableStateOf<String?>(null)
 
+    /** Temporary Hype diagnostic (2.3.6.106): shown once per video. */
+    private val hypeDiagShown = mutableSetOf<String>()
+
+    internal fun maybeShowHypeDiag(videoId: String, state: VideoAccountState) {
+        val diag = state.hypeDiag ?: return
+        if (state.hype != null) return
+        if (hypeDiagShown.add(videoId)) actionMessage = diag
+    }
+
     private var loadJob: Job? = null
 
     private var pendingStart: VideoItem? = null
@@ -464,7 +473,12 @@ class PlayerState(private val scope: CoroutineScope) {
         if (Account.signedIn) {
             scope.launch {
                 runCatching { InnerTube.videoState(item.id) }
-                    .onSuccess { if (current?.id == item.id) { accountState = it; originalLike = it.like } }
+                    .onSuccess {
+                        if (current?.id == item.id) {
+                            accountState = it; originalLike = it.like
+                            maybeShowHypeDiag(item.id, it)
+                        }
+                    }
                     .onFailure {
                         if (it is kotlinx.coroutines.CancellationException) throw it
                         if (BuildConfig.DEBUG) Log.w(TAG, "account state for ${item.id}", it)
@@ -749,7 +763,12 @@ class PlayerState(private val scope: CoroutineScope) {
         if (!Account.signedIn) return
         scope.launch {
             runCatching { InnerTube.videoState(item.id) }
-                .onSuccess { if (current?.id == item.id) { accountState = it; originalLike = it.like } }
+                .onSuccess {
+                    if (current?.id == item.id) {
+                        accountState = it; originalLike = it.like
+                        maybeShowHypeDiag(item.id, it)
+                    }
+                }
                 .onFailure { Log.w(TAG, "account state for ${item.id}", it) }
         }
     }

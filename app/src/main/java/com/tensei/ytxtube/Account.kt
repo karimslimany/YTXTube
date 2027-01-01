@@ -144,6 +144,10 @@ data class VideoAccountState(
     val subscribed: Boolean?,
     val channelId: String?,
     val hype: HypeOffer? = null,
+    /** Temporary Hype diagnostic (2.3.6.106): per-context search summary
+     *  shown once per video when signed in but no Hype was offered.
+     *  Menu titles + hype node key names only — no tokens/params/ids. */
+    val hypeDiag: String? = null,
 )
 
 /**
@@ -970,6 +974,33 @@ private fun hypeLabelOf(obj: JSONObject): String? {
     return null
 }
 
+/** Every own label field (title, subtitle, icon, ...), not just the
+ *  first: a localized title must not hide an iconName of "HYPE" or the
+ *  "Boost this rising creator" subtitle. */
+private fun hypeLabelsOf(obj: JSONObject): List<String> {
+    val out = mutableListOf<String>()
+    for (key in listOf("title", "tooltip", "accessibilityText", "text", "label", "subtitle", "description")) {
+        val v = obj.opt(key) ?: continue
+        val str = when (v) {
+            is String -> v
+            is JSONObject -> v.optString("content").ifBlank { null }
+                ?: v.optString("simpleText").ifBlank { null }
+                ?: v.optJSONArray("runs")?.let { runs ->
+                    buildString {
+                        for (i in 0 until runs.length()) {
+                            append(runs.optJSONObject(i)?.optString("text").orEmpty())
+                        }
+                    }.ifBlank { null }
+                }
+            else -> null
+        }
+        if (!str.isNullOrBlank()) out += str.trim()
+    }
+    obj.optString("iconName").ifBlank { null }?.let { out += it }
+    obj.optJSONObject("icon")?.optString("iconType")?.ifBlank { null }?.let { out += it }
+    return out
+}
+
 private val HYPE_POPUP_KEYS = setOf(
     "openPopupAction", "showSheetCommand", "modalEndpoint", "popup",
     "sheetViewModel", "confirmDialogRenderer", "dialogViewModel",
@@ -1053,19 +1084,23 @@ internal fun parseHypeOffer(next: JSONObject, clientName: String = "WEB"): HypeO
     // required either way, so points/badges alone never make a button.
     val options = mutableListOf<HypeOption>()
     fun visit(o: JSONObject, inHype: Boolean) {
-        val label = hypeLabelOf(o)
+        val labels = hypeLabelsOf(o)
+        val label = labels.firstOrNull()
         // Short labels only: a long title/description merely containing
         // the word "hype" must never turn its command into the button.
-        val isHype = label != null && label.length <= 48 &&
-            !label.contains("leaderboard", ignoreCase = true) &&
-            (HYPE_WORD.containsMatchIn(label) ||
-                label.contains("Boost this rising creator", ignoreCase = true))
+        // Check EVERY label field: a localized title must not hide an
+        // iconName of "HYPE" or the boost subtitle (2.3.6.106).
+        val isHype = labels.any { l ->
+            l.length <= 48 && !l.contains("leaderboard", ignoreCase = true) &&
+                (HYPE_WORD.containsMatchIn(l) ||
+                    l.contains("Boost this rising creator", ignoreCase = true))
+        }
         if (isHype || inHype) {
             hypeDirectCommand(o)?.let { opt ->
                 val named = when {
-                    label != null && HYPE_WORD.containsMatchIn(label) ->
-                        opt.copy(label = label, clientName = clientName)
-                    label != null && label.contains("Boost this rising creator", ignoreCase = true) ->
+                    labels.any { it.length <= 48 && HYPE_WORD.containsMatchIn(it) } ->
+                        opt.copy(label = "Hype", clientName = clientName)
+                    labels.any { it.contains("Boost this rising creator", ignoreCase = true) } ->
                         opt.copy(label = "Hype", clientName = clientName)
                     else -> opt.copy(clientName = clientName)
                 }
@@ -1094,6 +1129,57 @@ internal fun parseHypeOffer(next: JSONObject, clientName: String = "WEB"): HypeO
         }
     }
     return HypeOffer(options, points)
+}
+
+/**
+ * Temporary diagnostic (2.3.6.106): summarize what one /next response
+ * carried for Hype — points presence, overflow-menu item titles, and
+ * the key names of any hype-ish node the parser saw (so a rejected
+ * shape is visible). Titles and key names only: never tokens, params,
+ * cookies, or ids.
+ */
+internal fun hypeDiagSummary(client: String, next: JSONObject): String {
+    var points = false
+    val menuTitles = mutableListOf<String>()
+    val hypeNodes = mutableListOf<String>()
+    fun visit(o: JSONObject, inMenu: Boolean) {
+        val labels = hypeLabelsOf(o)
+        val keys = o.keys().asSequence().toList()
+        if ("hypePointsEntity" in keys) points = true
+        val hypeKeys = keys.filter { it.contains("hype", ignoreCase = true) && it != "hypePointsEntity" }
+        val labelHype = labels.any {
+            it.length <= 48 && (HYPE_WORD.containsMatchIn(it) ||
+                it.contains("Boost this rising creator", ignoreCase = true))
+        }
+        if ((hypeKeys.isNotEmpty() || labelHype) && hypeNodes.size < 3) {
+            val epKeys = keys.filter { it.endsWith("Endpoint") || it == "commandMetadata" }
+            val shown = (hypeKeys + epKeys).distinct().take(6)
+            val entry = shown.joinToString(",").ifBlank { "label-only" }
+            if (entry !in hypeNodes) hypeNodes += entry
+        }
+        if (inMenu) {
+            labels.firstOrNull { it.length in 2..24 && it.none(Char::isDigit) }?.let { t ->
+                if (t !in menuTitles && menuTitles.size < 8) menuTitles += t
+            }
+        }
+        for (k in keys) {
+            val childMenu = inMenu || k.contains("menu", ignoreCase = true) ||
+                k == "listItemViewModel" || k == "menuServiceItemRenderer"
+            when (val v = o.opt(k)) {
+                is JSONObject -> visit(v, childMenu)
+                is JSONArray -> for (i in 0 until v.length()) {
+                    v.optJSONObject(i)?.let { visit(it, childMenu) }
+                }
+            }
+        }
+    }
+    visit(next, false)
+    return buildString {
+        append(client).append(':')
+        if (points) append("points,")
+        append("menu[").append(menuTitles.joinToString(",").ifBlank { "-" }).append(']')
+        append(",hypeKeys[").append(hypeNodes.joinToString(";").ifBlank { "-" }).append(']')
+    }
 }
 
 object InnerTube {
@@ -1168,6 +1254,15 @@ object InnerTube {
                                 put("osName", "Android")
                                 put("osVersion", "14")
                                 put("platform", "MOBILE")
+                            } else if (clientName == "IOS") {
+                                put("deviceMake", "Apple")
+                                put("deviceModel", "iPhone16,2")
+                                put("osName", "iPhone")
+                                put("osVersion", "18.3.1.22D72")
+                                put("platform", "MOBILE")
+                            } else if (clientName == "MWEB") {
+                                put("platform", "MOBILE")
+                                Account.visitorData()?.let { put("visitorData", it) }
                             } else {
                                 Account.visitorData()?.let { put("visitorData", it) }
                             }
@@ -1199,7 +1294,7 @@ object InnerTube {
                 .header("X-Youtube-Client-Name", clientIdHeader)
                 .header("X-Youtube-Client-Version", effectiveClientVersion)
                 .apply {
-                    if (clientName != "ANDROID") {
+                    if (clientName != "ANDROID" && clientName != "IOS") {
                         Account.visitorData()?.let { header("X-Goog-Visitor-Id", it) }
                     }
                 }
@@ -2452,8 +2547,30 @@ object InnerTube {
     }
 
 
+    /** Client contexts that plausibly carry the overflow-menu Hype item,
+     *  in hunt order. The offer is captured verbatim and the send reuses
+     *  the originating context. */
+    private data class HypeClient(
+        val name: String, val version: String?, val idHeader: String, val ua: String,
+    )
+
+    private val hypeClients = listOf(
+        HypeClient("ANDROID", "20.10.38", "3",
+            "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip"),
+        HypeClient("MWEB", null, "2",
+            "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 " +
+                "(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"),
+        HypeClient("IOS", "20.10.4", "5",
+            "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_1 like Mac OS X;)"),
+    )
+
+    private fun hypeNextBody(videoId: String) = JSONObject()
+        .put("videoId", videoId)
+        .put("contentCheckOk", true)
+        .put("racyCheckOk", true)
+
     suspend fun videoState(videoId: String): VideoAccountState = withContext(Dispatchers.IO) {
-        val next = post("next", JSONObject().put("videoId", videoId))
+        val next = post("next", hypeNextBody(videoId))
         var like = LikeStatus.None
         var subscribed: Boolean? = null
         var channelId: String? = null
@@ -2475,20 +2592,49 @@ object InnerTube {
                     ?.optString("browseId")?.takeIf { it.startsWith("UC") }?.let { if (channelId == null) channelId = it }
             }
         }
-        // Hype is offered in the official app's overflow menu; the
-        // signed-in WEB /next above may omit it while the ANDROID
-        // context (what the official app sends) carries the menu item.
-        // Only pay the extra request when WEB offered nothing.
-        val hype = parseHypeOffer(next) ?: runCatching {
-            val androidNext = post(
-                "next", JSONObject().put("videoId", videoId),
-                clientName = "ANDROID", clientVersionOverride = "20.10.38",
-                clientIdHeader = "3",
-                userAgent = "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip",
-            )
-            parseHypeOffer(androidNext, clientName = "ANDROID")
-        }.getOrNull()
-        VideoAccountState(like, subscribed, channelId, hype = hype)
+        // Hype lives in the official app's overflow menu (device-verified
+        // 2027-01-01). 2.3.6.104 searched only WEB primary-info menu;
+        // 2.3.6.105 searched whole WEB /next + one ANDROID fallback whose
+        // failure was swallowed silently — still no button on an eligible
+        // video. Now hunt ANDROID -> (ANDROID without brand identity,
+        // which excludes Hype) -> MWEB -> IOS, and record a temporary
+        // diagnostic summary per context when nothing is offered.
+        val diag = mutableListOf(hypeDiagSummary("WEB", next))
+        var hype = parseHypeOffer(next)
+        if (hype == null) {
+            val attempts = mutableListOf<Pair<HypeClient, PostIdentityMode>>()
+            attempts += hypeClients[0] to PostIdentityMode.Active
+            if (Account.activePageId != null) {
+                attempts += hypeClients[0] to PostIdentityMode.None
+            }
+            attempts += hypeClients[1] to PostIdentityMode.Active
+            attempts += hypeClients[2] to PostIdentityMode.Active
+            for ((client, identity) in attempts) {
+                val label = if (identity == PostIdentityMode.None) "${client.name}-noid" else client.name
+                val resp = runCatching {
+                    post(
+                        "next", hypeNextBody(videoId),
+                        identityMode = identity,
+                        clientName = client.name,
+                        clientVersionOverride = client.version,
+                        clientIdHeader = client.idHeader,
+                        userAgent = client.ua,
+                    )
+                }.onFailure { e ->
+                    val code = Regex("\\b(400|401|403|404|429)\\b")
+                        .find(e.message.orEmpty())?.value
+                    diag += "$label:${code ?: e.javaClass.simpleName}"
+                }.getOrNull() ?: continue
+                diag += hypeDiagSummary(label, resp)
+                hype = parseHypeOffer(resp, clientName = client.name)
+                if (hype != null) break
+            }
+        }
+        val hypeDiag = if (hype == null) {
+            ("Hype diag id:" + if (Account.activePageId != null) "on " else "off " +
+                diag.joinToString(" ")).take(480)
+        } else null
+        VideoAccountState(like, subscribed, channelId, hype = hype, hypeDiag = hypeDiag)
     }
 
     /**
@@ -2499,14 +2645,16 @@ object InnerTube {
      * and never retry blindly.
      */
     suspend fun sendHype(option: HypeOption): String? = withContext(Dispatchers.IO) {
-        val resp = if (option.clientName == "ANDROID") {
+        val client = hypeClients.firstOrNull { it.name == option.clientName }
+        val resp = if (client != null) {
             post(
                 option.apiPath,
                 JSONObject(option.bodyJson),
                 clickTrackingParams = option.clickTracking,
-                clientName = "ANDROID", clientVersionOverride = "20.10.38",
-                clientIdHeader = "3",
-                userAgent = "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip",
+                clientName = client.name,
+                clientVersionOverride = client.version,
+                clientIdHeader = client.idHeader,
+                userAgent = client.ua,
             )
         } else {
             post(
