@@ -1359,7 +1359,16 @@ class PlayerState(private val scope: CoroutineScope) {
         bufferedMs = player.bufferedPosition.coerceAtLeast(0L)
         durationMs = player.duration.takeIf { it > 0 } ?: ((current?.durationSec ?: 0L) * 1000L)
         speed = player.playbackParameters.speed
-        videoFps = player.videoFormat?.frameRate?.takeIf { it > 0f } ?: 0f
+        // MediaController has no videoFormat; the selected video
+        // track's format carries the frame rate.
+        videoFps = player.currentTracks.groups
+            .firstOrNull { it.type == androidx.media3.common.C.TRACK_TYPE_VIDEO && it.isSelected }
+            ?.let { group ->
+                (0 until group.length)
+                    .firstOrNull { group.isTrackSelected(it) }
+                    ?.let { group.getTrackFormat(it).frameRate }
+            }
+            ?.takeIf { it > 0f } ?: 0f
         loopEnabled = player.repeatMode == Player.REPEAT_MODE_ONE
 
         if (selectedSubtitleLanguage != null && activeCues.isNotEmpty()) {
