@@ -188,4 +188,54 @@ class HypeParseTest {
         assertTrue(diag.contains("hypeEndpoint"))
         assertTrue(!diag.contains("SECRETPARAM"))
     }
+
+    @Test fun androidHeadersHaveNoWebCorsAndCarryApiFormat() {
+        // Device diag 2.3.6.106: ANDROID/IOS signed-in answered 400 with
+        // Origin/Referer + SAPISIDHASH; anonymous app shape answers 200.
+        val signed = hypeClientHeaders(
+            "ANDROID", "21.47.483", "3",
+            "com.google.android.youtube/21.47.483 (Linux; U; Android 15) gzip",
+            HypeAuthMode.Signed,
+        )
+        assertEquals("3", signed["X-Youtube-Client-Name"])
+        assertEquals("21.47.483", signed["X-Youtube-Client-Version"])
+        assertEquals("2", signed["X-Goog-Api-Format-Version"])
+        assertNull(signed["Origin"])
+        assertNull(signed["Referer"])
+        assertNull(signed["X-Origin"])
+        assertTrue(signed.containsKey("Authorization"))
+        assertTrue(signed.containsKey("Cookie"))
+    }
+
+    @Test fun cookiesOnlyAndAnonymousDropAuthorization() {
+        val nc = hypeClientHeaders("ANDROID", "21.47.483", "3", "ua", HypeAuthMode.CookiesOnly)
+        assertNull(nc["Authorization"])
+        assertTrue(nc.containsKey("Cookie"))
+        val anon = hypeClientHeaders("IOS", "21.47.6", "5", "ua", HypeAuthMode.Anonymous)
+        assertNull(anon["Authorization"])
+        assertNull(anon["Cookie"])
+        assertEquals("5", anon["X-Youtube-Client-Name"])
+        assertNull(anon["Origin"])
+    }
+
+    @Test fun mwebKeepsWebHeaders() {
+        val mweb = hypeClientHeaders("MWEB", null, "2", "ua", HypeAuthMode.Signed)
+        assertEquals("https://www.youtube.com", mweb["Origin"])
+        assertNull(mweb["X-Goog-Api-Format-Version"])
+        assertTrue(mweb.containsKey("Authorization"))
+    }
+
+    @Test fun offerRemembersAuthModeForSend() {
+        val next = nextWithMenu(
+            """{"items":[{"menuServiceItemRenderer":{
+              "text":{"runs":[{"text":"Hype"}]},
+              "serviceEndpoint":{"commandMetadata":{"webCommandMetadata":{
+                "sendPost":true,"apiUrl":"/youtubei/v1/hype/hype"}},
+                "hypeEndpoint":{"params":"p"}}
+            }}]}""",
+        )
+        val offer = parseHypeOffer(next, clientName = "ANDROID", authMode = HypeAuthMode.CookiesOnly)
+        assertEquals("ANDROID", offer!!.options.single().clientName)
+        assertEquals("CookiesOnly", offer.options.single().authMode)
+    }
 }

@@ -165,7 +165,49 @@ data class HypeOption(
     val clickTracking: String?,
     /** Client context the offer came from; the send reuses it verbatim. */
     val clientName: String = "WEB",
+    /** How the offering request authenticated; the send reuses it. */
+    val authMode: String = "Signed",
 )
+
+/**
+ * How a Hype hunt request presents the account. Device diagnostic
+ * 2027-01-01 (2.3.6.106): WEB/MWEB signed-in menus carry no Hype and
+ * ANDROID/IOS answered 400 with web headers + SAPISIDHASH, while the
+ * same ANDROID/IOS shapes answer 200 anonymously (probed live). The
+ * official apps authenticate with OAuth, not SAPISIDHASH, so the hunt
+ * walks Signed -> CookiesOnly (cookies, no Authorization header) ->
+ * Anonymous until a context answers with an offer.
+ */
+internal enum class HypeAuthMode { Signed, CookiesOnly, Anonymous }
+
+/** Pure header plan for one hunt client (Cookie/Authorization values are
+ *  added by the caller; their presence is what this decides). */
+internal fun hypeClientHeaders(
+    clientName: String,
+    clientVersion: String?,
+    idHeader: String,
+    userAgent: String,
+    authMode: HypeAuthMode,
+): Map<String, String> {
+    val appClient = clientName == "ANDROID" || clientName == "IOS"
+    val h = linkedMapOf(
+        "User-Agent" to userAgent,
+        "X-Youtube-Client-Name" to idHeader,
+    )
+    clientVersion?.let { h["X-Youtube-Client-Version"] = it }
+    if (appClient) {
+        // App clients send no Origin/Referer/X-Origin (those are web
+        // CORS headers) and do send the API format version.
+        h["X-Goog-Api-Format-Version"] = "2"
+    } else {
+        h["Origin"] = Account.ORIGIN
+        h["X-Origin"] = Account.ORIGIN
+        h["Referer"] = Account.ORIGIN + "/"
+    }
+    if (authMode == HypeAuthMode.Signed) h["Authorization"] = "<sapisidhash>"
+    if (authMode != HypeAuthMode.Anonymous) h["Cookie"] = "<account>"
+    return h
+}
 
 @Immutable
 data class HypeOffer(
@@ -1074,7 +1116,11 @@ private fun hypeDirectCommand(obj: JSONObject): HypeOption? {
  * probe 2027-01-01: WEB+ANDROID, leaderboard videos, gl US/EG/DZ), so a
  * null here means YouTube did not offer Hype for this viewer/video.
  */
-internal fun parseHypeOffer(next: JSONObject, clientName: String = "WEB"): HypeOffer? {
+internal fun parseHypeOffer(
+    next: JSONObject,
+    clientName: String = "WEB",
+    authMode: HypeAuthMode = HypeAuthMode.Signed,
+): HypeOffer? {
     // Search the WHOLE response, not only videoPrimaryInfoRenderer's
     // menu: on the official Android app Hype lives in the overflow
     // (...) bottom sheet (Ask/Save/Download/Hype/Thanks/Report,
@@ -1103,7 +1149,7 @@ internal fun parseHypeOffer(next: JSONObject, clientName: String = "WEB"): HypeO
                     .filter { it.length <= 48 && HYPE_WORD.containsMatchIn(it) }
                     .maxByOrNull { it.length }
                     ?.takeUnless { it.equals("HYPE", ignoreCase = true) }
-                val named = opt.copy(label = hypeLabel ?: "Hype", clientName = clientName)
+                val named = opt.copy(label = hypeLabel ?: "Hype", clientName = clientName, authMode = authMode.name)
                 if (options.none { it.apiPath == named.apiPath && it.bodyJson == named.bodyJson }) {
                     options += named
                 }
@@ -1218,6 +1264,9 @@ object InnerTube {
         clientVersionOverride: String? = null,
         clientIdHeader: String = "1",
         userAgent: String = Net.USER_AGENT,
+        sendAuthorization: Boolean = true,
+        webHeaders: Boolean = true,
+        apiFormatVersion: Boolean = false,
     ): JSONObject {
         // A 401/403 usually means the stored session rotted (rotated cookies,
         // retired client version, aged visitor data). Refresh the web config
@@ -1250,9 +1299,9 @@ object InnerTube {
                         .put("gl", LanguageSettings.effectiveCountryCode())
                         .apply {
                             if (clientName == "ANDROID") {
-                                put("androidSdkVersion", 34)
+                                put("androidSdkVersion", 35)
                                 put("osName", "Android")
-                                put("osVersion", "14")
+                                put("osVersion", "15")
                                 put("platform", "MOBILE")
                             } else if (clientName == "IOS") {
                                 put("deviceMake", "Apple")
@@ -1286,10 +1335,18 @@ object InnerTube {
                 .header("User-Agent", userAgent)
                 .header("Accept-Language", "$langCode-$countryCode,$langCode;q=0.9,en-US;q=0.8,en;q=0.7")
                 .header("Cookie", cookieVal)
-                .apply { if (auth != null) header("Authorization", auth) }
-                .header("Origin", Account.ORIGIN)
-                .header("X-Origin", Account.ORIGIN)
-                .header("Referer", Account.ORIGIN + "/")
+                .apply { if (auth != null && sendAuthorization) header("Authorization", auth) }
+                .apply {
+                    // App clients never send web CORS headers and always
+                    // send the API format version, whoever the caller is.
+                    val appClient = clientName == "ANDROID" || clientName == "IOS"
+                    if (webHeaders && !appClient) {
+                        header("Origin", Account.ORIGIN)
+                        header("X-Origin", Account.ORIGIN)
+                        header("Referer", Account.ORIGIN + "/")
+                    }
+                    if (apiFormatVersion || appClient) header("X-Goog-Api-Format-Version", "2")
+                }
                 .header("X-Goog-AuthUser", "0")
                 .header("X-Youtube-Client-Name", clientIdHeader)
                 .header("X-Youtube-Client-Version", effectiveClientVersion)
@@ -2552,16 +2609,47 @@ object InnerTube {
      *  the originating context. */
     private data class HypeClient(
         val name: String, val version: String?, val idHeader: String, val ua: String,
-    )
+        val authMode: HypeAuthMode = HypeAuthMode.Signed,
+        val label: String = name,
+    ) {
+        val appClient get() = name == "ANDROID" || name == "IOS"
+    }
 
+    // Current official-app versions (Dec 2026 builds); the retired
+    // 20.10.x contexts answered 400 signed-in on device (2.3.6.106 diag).
+    private val androidHype = HypeClient("ANDROID", "21.47.483", "3",
+        "com.google.android.youtube/21.47.483 (Linux; U; Android 15) gzip")
+    private val iosHype = HypeClient("IOS", "21.47.6", "5",
+        "com.google.ios.youtube/21.47.6 (iPhone16,2; U; CPU iOS 18_3_1 like Mac OS X;)")
     private val hypeClients = listOf(
-        HypeClient("ANDROID", "20.10.38", "3",
-            "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip"),
+        androidHype,
+        androidHype.copy(authMode = HypeAuthMode.CookiesOnly, label = "ANDROID-nc"),
+        androidHype.copy(authMode = HypeAuthMode.Anonymous, label = "ANDROID-anon"),
         HypeClient("MWEB", null, "2",
             "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 " +
                 "(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"),
-        HypeClient("IOS", "20.10.4", "5",
-            "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_1 like Mac OS X;)"),
+        iosHype,
+        iosHype.copy(authMode = HypeAuthMode.CookiesOnly, label = "IOS-nc"),
+    )
+
+    private fun postHypeClient(
+        endpoint: String,
+        body: JSONObject,
+        client: HypeClient,
+        identityMode: PostIdentityMode = PostIdentityMode.Active,
+        clickTrackingParams: String? = null,
+    ): JSONObject = post(
+        endpoint, body,
+        anonymous = client.authMode == HypeAuthMode.Anonymous,
+        clickTrackingParams = clickTrackingParams,
+        identityMode = identityMode,
+        clientName = client.name,
+        clientVersionOverride = client.version,
+        clientIdHeader = client.idHeader,
+        userAgent = client.ua,
+        sendAuthorization = client.authMode == HypeAuthMode.Signed,
+        webHeaders = !client.appClient,
+        apiFormatVersion = client.appClient,
     )
 
     private fun hypeNextBody(videoId: String) = JSONObject()
@@ -2602,6 +2690,10 @@ object InnerTube {
         val diag = mutableListOf(hypeDiagSummary("WEB", next))
         var hype = parseHypeOffer(next)
         if (hype == null) {
+            // Bounded hunt: corrected app-client headers first, then
+            // drop the SAPISIDHASH Authorization (app clients use OAuth
+            // officially; web auth may be what 400s), then anonymous,
+            // then MWEB, then IOS the same way. Stop at first offer.
             val attempts = mutableListOf<Pair<HypeClient, PostIdentityMode>>()
             attempts += hypeClients[0] to PostIdentityMode.Active
             if (Account.activePageId != null) {
@@ -2609,30 +2701,28 @@ object InnerTube {
             }
             attempts += hypeClients[1] to PostIdentityMode.Active
             attempts += hypeClients[2] to PostIdentityMode.Active
+            attempts += hypeClients[3] to PostIdentityMode.Active
+            attempts += hypeClients[4] to PostIdentityMode.Active
+            attempts += hypeClients[5] to PostIdentityMode.Active
             for ((client, identity) in attempts) {
-                val label = if (identity == PostIdentityMode.None) "${client.name}-noid" else client.name
+                val label = if (identity == PostIdentityMode.None) "${client.label}-noid" else client.label
                 val resp = runCatching {
-                    post(
-                        "next", hypeNextBody(videoId),
-                        identityMode = identity,
-                        clientName = client.name,
-                        clientVersionOverride = client.version,
-                        clientIdHeader = client.idHeader,
-                        userAgent = client.ua,
-                    )
+                    postHypeClient("next", hypeNextBody(videoId), client, identity)
                 }.onFailure { e ->
-                    val code = Regex("\\b(400|401|403|404|429)\\b")
-                        .find(e.message.orEmpty())?.value
-                    diag += "$label:${code ?: e.javaClass.simpleName}"
+                    val msg = e.message.orEmpty()
+                    val code = Regex("\\b(400|401|403|404|429)\\b").find(msg)?.value
+                    val status = Regex("\\b[A-Z][A-Z_]{3,}\\b").find(msg)?.value
+                    diag += "$label:${code ?: e.javaClass.simpleName}" +
+                        (status?.let { "/$it" } ?: "")
                 }.getOrNull() ?: continue
                 diag += hypeDiagSummary(label, resp)
-                hype = parseHypeOffer(resp, clientName = client.name)
+                hype = parseHypeOffer(resp, clientName = client.name, authMode = client.authMode)
                 if (hype != null) break
             }
         }
         val hypeDiag = if (hype == null) {
             ("Hype diag id:" + if (Account.activePageId != null) "on " else "off " +
-                diag.joinToString(" ")).take(480)
+                diag.joinToString(" ")).take(900)
         } else null
         VideoAccountState(like, subscribed, channelId, hype = hype, hypeDiag = hypeDiag)
     }
@@ -2645,16 +2735,15 @@ object InnerTube {
      * and never retry blindly.
      */
     suspend fun sendHype(option: HypeOption): String? = withContext(Dispatchers.IO) {
-        val client = hypeClients.firstOrNull { it.name == option.clientName }
+        val client = hypeClients.firstOrNull {
+            it.name == option.clientName && it.authMode.name == option.authMode
+        } ?: hypeClients.firstOrNull { it.name == option.clientName }
         val resp = if (client != null) {
-            post(
+            postHypeClient(
                 option.apiPath,
                 JSONObject(option.bodyJson),
+                client,
                 clickTrackingParams = option.clickTracking,
-                clientName = client.name,
-                clientVersionOverride = client.version,
-                clientIdHeader = client.idHeader,
-                userAgent = client.ua,
             )
         } else {
             post(
@@ -2976,19 +3065,19 @@ object InnerTube {
         fetchTrackingWithClient(
             videoId = videoId,
             clientName = "ANDROID",
-            clientVersion = "20.10.38",
+            clientVersion = "21.47.483",
             clientId = "3",
-            userAgent = "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip",
-            clientExtra = JSONObject().put("androidSdkVersion", 34),
+            userAgent = "com.google.android.youtube/21.47.483 (Linux; U; Android 15) gzip",
+            clientExtra = JSONObject().put("androidSdkVersion", 35),
         )?.let { return it }
 
         Log.i("YTXTube", "ANDROID playbackTracking unavailable for $videoId; falling back to IOS")
         return fetchTrackingWithClient(
             videoId = videoId,
             clientName = "IOS",
-            clientVersion = "20.10.4",
+            clientVersion = "21.47.6",
             clientId = "5",
-            userAgent = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_1 like Mac OS X;)",
+            userAgent = "com.google.ios.youtube/21.47.6 (iPhone16,2; U; CPU iOS 18_3_1 like Mac OS X;)",
             clientExtra = JSONObject()
                 .put("deviceMake", "Apple")
                 .put("deviceModel", "iPhone16,2")
@@ -3909,16 +3998,16 @@ internal fun postLikeAttempts(
         }
     }
     // 4) ANDROID client context, as the official app sends the vote.
-    val androidUa = "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip"
+    val androidUa = "com.google.android.youtube/21.47.483 (Linux; U; Android 15) gzip"
     add(PostLikeAttempt(
         "android", likeEndpoint, likeBody(params),
-        clientName = "ANDROID", clientVersion = "20.10.38",
+        clientName = "ANDROID", clientVersion = "21.47.483",
         clientIdHeader = "3", userAgent = androidUa,
     ))
     add(PostLikeAttempt(
         "android-nop", likeEndpoint,
         JSONObject().put("target", JSONObject().put("postId", post.id)),
-        clientName = "ANDROID", clientVersion = "20.10.38",
+        clientName = "ANDROID", clientVersion = "21.47.483",
         clientIdHeader = "3", userAgent = androidUa,
     ))
     // 5) Params placement variants.
