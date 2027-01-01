@@ -499,7 +499,7 @@ class HypeParseTest {
               "subtitle":{"content":"Buy Jewels to hype this video"},
               "rendererContext":{"commandContext":{"onTap":{"innertubeCommand":{
                 "commandMetadata":{"webCommandMetadata":{"sendPost":true,"apiUrl":"/youtubei/v1/pdg/get_pdg_buy_flow"}},
-                "getPdgBuyFlowCommand":{"params":"paidParams"}}}}}}
+                "getPdgBuyFlowCommand":{"params":"paidParams"}}}}}
             }}]}""",
         )
         assertNull(parseHypeOffer(next))
@@ -511,7 +511,7 @@ class HypeParseTest {
               "title":"Hype","tooltip":"Hype for $4.99",
               "onTap":{"innertubeCommand":{
                 "commandMetadata":{"webCommandMetadata":{"sendPost":true,"apiUrl":"/youtubei/v1/pdg/get_pdg_buy_flow"}},
-                "getPdgBuyFlowCommand":{"params":"paidParams"}}}}
+                "getPdgBuyFlowCommand":{"params":"paidParams"}}}
             }}]}""",
         )
         assertNull(parseHypeOffer(next))
@@ -550,7 +550,7 @@ class HypeParseTest {
               "title":"Super Thanks","subtitle":"Purchase to support the creator",
               "buttons":[{"buttonViewModel":{"title":"Hype for free","onTap":{"innertubeCommand":{
                 "commandMetadata":{"webCommandMetadata":{"sendPost":true,"apiUrl":"/youtubei/v1/pdg/get_pdg_buy_flow"}},
-                "getPdgBuyFlowCommand":{"params":"nestedParams"}}}}}}]
+                "getPdgBuyFlowCommand":{"params":"nestedParams"}}}}}]
             }}]}""",
         )
         assertTrue(hypePanelOptions(panel, "WEB", HypeAuthMode.Signed).isEmpty())
@@ -564,7 +564,7 @@ class HypeParseTest {
                 "subtitle":{"content":"$4.99 via Jewels"},
                 "rendererContext":{"commandContext":{"onTap":{"innertubeCommand":{
                   "commandMetadata":{"webCommandMetadata":{"sendPost":true,"apiUrl":"/youtubei/v1/pdg/get_pdg_buy_flow"}},
-                  "getPdgBuyFlowCommand":{"params":"paidParams"}}}}}}}}
+                  "getPdgBuyFlowCommand":{"params":"paidParams"}}}}}}}
             ]}""",
         )
         assertTrue(hypePanelOptions(panel, "WEB", HypeAuthMode.Signed).isEmpty())
@@ -576,7 +576,7 @@ class HypeParseTest {
             """{"contents":[
               {"buttonViewModel":{"title":"Confirm","onTap":{"innertubeCommand":{
                 "commandMetadata":{"webCommandMetadata":{"sendPost":true,"apiUrl":"/youtubei/v1/pdg/get_pdg_buy_flow"}},
-                "getPdgBuyFlowCommand":{"params":"genericParams"}}}}}}
+                "getPdgBuyFlowCommand":{"params":"genericParams"}}}}}
             ]}""",
         )
         assertTrue(hypePanelOptions(panel, "WEB", HypeAuthMode.Signed).isEmpty())
@@ -587,7 +587,7 @@ class HypeParseTest {
             """{"contents":[
               {"buttonViewModel":{"title":"Free","onTap":{"innertubeCommand":{
                 "commandMetadata":{"webCommandMetadata":{"sendPost":true,"apiUrl":"/youtubei/v1/pdg/get_pdg_buy_flow"}},
-                "getPdgBuyFlowCommand":{"params":"freeParams"}}}}}}
+                "getPdgBuyFlowCommand":{"params":"freeParams"}}}}}
             ]}""",
         )
         val options = hypePanelOptions(panel, "WEB", HypeAuthMode.Signed)
@@ -614,7 +614,7 @@ class HypeParseTest {
               "text":{"runs":[{"text":"Hype"}]},
               "serviceEndpoint":{
                 "commandMetadata":{"webCommandMetadata":{"sendPost":true,"apiUrl":"/youtubei/v1/pdg/get-pdg-buy-flow"}},
-                "getPdgBuyFlowCommand":{"params":"p"}}}
+                "getPdgBuyFlowCommand":{"params":"p"}}
             }}]}""",
         )
         assertNull(parseHypeOffer(next))
@@ -626,7 +626,7 @@ class HypeParseTest {
             hypeConfirmationMessage(
                 JSONObject(
                     """{"actions":[{"showToastAction":{"toast":{"toastRenderer":{
-                      "text":{"runs":[{"text":"Done"}]}}}}}}]}""",
+                      "text":{"runs":[{"text":"Done"}]}}}}}]}""",
                 ),
             ),
         )
@@ -635,7 +635,7 @@ class HypeParseTest {
             hypeConfirmationMessage(
                 JSONObject(
                     """{"actions":[{"showToastAction":{"toast":{"toastRenderer":{
-                      "text":{"runs":[{"text":"Thanks for your purchase"}]}}}}}}]}""",
+                      "text":{"runs":[{"text":"Thanks for your purchase"}]}}}}}]}""",
                 ),
             ),
         )
@@ -643,7 +643,7 @@ class HypeParseTest {
         val msg = hypeConfirmationMessage(
             JSONObject(
                 """{"actions":[{"showToastAction":{"toast":{"toastRenderer":{
-                  "text":{"runs":[{"text":"150 points were added to the video"}]}}}}}}]}""",
+                  "text":{"runs":[{"text":"150 points were added to the video"}]}}}}}]}""",
             ),
         )
         assertTrue(msg!!.contains("150 points"))
