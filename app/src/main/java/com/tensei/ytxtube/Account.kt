@@ -3057,8 +3057,7 @@ object InnerTube {
 
     // Current official-app versions (Dec 2026 builds); the retired
     // 20.10.x contexts answered 400 signed-in on device (2.3.6.106 diag).
-    private val androidHype = HypeClient("ANDROID", "21.47.483", "3",
-        "com.google.android.youtube/21.47.483 (Linux; U; Android 15) gzip")
+    private val androidHype = HypeClient("ANDROID", Net.YOUTUBE_ANDROID_VERSION, "3", Net.YOUTUBE_ANDROID_UA)
     private val iosHype = HypeClient("IOS", "21.47.6", "5",
         "com.google.ios.youtube/21.47.6 (iPhone16,2; U; CPU iOS 18_3_1 like Mac OS X;)")
     private val hypeClients = listOf(
@@ -3583,9 +3582,9 @@ object InnerTube {
         fetchTrackingWithClient(
             videoId = videoId,
             clientName = "ANDROID",
-            clientVersion = "21.47.483",
+            clientVersion = Net.YOUTUBE_ANDROID_VERSION,
             clientId = "3",
-            userAgent = "com.google.android.youtube/21.47.483 (Linux; U; Android 15) gzip",
+            userAgent = Net.YOUTUBE_ANDROID_UA,
             clientExtra = JSONObject().put("androidSdkVersion", 35),
         )?.let { return it }
 
@@ -4533,16 +4532,16 @@ internal fun postLikeAttempts(
         }
     }
     // 4) ANDROID client context, as the official app sends the vote.
-    val androidUa = "com.google.android.youtube/21.47.483 (Linux; U; Android 15) gzip"
+    val androidUa = Net.YOUTUBE_ANDROID_UA
     add(PostLikeAttempt(
         "android", likeEndpoint, likeBody(params),
-        clientName = "ANDROID", clientVersion = "21.47.483",
+        clientName = "ANDROID", clientVersion = Net.YOUTUBE_ANDROID_VERSION,
         clientIdHeader = "3", userAgent = androidUa,
     ))
     add(PostLikeAttempt(
         "android-nop", likeEndpoint,
         JSONObject().put("target", JSONObject().put("postId", post.id)),
-        clientName = "ANDROID", clientVersion = "21.47.483",
+        clientName = "ANDROID", clientVersion = Net.YOUTUBE_ANDROID_VERSION,
         clientIdHeader = "3", userAgent = androidUa,
     ))
     // 5) Params placement variants.

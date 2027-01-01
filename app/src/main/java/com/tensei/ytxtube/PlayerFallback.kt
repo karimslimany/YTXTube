@@ -178,10 +178,10 @@ object PlayerFallback {
             ClientConfig(
                 name = "IOS",
                 id = "5",
-                version = "21.10.3",
-                userAgent = "com.google.ios.youtube/21.10.3 (iPhone16,2; U; CPU iOS 18_1_0 like Mac OS X;)",
+                version = "21.47.6",
+                userAgent = "com.google.ios.youtube/21.47.6 (iPhone16,2; U; CPU iOS 18_3_1 like Mac OS X;)",
                 osName = "iPhone",
-                osVersion = "18.1.0.22B83",
+                osVersion = "18.3.1.22D72",
                 deviceMake = "Apple",
                 deviceModel = "iPhone16,2",
                 platform = "MOBILE"

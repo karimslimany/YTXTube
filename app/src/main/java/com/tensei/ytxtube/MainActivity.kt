@@ -91,6 +91,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -322,12 +323,13 @@ fun YtxTubeApp() {
     var shortsEntry by remember { mutableStateOf<VideoItem?>(null) }
     var openAllSubscriptions by remember { mutableStateOf(false) }
     var openSearch by remember { mutableStateOf(false) }
-    var tab by rememberSaveable {
-        mutableStateOf(
-            // Shorts autoplay on entry, so a cold restore lands on Home instead.
-            SessionStore.loadTab()?.let { runCatching { Tab.valueOf(it) }.getOrNull() }
-                ?.takeIf { it != Tab.Shorts } ?: Tab.Home,
-        )
+    // Custom saver: the default rememberSaveable saver restored a saved
+    // Tab.Shorts verbatim after process death, trapping the user back in
+    // Shorts on reopen (the initializer guard never runs on restore).
+    var tab by rememberSaveable(
+        stateSaver = Saver<Tab, String>(save = { it.name }, restore = { restoredTab(it) }),
+    ) {
+        mutableStateOf(restoredTab(SessionStore.loadTab()))
     }
     var isShortsCommentsOpen by remember { mutableStateOf(false) }
 
@@ -603,13 +605,11 @@ fun YtxTubeApp() {
     BackHandler(enabled = !showFullscreen && player.expanded) { player.expanded = false }
     BackHandler(enabled = !player.expanded && openSettings) { openSettings = false }
     BackHandler(enabled = !player.expanded && openAllSubscriptions && openChannel == null) { openAllSubscriptions = false }
+    // Back from a tab goes Home — including Shorts. Entering PiP here
+    // looked like exiting the app and reopening returned to the same
+    // Short with no way out (user report 2027-01-01).
     BackHandler(enabled = !player.expanded && tab != Tab.Home && openPlaylist == null && openChannel == null && !openAllSubscriptions && !openSettings && !openSearch && !signingIn && shortsEntry == null) {
-        if (tab == Tab.Shorts && isShortsPlaying && pip.supported) {
-            val entered = pip.enter(9f / 16f)
-            if (!entered) tab = Tab.Home
-        } else {
-            tab = Tab.Home
-        }
+        tab = Tab.Home
     }
     BackHandler(enabled = !player.expanded && openSearch) { openSearch = false }
     BackHandler(enabled = !player.expanded && openPlaylist != null) { openPlaylist = null }

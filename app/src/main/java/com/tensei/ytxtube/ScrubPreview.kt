@@ -107,7 +107,7 @@ object ScrubStoryboards {
     private fun fetchBitmap(url: String): Bitmap? {
         val bytes = runCatching {
             Net.client.newCall(
-                Request.Builder().url(url).header("User-Agent", Net.USER_AGENT).build(),
+                Request.Builder().url(url).header("User-Agent", Net.MEDIA_USER_AGENT).build(),
             ).execute().use { r ->
                 if (!r.isSuccessful) return@use null
                 val body = r.body ?: return@use null

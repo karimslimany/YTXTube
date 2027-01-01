@@ -1069,7 +1069,7 @@ object Downloads {
             return Request.Builder()
                 .url(finalUrl)
                 .header("Range", "bytes=0-0")
-                .header("User-Agent", Net.USER_AGENT)
+                .header("User-Agent", Net.MEDIA_USER_AGENT)
                 .header("Referer", "https://www.youtube.com/")
                 .build()
         }
@@ -1157,7 +1157,7 @@ object Downloads {
             try {
                 val reqBuilder = Request.Builder()
                     .url(url)
-                    .header("User-Agent", Net.USER_AGENT)
+                    .header("User-Agent", Net.MEDIA_USER_AGENT)
                     .header("Referer", "https://www.youtube.com/")
 
                 if (downloaded > 0) {
@@ -1359,7 +1359,7 @@ object Downloads {
             try {
                 val request = Request.Builder()
                     .url(url)
-                    .header("User-Agent", Net.USER_AGENT)
+                    .header("User-Agent", Net.MEDIA_USER_AGENT)
                     .header("Referer", "https://www.youtube.com/")
                     .header("Range", "bytes=${start + fetched}-${start + length - 1}")
                     .build()
@@ -1934,7 +1934,7 @@ object Downloads {
                 val thumbsDir = File(dir, "thumbs").apply { mkdirs() }
                 val out = File(thumbsDir, "${safeId(task.videoId)}.jpg")
                 if (!out.exists() || out.length() == 0L) {
-                    val request = Request.Builder().url(url).header("User-Agent", Net.USER_AGENT).build()
+                    val request = Request.Builder().url(url).header("User-Agent", Net.MEDIA_USER_AGENT).build()
                     downloadClient.newCall(request).execute().use { response ->
                         if (!response.isSuccessful) return@withContext
                         val body = response.body ?: return@withContext

@@ -42,6 +42,7 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.FastForward
@@ -1276,6 +1277,7 @@ fun ShortsScreen(
 
                     if (index == page && !inPip && !commentsOpen) {
                         ShortsTopBar(
+                            onBack = onBack,
                             onSearch = onSearch,
                             menuOpen = menuOpen,
                             onMenuOpenChange = { menuOpen = it },
@@ -1586,6 +1588,7 @@ internal fun ShortsGlyphIcon(
 
 @Composable
 private fun ShortsTopBar(
+    onBack: () -> Unit,
     onSearch: () -> Unit,
     menuOpen: Boolean,
     onMenuOpenChange: (Boolean) -> Unit,
@@ -1602,8 +1605,24 @@ private fun ShortsTopBar(
             .padding(WindowInsets.statusBars.asPaddingValues())
             .padding(horizontal = 8.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.End,
     ) {
+        // Visible exit from Shorts (user request): back arrow at the
+        // top-start, mirroring the system back action.
+        Box(
+            Modifier
+                .size(44.dp)
+                .pressable(onClick = onBack)
+                .clip(CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                Icons.AutoMirrored.Rounded.ArrowBack,
+                contentDescription = "Back",
+                tint = Color.White,
+                modifier = Modifier.size(27.dp),
+            )
+        }
+        Spacer(Modifier.weight(1f))
         ShortsCircleButton(ShortsGlyph.Search, "Search", onSearch)
         Box {
             ShortsCircleButton(

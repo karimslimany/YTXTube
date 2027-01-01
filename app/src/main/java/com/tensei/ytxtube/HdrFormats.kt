@@ -37,9 +37,9 @@ object HdrFormats {
     private const val MAX_CACHE_ENTRIES = 60
     private const val MAX_BODY_BYTES = 2 * 1024 * 1024L
     private const val WAIT_MS = 2_500L
-    private const val CLIENT_VERSION = "20.10.4"
+    private const val CLIENT_VERSION = "21.47.6"
     private const val USER_AGENT =
-        "com.google.ios.youtube/20.10.4 (iPhone16,3; U; CPU iOS 18_3_1 like Mac OS X;)"
+        "com.google.ios.youtube/21.47.6 (iPhone16,3; U; CPU iOS 18_3_1 like Mac OS X;)"
 
     private class Entry(val streams: List<VideoStream>, val loadedAt: Long)
 
