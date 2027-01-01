@@ -390,11 +390,24 @@ class HypeParseTest {
         assertEquals("pdgParams", attempts.first().first)
         assertEquals("pdgParams123", attempts.first().second.getString("params"))
         assertEquals(1, attempts.first().second.length())
-        assertEquals("pdgUnwrapped", attempts[1].first)
-        assertEquals("pdgParams123", attempts[1].second.getString("params"))
+        // pdgUnwrapped would be the identical {params} body here, so dedup
+        // drops it: no shape is ever sent twice.
+        assertEquals(2, attempts.size)
+        assertEquals(attempts.size, attempts.map { it.second.toString() }.distinct().size)
         // The wrapper that already answered 400 stays only as last resort.
         assertEquals("verbatim", attempts.last().first)
         assertTrue(attempts.last().second.has("getPdgBuyFlowCommand"))
+        // With extra inner fields the unwrapped shape is distinct and second.
+        val wider = hypeSendAttempts(
+            option(
+                "pdg/get_pdg_buy_flow",
+                """{"getPdgBuyFlowCommand":{"params":"pdgParams123","extra":1}}""",
+                null,
+            ),
+        )
+        assertEquals("pdgParams", wider.first().first)
+        assertEquals("pdgUnwrapped", wider[1].first)
+        assertEquals("verbatim", wider.last().first)
     }
 
     @Test fun pdgAwardMessageParsedFromBuyFlowResponse() {
