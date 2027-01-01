@@ -9,6 +9,8 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.cache.CacheKeyFactory
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
@@ -153,6 +155,12 @@ object MediaCache {
                 CacheDataSource.Factory()
                     .setCache(simple)
                     .setUpstreamDataSourceFactory(upstream)
+                    // Signed stream URLs rotate per extraction; key the
+                    // cache on id+itag so replays and swipe-backs hit
+                    // bytes already on disk (see mediaCacheKey).
+                    .setCacheKeyFactory(CacheKeyFactory { dataSpec: DataSpec ->
+                        mediaCacheKey(dataSpec.key ?: dataSpec.uri.toString())
+                    })
                     .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
             }
         }.getOrNull() ?: upstream
