@@ -498,6 +498,7 @@ object Account {
         if (clearIdentities) identities = emptyList()
         PostVotes.clear()
         PlayerFallback.clear()
+        HypeAllowance.clear()
     }
 
     /** Switch the active identity (channel) of the current Google account. */
@@ -1500,6 +1501,25 @@ internal fun hypeConfirmationMessage(resp: JSONObject): String? {
     }
     return toast ?: hypeAwardMessage(resp)
 }
+
+/** True when any text in a send response says the free weekly hypes
+ *  are used up (the menu item stays offered, so this response is how
+ *  exhaustion is learned when no remainder was recorded). */
+internal fun hypeExhaustedInResponse(resp: JSONObject): Boolean {
+    var found = false
+    resp.forEachObject { obj ->
+        if (!found) {
+            for (key in listOf("title", "subtitle", "description", "text", "responseText", "belowButtonText", "message")) {
+                val value = obj.text(key) ?: continue
+                if (hypeIsExhaustedText(value)) { found = true; break }
+            }
+        }
+    }
+    return found
+}
+
+internal const val HYPE_EXHAUSTED_MESSAGE =
+    "You've used all 3 free hypes this week. They reset on Monday."
 
 /**
  * Extract the server-offered Hype action from a signed-in /next response.
@@ -3109,7 +3129,10 @@ object InnerTube {
         // ineligible video, so it was removed with the diagnostic
         // toast (2.3.6.109): parse the WEB response already fetched
         // above, no extra requests. No offer in the menu = no button.
-        val hype = parseHypeOffer(next)
+        // YouTube still offers the item after the 3 free weekly hypes
+        // are used (user report 2027-01-01), so a recorded remainder
+        // of 0 for this week suppresses the offer too.
+        val hype = if (HypeAllowance.exhausted()) null else parseHypeOffer(next)
         VideoAccountState(like, subscribed, channelId, hype = hype)
     }
 
@@ -3153,11 +3176,14 @@ object InnerTube {
         }
         fun throwIfError(resp: JSONObject) {
             resp.optJSONObject("error")?.let { err ->
-                throw IOException(
-                    err.optString("message").ifBlank { null }
-                        ?: err.optString("status").ifBlank { null }
-                        ?: "YouTube refused the hype.",
-                )
+                val message = err.optString("message").ifBlank { null }
+                    ?: err.optString("status").ifBlank { null }
+                    ?: "YouTube refused the hype."
+                if (hypeIsExhaustedText(message)) {
+                    HypeAllowance.record(0)
+                    throw IOException(HYPE_EXHAUSTED_MESSAGE)
+                }
+                throw IOException(message)
             }
         }
         // Try envelope shapes in order, advancing ONLY on an explicit
@@ -3176,6 +3202,10 @@ object InnerTube {
                     throwIfError(resp)
                     return resp
                 } catch (e: IOException) {
+                    if (hypeIsExhaustedText(e.message.orEmpty())) {
+                        HypeAllowance.record(0)
+                        throw IOException(HYPE_EXHAUSTED_MESSAGE)
+                    }
                     if (!isHypeInvalidArgument(e)) throw e
                     lastError = e
                 }
@@ -3200,7 +3230,14 @@ object InnerTube {
             val inner = hypePanelOptions(resp, option.clientName, authMode)
                 .filter { !it.panel }
             if (inner.isEmpty()) {
-                hypeConfirmationMessage(resp)?.let { return@withContext it }
+                if (hypeExhaustedInResponse(resp)) {
+                    HypeAllowance.record(0)
+                    throw IOException(HYPE_EXHAUSTED_MESSAGE)
+                }
+                hypeConfirmationMessage(resp)?.let {
+                    HypeAllowance.recordFromMessage(it)
+                    return@withContext it
+                }
                 val respKeys = resp.keys().asSequence().take(8).joinToString(",")
                 throw IOException(
                     "Hype panel opened but no send command was offered. " +
@@ -3222,7 +3259,17 @@ object InnerTube {
         // buy-flow response may also carry paid Jewels options).
         // Only an award-marked confirmation counts; a generic toast
         // does not prove the free hype landed.
-        hypeConfirmationMessage(resp) ?: run {
+        val confirmation = hypeConfirmationMessage(resp)
+        if (confirmation != null) {
+            // The grant names the remainder ("You can hype 2 more
+            // times this week"); recording 0 hides the button even
+            // though YouTube keeps offering the menu item.
+            HypeAllowance.recordFromMessage(confirmation)
+            confirmation
+        } else if (hypeExhaustedInResponse(resp)) {
+            HypeAllowance.record(0)
+            throw IOException(HYPE_EXHAUSTED_MESSAGE)
+        } else {
             if (sentOption.apiPath.startsWith("pdg/")) {
                 val respKeys = resp.keys().asSequence().take(10).joinToString(",")
                 throw IOException(

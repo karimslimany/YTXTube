@@ -1422,6 +1422,7 @@ fun ShortsScreen(
                                 position = target
                                 scrubbing = false
                             },
+                            onScrubCancel = { scrubbing = false },
                             onSeek = { target -> exo.seekTo(target) },
                         )
                     }
@@ -2300,10 +2301,28 @@ private fun buildShortsSource(context: Context, info: StreamInfo, mediaId: Strin
 
 
 
+/** m:ss (or h:mm:ss) label for the Shorts seek preview. */
+internal fun formatShortsTime(ms: Long): String {
+    val totalSeconds = (ms.coerceAtLeast(0L) / 1000L).toInt()
+    val hours = totalSeconds / 3600
+    val minutes = (totalSeconds % 3600) / 60
+    val seconds = totalSeconds % 60
+    return if (hours > 0) {
+        "%d:%02d:%02d".format(hours, minutes, seconds)
+    } else {
+        "%d:%02d".format(minutes, seconds)
+    }
+}
+
 /**
  * Extracted so the 200 ms progress tick recomposes only this bar, not the
  * whole page overlay (rail, details, glyphs). State is read through
  * lambdas inside this composable's own restart scope.
+ *
+ * Seek timeline (user request 2027-01-01): drag horizontally to scrub
+ * with a current/total time preview, tap to jump. A mostly-vertical
+ * drag starting on the bar is left unconsumed so the pager still
+ * swipes to the next Short instead of seeking.
  */
 @Composable
 private fun androidx.compose.foundation.layout.BoxScope.ShortsProgressBar(
@@ -2315,6 +2334,7 @@ private fun androidx.compose.foundation.layout.BoxScope.ShortsProgressBar(
     onScrubStart: (Long) -> Unit,
     onScrubMove: (Long) -> Unit,
     onScrubEnd: (Long) -> Unit,
+    onScrubCancel: () -> Unit,
     onSeek: (Long) -> Unit,
 ) {
     val durationMs = duration()
@@ -2322,32 +2342,71 @@ private fun androidx.compose.foundation.layout.BoxScope.ShortsProgressBar(
     val isScrubbing = scrubbing()
     val shownPosition = if (isScrubbing) scrubPosition() else position()
     val fraction = (shownPosition.toFloat() / durationMs).coerceIn(0f, 1f)
-    Canvas(
+    Box(
         Modifier
             .align(Alignment.BottomStart)
             .fillMaxWidth()
-            .padding(bottom = bottomPad + 4.dp)
-            .height(20.dp)
-            .pointerInput(durationMs) {
-                awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false)
-                    var target = (down.position.x / size.width * durationMs)
-                        .toLong().coerceIn(0L, durationMs)
-                    var moved = false
-                    var lastSeekAt = 0L
-                    onScrubStart(target)
-                    try {
-                        while (true) {
-                            val event = awaitPointerEvent()
-                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                            if (!change.pressed) break
-                            if (kotlin.math.abs(change.position.x - down.position.x) > 4f) moved = true
-                            if (moved) {
-                                target = (change.position.x / size.width * durationMs)
-                                    .toLong().coerceIn(0L, durationMs)
+            .padding(bottom = bottomPad),
+    ) {
+        if (isScrubbing) {
+            Text(
+                "${formatShortsTime(shownPosition)} / ${formatShortsTime(durationMs)}",
+                color = Color.White,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 34.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(Color.Black.copy(alpha = 0.62f))
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+            )
+        }
+        Canvas(
+            Modifier
+                .align(Alignment.BottomStart)
+                .fillMaxWidth()
+                .height(30.dp)
+                .pointerInput(durationMs) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val slop = viewConfiguration.touchSlop
+                        fun targetAt(x: Float): Long =
+                            (x / size.width * durationMs).toLong()
+                                .coerceIn(0L, durationMs)
+                        var target = targetAt(down.position.x)
+                        var started = false
+                        var aborted = false
+                        var lastSeekAt = 0L
+                        var lastX = down.position.x
+                        var lastY = down.position.y
+                        try {
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val change = event.changes
+                                    .firstOrNull { it.id == down.id } ?: break
+                                lastX = change.position.x
+                                lastY = change.position.y
+                                if (!change.pressed) break
+                                val dx = change.position.x - down.position.x
+                                val dy = change.position.y - down.position.y
+                                if (!started) {
+                                    if (kotlin.math.abs(dy) > slop &&
+                                        kotlin.math.abs(dy) > kotlin.math.abs(dx)
+                                    ) {
+                                        // Vertical swipe: the pager owns
+                                        // this gesture; do not seek.
+                                        aborted = true
+                                        break
+                                    }
+                                    if (kotlin.math.abs(dx) <= slop) continue
+                                    started = true
+                                    onScrubStart(target)
+                                }
+                                target = targetAt(change.position.x)
                                 onScrubMove(target)
-                                // Throttle decoder seeks while dragging; the
-                                // final seek lands on release.
+                                // Throttle decoder seeks while dragging;
+                                // the final seek lands on release.
                                 val now = android.os.SystemClock.uptimeMillis()
                                 if (now - lastSeekAt >= 120L) {
                                     lastSeekAt = now
@@ -2355,33 +2414,49 @@ private fun androidx.compose.foundation.layout.BoxScope.ShortsProgressBar(
                                 }
                                 change.consume()
                             }
+                        } finally {
+                            when {
+                                aborted -> onScrubCancel()
+                                started -> onScrubEnd(target)
+                                else -> {
+                                    // Plain tap on the bar: jump there.
+                                    // A cancelled gesture (pager took
+                                    // over) ends displaced — no seek.
+                                    if (kotlin.math.abs(lastX - down.position.x) <= slop &&
+                                        kotlin.math.abs(lastY - down.position.y) <= slop
+                                    ) {
+                                        onScrubStart(target)
+                                        onScrubEnd(target)
+                                    } else {
+                                        onScrubCancel()
+                                    }
+                                }
+                            }
                         }
-                    } finally {
-                        onScrubEnd(target)
                     }
-                }
-            },
-    ) {
-        val y = size.height / 2f
-        val stroke = 2.dp.toPx()
-        drawLine(
-            Color.White.copy(alpha = 0.24f),
-            Offset(0f, y),
-            Offset(size.width, y),
-            strokeWidth = stroke,
-            cap = StrokeCap.Round,
-        )
-        drawLine(
-            Color(0xFFFF0033),
-            Offset(0f, y),
-            Offset(size.width * fraction, y),
-            strokeWidth = stroke,
-            cap = StrokeCap.Round,
-        )
-        drawCircle(
-            Color(0xFFFF0033),
-            radius = if (isScrubbing) 5.5.dp.toPx() else 3.5.dp.toPx(),
-            center = Offset(size.width * fraction, y),
-        )
+                },
+        ) {
+            val y = size.height - 6.dp.toPx()
+            val stroke = (if (isScrubbing) 3.5.dp else 2.5.dp).toPx()
+            drawLine(
+                Color.White.copy(alpha = 0.24f),
+                Offset(0f, y),
+                Offset(size.width, y),
+                strokeWidth = stroke,
+                cap = StrokeCap.Round,
+            )
+            drawLine(
+                Color(0xFFFF0033),
+                Offset(0f, y),
+                Offset(size.width * fraction, y),
+                strokeWidth = stroke,
+                cap = StrokeCap.Round,
+            )
+            drawCircle(
+                Color(0xFFFF0033),
+                radius = if (isScrubbing) 7.dp.toPx() else 4.dp.toPx(),
+                center = Offset(size.width * fraction, y),
+            )
+        }
     }
 }

@@ -1050,9 +1050,14 @@ fun YtxTubeApp() {
 
 
         val isTablet = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp >= 840
-        val showBottomBar = !openSettings && shortsEntry == null && !pip.active && !navHiddenByScroll && (tab != Tab.Shorts || !isShortsCommentsOpen)
+        // Shorts is immersive: the app bottom bar stays hidden there
+        // (user report 2027-01-01 — it was always visible and covered
+        // the seek bar). Back returns to Home; tablet/TV side rails
+        // are not bottom bars and stay for navigation.
+        val showNavRail = !openSettings && shortsEntry == null && !pip.active && !navHiddenByScroll
+        val showBottomBar = showNavRail && tab != Tab.Shorts
         // YouTube tablet layout: left navigation rail instead of bottom bar.
-        if (isTablet && showBottomBar) {
+        if (isTablet && showNavRail) {
             val c = MaterialTheme.colorScheme
             Column(
                 Modifier
@@ -1088,7 +1093,7 @@ fun YtxTubeApp() {
         }
         // TV gets a YouTube-TV-style side rail (right edge) instead of the
         // bottom bar; phones/tablets keep the liquid bottom bar as-is.
-        if (TvMode.isTv && showBottomBar) {
+        if (TvMode.isTv && showNavRail) {
             val railTabs = Tab.entries.filter { it != Tab.Shorts || ShortsSuggestionSettings.enabled }
             TvSideRail(
                 tabs = railTabs,

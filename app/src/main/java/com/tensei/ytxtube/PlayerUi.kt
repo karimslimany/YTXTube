@@ -756,7 +756,9 @@ private fun AccountActions(state: PlayerState) {
     }
     // Hype appears only when YouTube itself offered it in the signed-in
     // /next response (eligible channel/video/viewer) — never guessed.
-    val hype = state.accountState?.hype
+    // It also hides once the recorded weekly remainder hits 0, since
+    // YouTube keeps offering the item after the free hypes are used.
+    val hype = state.accountState?.hype?.takeIf { !HypeAllowance.exhausted() }
     var showHype by remember(state.current?.id) { mutableStateOf(false) }
     if (hype != null) {
         ActionPill(
