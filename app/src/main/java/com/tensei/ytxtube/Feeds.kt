@@ -84,7 +84,13 @@ class FeedState(
 
     var refreshing by mutableStateOf(false)
         private set
-    private var next: String? = null
+    // Observable so FeedList's load-more effect can key on it: a page
+    // adding no new items otherwise never retriggers the effect.
+    var nextToken by mutableStateOf<String?>(null)
+        private set
+    /** Set only by a failed load-more (not refresh), for the footer retry. */
+    var loadMoreError by mutableStateOf<String?>(null)
+        private set
     // Bumped by refresh/reset: a blocking loader can return after its
     // job was cancelled, and its page must not overwrite the newer load.
     private var loadGeneration = 0
@@ -94,7 +100,7 @@ class FeedState(
     private val shown = HashSet<String>()
     private val maxShown = 500
     private var job: Job? = null
-    val hasMore get() = next != null
+    val hasMore get() = nextToken != null
 
     fun ensureLoaded() { if (!loaded && !loading) refresh() }
 
@@ -109,6 +115,7 @@ class FeedState(
         loading = true
         refreshing = videos.isNotEmpty()
         error = null
+        loadMoreError = null
         job?.cancel()
         val gen = ++loadGeneration
         val myJob = scope.launch {
@@ -119,7 +126,7 @@ class FeedState(
                 videos = page.videos
                 posts = page.posts
                 if (page.shorts.isNotEmpty()) shorts = page.shorts
-                next = page.next
+                nextToken = page.next
                 generation++
                 if (freshOnRefresh) {
                     if (shown.size > maxShown) shown.clear()
@@ -140,9 +147,11 @@ class FeedState(
     }
 
     fun loadMore() {
-        val token = next ?: return
+        val token = nextToken ?: return
         if (loading) return
         loading = true
+        loadMoreError = null
+        error = null
         val gen = loadGeneration
         val myJob = scope.launch {
             try {
@@ -160,11 +169,14 @@ class FeedState(
                 }
                 // Same token again with nothing new: pagination would
                 // loop forever re-fetching this page. Stop.
-                next = nextPageToken(token, page.next, added.size + addedPosts.size)
+                nextToken = nextPageToken(token, page.next, added.size + addedPosts.size)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (t: Throwable) {
-                if (gen == loadGeneration) error = friendly(t)
+                if (gen == loadGeneration) {
+                    error = friendly(t)
+                    loadMoreError = error
+                }
             } finally {
                 if (gen == loadGeneration && job === coroutineContext[Job]) loading = false
             }
@@ -194,7 +206,7 @@ class FeedState(
         loadGeneration++
         job?.cancel()
         shown.clear()
-        videos = emptyList(); shorts = emptyList(); posts = emptyList(); next = null; loaded = false; loading = false; error = null
+        videos = emptyList(); shorts = emptyList(); posts = emptyList(); nextToken = null; loaded = false; loading = false; error = null; loadMoreError = null
     }
 
     private companion object {
@@ -315,7 +327,11 @@ fun FeedList(
             info.totalItemsCount > 0 && last >= info.totalItemsCount - 4
         }
     }
-    LaunchedEffect(nearEnd, listVideos.size) { if (nearEnd && listVideos.isNotEmpty()) feed.loadMore() }
+    // Keyed on the token as well as size, and never auto-retries after
+    // a failed page (the footer offers a manual retry instead).
+    LaunchedEffect(nearEnd, listVideos.size, feed.nextToken, feed.loadMoreError) {
+        if (nearEnd && listVideos.isNotEmpty() && feed.loadMoreError == null) feed.loadMore()
+    }
     val initialScroll = remember { scrollToTop }
     LaunchedEffect(scrollToTop) { if (scrollToTop != initialScroll) gridState.animateScrollToItem(0) }
     PullToRefresh(enabled = pullToRefresh, refreshing = feed.refreshing, onRefresh = feed::refresh, topPadding = indicatorTop) {
@@ -343,8 +359,16 @@ fun FeedList(
             }
         }
         when {
-
-
+            feed.loadMoreError != null && listVideos.isNotEmpty() -> item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
+                Column(
+                    Modifier.fillMaxWidth().padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(feed.loadMoreError.orEmpty(), color = c.onSurfaceVariant, fontSize = 14.sp)
+                    Spacer(Modifier.height(10.dp))
+                    PillButton(I18n.t("try_again", "Try again")) { feed.loadMore() }
+                }
+            }
             feed.error != null && listVideos.isEmpty() -> item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
                 EmptyState(
                     icon = Icons.Rounded.CloudOff,
@@ -353,7 +377,7 @@ fun FeedList(
                     action = { PillButton("Try again", { feed.refresh() }) },
                 )
             }
-            feed.loading || (feed.hasMore && listVideos.isNotEmpty()) -> item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
+            feed.loading -> item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
                 Box(Modifier.fillMaxWidth().padding(28.dp), Alignment.Center) {
                     CircularProgressIndicator(color = c.primary, strokeWidth = 4.dp, modifier = Modifier.size(32.dp))
                 }

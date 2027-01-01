@@ -36,4 +36,20 @@ class CommentFeedParseTest {
         val xml = """<?xml version="1.0"?><feed><id>yt:channel:x</id><title>Tom &amp; Jerry&#39;s</title><author><name>x</name></author>"""
         assertEquals("Tom & Jerry's", ChannelNames.parseTitle(xml))
     }
+
+    @Test fun malformedRendererValuesSkippedNotCrash() {
+        // Non-object renderer values must skip the item (optJSONObject),
+        // not throw JSONException out of the whole page parse.
+        val malformed = JSONObject(
+            """{"onResponseReceivedEndpoints":[{"appendContinuationItemsAction":{
+              "continuationItems":[
+                {"commentsHeaderRenderer":"nope"},
+                {"commentThreadRenderer":42},
+                {"commentViewModel":null}
+              ]}}]}""",
+        )
+        val parsed = CommentFeed.parsePage(malformed)
+        assertTrue(parsed.comments.isEmpty())
+        assertEquals(-1, parsed.total)
+    }
 }

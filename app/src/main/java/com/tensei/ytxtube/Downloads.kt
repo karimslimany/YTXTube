@@ -56,23 +56,19 @@ internal fun downloadTaskKey(videoId: String, height: Int, hdr: Boolean): String
     if (hdr) "$videoId@${height}hdr" else "$videoId@$height"
 
 /**
- * Files "clear cache & downloads" may delete: known task files and this
- * app's own work files only — never unrelated files in a shared user
- * folder. Work files are exactly what [Downloads.workFile] creates
- * (`<id>_<height>[hdr]_<video|audio>.part`, plus its `.chunks` sidecar
- * and the sidecar's `.tmp` publish file); a foreign `movie.part` or
- * `backup.chunks` in the same folder is not ours to delete.
+ * Files "clear cache & downloads" may delete: exactly the known task
+ * files, known-key work files and known thumbnails the caller passes in
+ * — never a filename-pattern match. The download folder may be a shared
+ * user folder, and a foreign file that merely looks like our work file
+ * (`<id>_1080_video.part`, `thumbs/<id>.jpg`) is not ours to delete.
+ * Orphaned work files whose task is no longer known therefore survive a
+ * clear; that is the safe side of the trade-off.
  */
-private val OWNED_WORK_FILE =
-    Regex("""[A-Za-z0-9_-]{1,64}_\d{1,5}(?:hdr)?_(?:video|audio)\.part(?:\.chunks(?:\.tmp)?)?""")
+internal fun isOwnedDownloadFile(name: String, knownFiles: Set<String>): Boolean =
+    name in knownFiles
 
-internal fun isOwnedDownloadFile(name: String, knownTaskFiles: Set<String>): Boolean =
-    name in knownTaskFiles || OWNED_WORK_FILE.matches(name)
-
-/** Thumbnails this app writes: `thumbs/<id>.jpg` (plus its `.tmp` staging). */
-private val OWNED_THUMB_FILE = Regex("""[A-Za-z0-9_-]{1,64}\.jpg(?:\.tmp)?""")
-
-internal fun isOwnedThumbFile(name: String): Boolean = OWNED_THUMB_FILE.matches(name)
+internal fun isOwnedThumbFile(name: String, knownThumbs: Set<String>): Boolean =
+    name in knownThumbs
 
 /** True when internal cache can stage [stagedBytes] with 20% headroom. */
 internal fun muxStagingFits(usableSpace: Long, stagedBytes: Long): Boolean =
@@ -257,14 +253,22 @@ class DownloadTask(
     val thumbnail: String?,
     val durationSec: Long,
     val height: Int,
-    val fileName: String,
-    val container: String = "mp4",
+    initialFileName: String,
+    initialContainer: String = "mp4",
     val hdr: Boolean = false,
     downloaded: Long = 0L,
     total: Long = -1L,
     status: DownloadStatus = DownloadStatus.Queued,
 ) {
     val key: String get() = downloadTaskKey(videoId, height, hdr)
+
+    // Mutable: a resumed download whose stream container changed
+    // (mp4 <-> webm) renames its target instead of writing one
+    // container's bytes into a file named for the other.
+    var fileName by mutableStateOf(initialFileName)
+        internal set
+    var container by mutableStateOf(initialContainer)
+        internal set
 
     var downloaded by mutableStateOf(downloaded)
         internal set
@@ -452,7 +456,10 @@ object Downloads {
         }
         prefs.edit().putStringSet(TIMEOUT_KEY, affected.map { it.key }.toSet()).apply()
         affected.forEach { it.status = DownloadStatus.Paused }
-        affected.forEach { jobs.remove(it.key)?.cancel() }
+        // Cancel but keep the job registered until execute()'s finally:
+        // it may still be writing, and unregistering here would let a
+        // resume start a second writer for the same key/files.
+        affected.forEach { jobs[it.key]?.cancel() }
         persist()
         DownloadService.sync(appContext)
     }
@@ -487,7 +494,7 @@ object Downloads {
             if (affected.isNotEmpty()) {
                 wifiPausedKeys += affected.map { it.key }
                 affected.forEach { it.status = DownloadStatus.Paused }
-                affected.forEach { jobs.remove(it.key)?.cancel() }
+                affected.forEach { jobs[it.key]?.cancel() }
                 persist()
             }
             DownloadService.sync(appContext)
@@ -652,7 +659,7 @@ object Downloads {
             thumbnail = video.thumbnail,
             durationSec = video.durationSec,
             height = 0,
-            fileName = name,
+            initialFileName = name,
             status = DownloadStatus.Queued,
         )
         tasks.add(0, task)
@@ -673,8 +680,8 @@ object Downloads {
             thumbnail = video.thumbnail,
             durationSec = video.durationSec,
             height = option.height,
-            fileName = name,
-            container = option.container,
+            initialFileName = name,
+            initialContainer = option.container,
             hdr = option.hdr,
             status = DownloadStatus.Queued,
         )
@@ -690,7 +697,12 @@ object Downloads {
         ) return
         wifiPausedKeys.remove(task.key)
         task.status = DownloadStatus.Paused
-        jobs.remove(task.key)?.cancel()
+        // Keep the cancelling job registered until execute()'s finally
+        // unregisters it: the transfer may still be writing (blocking
+        // IO only observes cancellation periodically), so a resume must
+        // not start a second writer for the same key/files. pump()
+        // skips keys with a registered job; the finally re-pumps.
+        jobs[task.key]?.cancel()
         persist()
         pump()
     }
@@ -706,17 +718,63 @@ object Downloads {
         pump()
     }
 
-    fun remove(task: DownloadTask) {
-        wifiPausedKeys.remove(task.key)
-        jobs.remove(task.key)?.cancel()
-        tasks.remove(task)
+    /** Work-file names a task owns, for known-files-only deletion. */
+    private fun workFileNames(task: DownloadTask): List<String> =
+        listOf("video", "audio").flatMap { kind ->
+            val base = workFile(task, kind).name
+            listOf(base, "$base.chunks", "$base.chunks.tmp")
+        }
+
+    private fun knownFileNames(list: List<DownloadTask>): Set<String> =
+        list.flatMapTo(HashSet()) { listOf(it.fileName) + workFileNames(it) }
+
+    private fun knownThumbNames(list: List<DownloadTask>): Set<String> =
+        list.flatMapTo(HashSet()) { task ->
+            listOfNotNull(
+                "${safeId(task.videoId)}.jpg",
+                "${safeId(task.videoId)}.jpg.tmp",
+                thumbTmpName(task),
+                task.thumbFile?.let { File(it).name },
+            )
+        }
+
+    private fun thumbTmpName(task: DownloadTask): String =
+        "${safeId(task.videoId)}.jpg.${task.height}${if (task.hdr) "hdr" else ""}.tmp"
+
+    private fun deleteTaskFiles(task: DownloadTask) {
         deleteWork(task)
-        task.file.delete()
+        runCatching { task.file.delete() }
         // Thumbnail is named by video id and may be shared by another
         // height of the same video; only delete when unreferenced.
         task.thumbFile?.let { thumb ->
             if (tasks.none { it.thumbFile == thumb }) runCatching { File(thumb).delete() }
         }
+    }
+
+    /**
+     * Delete a removed task's files only after its job has actually
+     * stopped writing (join), and only if no newer task has claimed the
+     * same key meanwhile — that task owns the same file/work names now,
+     * so deleting would destroy its download. In that case the old
+     * partials are simply reused/overwritten by the new task.
+     */
+    private fun deleteTaskFilesWhenIdle(task: DownloadTask) {
+        val job = jobs[task.key]
+        if (job == null) {
+            if (tasks.none { it.key == task.key }) deleteTaskFiles(task)
+        } else {
+            scope.launch {
+                job.join()
+                if (tasks.none { it.key == task.key }) deleteTaskFiles(task)
+            }
+        }
+    }
+
+    fun remove(task: DownloadTask) {
+        wifiPausedKeys.remove(task.key)
+        tasks.remove(task)
+        jobs[task.key]?.cancel()
+        deleteTaskFilesWhenIdle(task)
         persist()
         pump()
     }
@@ -724,12 +782,15 @@ object Downloads {
 
     fun clearAll() {
         if (!initialized) return
-        jobs.values.forEach { it.cancel() }
-        jobs.clear()
-        tasks.toList().forEach { task ->
-            deleteWork(task)
-            runCatching { task.file.delete() }
-        }
+        val snapshot = tasks.toList()
+        val knownFiles = knownFileNames(snapshot)
+        val knownThumbs = knownThumbNames(snapshot)
+        // Cancel every registered job, including jobs of tasks removed
+        // earlier that are still unwinding; keep them registered until
+        // their finally, and defer file deletion until they have joined
+        // so no writer is still touching a file being deleted.
+        val running = jobs.values.toList()
+        running.forEach { it.cancel() }
         tasks.clear()
         lastPersist.clear()
         lastReport.clear()
@@ -740,45 +801,50 @@ object Downloads {
         timedOut = false
         prefs.edit().putString(PERSIST_KEY, "[]").remove(TIMEOUT_KEY).apply()
 
-        // Orphaned work files of ours only — never a foreign *.part that
-        // happens to sit in a shared download folder.
-        runCatching {
-            dir.listFiles()?.forEach {
-                if (it.isFile && isOwnedDownloadFile(it.name, emptySet())) it.delete()
+        fun sweep() {
+            // Known task/work/thumb names only (minus anything a task
+            // added since the clear now owns) — never a pattern sweep
+            // over a possibly shared folder.
+            val currentFiles = knownFileNames(tasks.toList())
+            val currentThumbs = knownThumbNames(tasks.toList())
+            runCatching {
+                dir.listFiles()?.forEach {
+                    if (it.isFile && isOwnedDownloadFile(it.name, knownFiles - currentFiles)) it.delete()
+                }
+                File(dir, "thumbs").listFiles()?.forEach {
+                    if (it.isFile && isOwnedThumbFile(it.name, knownThumbs - currentThumbs)) it.delete()
+                }
             }
+        }
+        if (running.isEmpty()) sweep() else scope.launch {
+            running.forEach { it.join() }
+            sweep()
         }
         DownloadService.sync(appContext)
     }
 
     /**
      * Permanently deletes all downloaded video/music files and clears all
-     * tasks. Only files this app owns are deleted (known task files, .part /
-     * .chunks work files, thumbnails): the download folder may be a shared
-     * user folder (Download, DCIM) full of unrelated files.
+     * tasks. Only files this app owns are deleted (known task files,
+     * known-key work files, known thumbnails): the download folder may
+     * be a shared user folder (Download, DCIM) full of unrelated files.
+     * Deletion of files a cancelling job may still write is deferred
+     * until that job joins (see [clearAll]).
      */
     fun deleteAllDownloadsAndWork() {
-        val known = tasks.mapTo(HashSet()) { it.fileName }
         clearAll()
-        runCatching {
-            val d = currentDownloadDir
-            if (d.exists() && d.isDirectory) {
-                d.listFiles()?.forEach { file ->
-                    if (file.isFile && isOwnedDownloadFile(file.name, known)) file.delete()
-                }
-                // Only our `<id>.jpg` thumbnails: a shared folder's thumbs
-                // directory may hold other apps'/the user's images.
-                File(d, "thumbs").listFiles()?.forEach {
-                    if (it.isFile && isOwnedThumbFile(it.name)) it.delete()
-                }
-            }
-        }
     }
 
     private fun pump() {
         synchronized(pumpLock) {
             val blocked = DownloadSettings.wifiOnly && NetworkSpeed.isOnMobileData()
             while (!blocked && jobs.size < MAX_ACTIVE) {
-                val next = tasks.firstOrNull { it.status == DownloadStatus.Queued } ?: break
+                // Never start a second writer for a key whose previous
+                // job is still registered (cancelling/unwinding); its
+                // finally unregisters and re-pumps.
+                val next = tasks.firstOrNull {
+                    it.status == DownloadStatus.Queued && it.key !in jobs
+                } ?: break
                 next.status = DownloadStatus.Downloading
                 val job = scope.launch(start = CoroutineStart.LAZY) { execute(next) }
                 jobs[next.key] = job
@@ -862,8 +928,34 @@ object Downloads {
             return
         }
 
-        val option = optionsFor(info).firstOrNull { it.height == task.height }
-            ?: throw IOException("That quality is no longer available")
+        // Match HDR as well as height: optionsFor offers one option per
+        // height, so a resumed HDR task could otherwise silently fetch
+        // the SDR stream (or vice versa) into a file named for the other.
+        val option = optionsFor(info).firstOrNull { it.height == task.height && it.hdr == task.hdr }
+            ?: throw IOException(
+                if (task.hdr) "That HDR quality is no longer available"
+                else "That quality is no longer available",
+            )
+        if (option.container != task.container) {
+            // The stream's container changed since enqueue (mp4 <-> webm):
+            // rename the target to match, or fail clearly — never write
+            // one container's bytes into a file named for the other.
+            val newName = task.fileName.replace(Regex("""\.(mp4|webm)$"""), ".${option.container}")
+            if (newName == task.fileName ||
+                tasks.any { it !== task && it.fileName == newName } ||
+                runCatching { fileFor(newName).exists() }.getOrDefault(true)
+            ) {
+                throw IOException(
+                    "That quality is now ${option.containerLabel}; remove this download and add it again",
+                )
+            }
+            // The old-named target is this task's own partial/previous
+            // file; remove it so it is not orphaned by the rename.
+            runCatching { task.file.delete() }
+            task.fileName = newName
+            task.container = option.container
+            persist()
+        }
         val muxed = option.muxed
 
         if (muxed != null) {
@@ -1374,7 +1466,13 @@ object Downloads {
             if (!tmpOut.exists() || tmpOut.length() <= 0L) throw IOException("Mux produced no output")
             copyFast(tmpOut, out, job)
         } catch (t: Throwable) {
-            if (t is CancellationException) throw t
+            if (t is CancellationException) {
+                // A cancelled copy/mux must not leave a partial target
+                // behind (the caller deleted any previous file before
+                // muxing, so out is ours to remove).
+                out.delete()
+                throw t
+            }
             out.delete()
             mux(video, audio, out, container, job)
         } finally {
@@ -1662,6 +1760,8 @@ object Downloads {
         workFile(task, "audio").delete()
         File(workFile(task, "video").path + ".chunks").delete()
         File(workFile(task, "audio").path + ".chunks").delete()
+        File(workFile(task, "video").path + ".chunks.tmp").delete()
+        File(workFile(task, "audio").path + ".chunks.tmp").delete()
     }
 
     private val persistLock = Any()
@@ -1742,8 +1842,8 @@ object Downloads {
                         .takeIf { it.startsWith("https://") && it.length <= 2048 },
                     durationSec = json.optLong("duration").coerceIn(0L, 7L * 24 * 3600),
                     height = height,
-                    fileName = name,
-                    container = container,
+                    initialFileName = name,
+                    initialContainer = container,
                     hdr = hdr,
                     downloaded = downloaded,
                     total = total,
@@ -1791,8 +1891,8 @@ object Downloads {
                         thumbnail = feedThumbnailUrl(parsed.videoId),
                         durationSec = 0L,
                         height = parsed.height,
-                        fileName = f.name,
-                        container = parsed.container,
+                        initialFileName = f.name,
+                        initialContainer = parsed.container,
                         hdr = parsed.hdr,
                         downloaded = f.length(),
                         total = f.length(),
@@ -1809,11 +1909,10 @@ object Downloads {
         val finished = tasks.filter { it.status == DownloadStatus.Complete }
         finished.forEach { task ->
             tasks.remove(task)
-            task.file.delete()
-        }
-        // Thumbnails are shared per video id across heights.
-        finished.mapNotNull { it.thumbFile }.distinct().forEach { thumb ->
-            if (tasks.none { it.thumbFile == thumb }) runCatching { File(thumb).delete() }
+            // A Complete task's job may still be fetching its thumbnail;
+            // delete only once it has joined (and no newer task claimed
+            // the key), like remove().
+            deleteTaskFilesWhenIdle(task)
         }
         persist()
     }
@@ -1829,6 +1928,7 @@ object Downloads {
         // Best-effort, but cancellation is not a failure to swallow: the
         // old runCatching ate CancellationException, so a paused/removed
         // task's job kept running (and could persist) after cancellation.
+        var tmpFile: File? = null
         try {
             withContext(Dispatchers.IO) {
                 val thumbsDir = File(dir, "thumbs").apply { mkdirs() }
@@ -1841,7 +1941,9 @@ object Downloads {
                         // Bounded read into a temp file, then rename: a bad
                         // URL must not fill the disk, and a partial file
                         // must not be treated as a valid thumbnail forever.
-                        val tmp = File(thumbsDir, out.name + ".tmp")
+                        // Unique per task: two heights of one video share
+                        // the thumbnail name and must not share staging.
+                        val tmp = File(thumbsDir, thumbTmpName(task)).also { tmpFile = it }
                         val source = body.source()
                         var total = 0L
                         tmp.outputStream().buffered().use { sink ->
@@ -1868,8 +1970,10 @@ object Downloads {
                 }
             }
         } catch (e: CancellationException) {
+            tmpFile?.delete()
             throw e
         } catch (_: Throwable) {
+            tmpFile?.delete()
             // Best-effort artwork; the remote URL remains the fallback.
         }
     }

@@ -194,6 +194,8 @@ class PlayerState(private val scope: CoroutineScope) {
     private val previousStack = ArrayDeque<VideoItem>()
     private var navigatingBack = false
 
+    private fun pushPrevious(item: VideoItem) = previousStack.pushCapped(item, MAX_PREVIOUS_STACK)
+
     fun skipPrevious() {
         val player = controller
         if (player != null && player.currentPosition > 3000) {
@@ -362,7 +364,7 @@ class PlayerState(private val scope: CoroutineScope) {
         runCatching { applyVideoTrack() }
         if (expand) expanded = true
         if (current?.id == item.id && error == null) return
-        if (!navigatingBack) current?.takeIf { it.id != item.id }?.let { previousStack.addLast(it) }
+        if (!navigatingBack) current?.takeIf { it.id != item.id }?.let { pushPrevious(it) }
         known[item.id] = item
         show(item, startPlayback = true)
         saveSession(force = true)
@@ -383,7 +385,7 @@ class PlayerState(private val scope: CoroutineScope) {
         musicQueue = items.drop(index + 1).filter { it.id != item.id }
         if (expand) expanded = true
         if (current?.id == item.id && error == null) return
-        if (!navigatingBack) current?.takeIf { it.id != item.id }?.let { previousStack.addLast(it) }
+        if (!navigatingBack) current?.takeIf { it.id != item.id }?.let { pushPrevious(it) }
         known[item.id] = item
         show(item, startPlayback = true)
         saveSession(force = true)
@@ -1005,7 +1007,13 @@ class PlayerState(private val scope: CoroutineScope) {
         actionMessage = "Audio: ${option?.label ?: "Original"}"
     }
 
-    var selectedSubtitleLanguage by mutableStateOf<String?>(null)
+    // Restored from the persisted caption preference (CaptionPreference
+    // is init'd in YTXTubeApplication before any PlayerState exists):
+    // captions the user turned on stay on across restarts, in their
+    // language, instead of resetting to off every process start.
+    var selectedSubtitleLanguage by mutableStateOf<String?>(
+        if (CaptionPreference.enabled) CaptionPreference.languageTag else null
+    )
         private set
 
     private var activeCues by mutableStateOf<List<ParsedCue>>(emptyList())
@@ -1014,6 +1022,14 @@ class PlayerState(private val scope: CoroutineScope) {
 
     fun setSubtitleLanguage(code: String?, trackUrl: String? = null) {
         selectedSubtitleLanguage = code
+        // Persist the choice. This is also re-applied programmatically
+        // on every open/transition, so only write on an actual change.
+        if (code == null) {
+            if (CaptionPreference.enabled) CaptionPreference.set(false)
+        } else {
+            if (!CaptionPreference.enabled) CaptionPreference.set(true)
+            if (CaptionPreference.languageTag != code) CaptionPreference.setLanguage(code)
+        }
         subtitleFetchJob?.cancel()
         val p = controller
         try {
@@ -1062,9 +1078,10 @@ class PlayerState(private val scope: CoroutineScope) {
                 withContext(Dispatchers.Main) {
                     if (current?.id != videoId || selectedSubtitleLanguage != code) return@withContext
                     loadedSubtitleUrl = url
-                    activeCues = cues
+                    // Sorted by start: captionCueAt binary-searches.
+                    activeCues = cues.sortedBy { it.startMs }
                     val pos = controller?.currentPosition ?: 0L
-                    captionText = cues.firstOrNull { pos in it.startMs..it.endMs }?.text
+                    captionText = captionCueAt(activeCues, pos)?.text
                 }
             }
         }
@@ -1076,9 +1093,15 @@ class PlayerState(private val scope: CoroutineScope) {
         } else {
             val videoId = current?.id
             val info = videoId?.let { StreamCache.get(it) }
-            val firstCode = info?.subtitles?.firstOrNull { it.isUrl && it.content.isNotBlank() }?.languageTag
+            val wanted = CaptionPreference.languageTag
+            val firstCode = info?.subtitles?.firstOrNull {
+                    it.isUrl && it.content.isNotBlank() && it.languageTag == wanted
+                }?.languageTag
+                ?: info?.subtitles?.firstOrNull { it.isUrl && it.content.isNotBlank() }?.languageTag
+                ?: CaptionTracks.get(videoId.orEmpty())
+                    ?.firstOrNull { it.languageTag == wanted }?.languageTag
                 ?: CaptionTracks.get(videoId.orEmpty())?.firstOrNull()?.languageTag
-                ?: "en"
+                ?: wanted
             setSubtitleLanguage(firstCode)
         }
     }
@@ -1235,6 +1258,15 @@ class PlayerState(private val scope: CoroutineScope) {
         SessionStore.clearPlayer()
         loadJob?.cancel()
         subtitleFetchJob?.cancel()
+        // A sleep timer left running would pause whatever plays next,
+        // long after this player was closed.
+        clearSleepTimer()
+        // Caption state belongs to the closed video; the selected
+        // language is a user preference and is kept (persisted via
+        // CaptionPreference) for the next open.
+        captionText = null
+        activeCues = emptyList()
+        loadedSubtitleUrl = null
         pendingStart = null
         controller?.run { stop(); clearMediaItems() }
         queue = emptyList()
@@ -1328,7 +1360,7 @@ class PlayerState(private val scope: CoroutineScope) {
 
         if (selectedSubtitleLanguage != null && activeCues.isNotEmpty()) {
             val pos = positionMs
-            captionText = activeCues.firstOrNull { pos in it.startMs..it.endMs }?.text
+            captionText = captionCueAt(activeCues, pos)?.text
         } else if (selectedSubtitleLanguage == null) {
             captionText = null
         }
@@ -1539,3 +1571,38 @@ enum class PlayerSheet { Quality, Comments, Queue, Settings, Speed, Audio, Subti
 enum class VideoAspectMode { FIT, FILL, STRETCH }
 
 private const val TAG = "YTXTube"
+
+/** Back-history depth kept for skipPrevious; older entries are dropped. */
+internal const val MAX_PREVIOUS_STACK = 50
+
+/** Append, dropping the oldest entries so the deque never exceeds [max]. */
+internal fun <T> ArrayDeque<T>.pushCapped(item: T, max: Int) {
+    addLast(item)
+    while (size > max) removeFirst()
+}
+
+/**
+ * Cue active at [posMs], or null. [cues] must be sorted by startMs
+ * (PlayerState sorts on assignment). Binary search for the last cue
+ * starting at/before [posMs] instead of scanning every cue on every
+ * position poll; a short walk back covers overlapping cues (a long
+ * cue spanning shorter ones), returning the earliest match like the
+ * old firstOrNull scan did for overlaps within that window.
+ */
+internal fun captionCueAt(cues: List<ParsedCue>, posMs: Long): ParsedCue? {
+    if (cues.isEmpty() || posMs < cues.first().startMs) return null
+    var lo = 0
+    var hi = cues.lastIndex
+    while (lo < hi) {
+        val mid = (lo + hi + 1) ushr 1
+        if (cues[mid].startMs <= posMs) lo = mid else hi = mid - 1
+    }
+    var match: ParsedCue? = null
+    var i = lo
+    while (i >= 0 && lo - i < 8) {
+        val cue = cues[i]
+        if (posMs in cue.startMs..cue.endMs) match = cue
+        i--
+    }
+    return match
+}

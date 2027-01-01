@@ -29,6 +29,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.tappableElement
 import androidx.compose.foundation.layout.widthIn
@@ -89,10 +90,12 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
@@ -706,7 +709,6 @@ fun YtxTubeApp() {
             LocalVideoSurface provides if (pip.active) NoVideoSurface else sharedSurface,
             LocalPictureInPicture provides pip,
             LocalVideoMenu provides { optionsFor = it },
-            LocalPlayerOpen provides (player.current != null),
             LocalOpenDownloads provides { tab = Tab.Downloads },
             LocalChannelOpener provides { url ->
 
@@ -719,12 +721,19 @@ fun YtxTubeApp() {
         LaunchedEffect(tab, openSettings, openSearch, openChannel, openPlaylist, shortsEntry) {
             navHiddenByScroll = false
         }
+        // Shorts is a full-screen vertical pager: its page swipes must
+        // not hide the bottom nav (it stays visible over Shorts).
+        val shortsActive by rememberUpdatedState(tab == Tab.Shorts || shortsEntry != null)
         val navScrollConnection = remember {
             object : androidx.compose.ui.input.nestedscroll.NestedScrollConnection {
                 override fun onPreScroll(
                     available: androidx.compose.ui.geometry.Offset,
                     source: androidx.compose.ui.input.nestedscroll.NestedScrollSource,
                 ): androidx.compose.ui.geometry.Offset {
+                    if (shortsActive) {
+                        navHiddenByScroll = false
+                        return androidx.compose.ui.geometry.Offset.Zero
+                    }
                     if (available.y < -12f) navHiddenByScroll = true
                     else if (available.y > 12f) navHiddenByScroll = false
                     return androidx.compose.ui.geometry.Offset.Zero
@@ -895,11 +904,12 @@ fun YtxTubeApp() {
             SettingsScreen(
                 onBack = { openSettings = false },
                 onSignIn = { signingIn = true },
-                onSignedOut = { lib.reset(); lib.home.refresh(); player.refreshAccountState() },
+                onSignedOut = { lib.reset(); musicState.reset(); lib.home.refresh(); player.refreshAccountState() },
                 onAccountSwitched = {
                     scope.launch {
                         appFlipRotation.animateTo(90f, tween(240, easing = androidx.compose.animation.core.FastOutLinearInEasing))
                         lib.reset()
+                        musicState.reset()
                         lib.home.refresh()
                         player.refreshAccountState()
                         appFlipRotation.snapTo(-90f)
@@ -1057,7 +1067,8 @@ fun YtxTubeApp() {
                 Tab.entries.filter { it != Tab.Shorts || ShortsSuggestionSettings.enabled }.forEach { t ->
                     val active = t == tab
                     Column(
-                        Modifier.clickable { selectTab(t) }.padding(vertical = 6.dp),
+                        Modifier.selectable(selected = active, role = Role.Tab) { selectTab(t) }
+                            .padding(vertical = 6.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         Icon(
@@ -1140,6 +1151,7 @@ fun YtxTubeApp() {
                 onDone = {
                     signingIn = false
                     lib.reset()
+                    musicState.reset()
                     lib.home.refresh()
                     lib.loadChannels()
                     player.refreshAccountState()

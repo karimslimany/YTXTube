@@ -353,7 +353,10 @@ fun ShortsScreen(
                     force = true,
                 )
             }
-            watchTime.finish()
+            // release(), not finish(): finish only flushes the final
+            // ping and leaves the reporter's single-thread executor
+            // (and its thread) alive for every Shorts visit.
+            watchTime.release()
             exo.removeListener(watchTime)
             exo.release()
             preload.release()
@@ -527,6 +530,13 @@ fun ShortsScreen(
                 if (state == Player.STATE_READY) {
                     loading = false
                     playError = null
+                    // Recovery worked: re-arm the one-shot retry so a
+                    // LATER, distinct failure (e.g. the rebuilt URL
+                    // expiring mid-Short) can recover too. An immediate
+                    // re-error never reaches READY, so this cannot loop.
+                    if (errorRetriedId == exo.currentMediaItem?.mediaId) {
+                        errorRetriedId = null
+                    }
                 }
             }
 
@@ -541,6 +551,9 @@ fun ShortsScreen(
                     return
                 }
                 errorRetriedId = failedId
+                // Where playback died: the rebuilt source resumes here
+                // instead of restarting the Short from 0.
+                val resumeAtMs = shortsRecoverySeekMs(exo.currentPosition, exo.duration)
                 loading = true
                 playError = null
                 scope.launch {
@@ -563,6 +576,9 @@ fun ShortsScreen(
                     }
                     info = recovered
                     exo.setMediaSource(source)
+                    // Seek before prepare so the first recovered frame
+                    // is the pre-error position, not frame 0.
+                    if (resumeAtMs > 0) exo.seekTo(resumeAtMs)
                     exo.prepare()
                     playIfActive()
                 }
@@ -578,6 +594,19 @@ fun ShortsScreen(
         }
         exo.addListener(listener)
         onDispose { exo.removeListener(listener) }
+    }
+    // Keep the screen on while a Short is actually playing. MainActivity
+    // only tracks the main player (its shortsPlayerHolder is a plain var,
+    // not snapshot state, so it cannot observe this), and the screen
+    // used to dim/sleep mid-Short. On dispose, hand the flag back only
+    // if the main player is not playing behind us.
+    DisposableEffect(actuallyPlaying, active) {
+        view.keepScreenOn = actuallyPlaying && active
+        onDispose {
+            if ((context as? MainActivity)?.playerHolder?.isPlaying != true) {
+                view.keepScreenOn = false
+            }
+        }
     }
     // Progress updates: Player.Listener events do not fire continuously
     // during playback, so a poll is still needed while frames advance —
@@ -2157,6 +2186,17 @@ private class ShortsPreloader(context: Context) {
     }
 }
 
+/**
+ * Seek target when rebuilding a Short after a playback error: resume at
+ * the pre-error position, unless it is unknown/negative or so close to
+ * the end that resuming there would instantly end (or loop) — then 0.
+ */
+internal fun shortsRecoverySeekMs(positionMs: Long, durationMs: Long): Long = when {
+    positionMs <= 0L -> 0L
+    durationMs > 0L && positionMs >= durationMs - 1_000L -> 0L
+    else -> positionMs
+}
+
 @OptIn(UnstableApi::class)
 private fun createStreamSource(context: Context, stream: Stream, mediaId: String): MediaSource {
     val url = stream.content
@@ -2219,28 +2259,36 @@ private fun buildShortsSource(context: Context, info: StreamInfo, mediaId: Strin
             }.getOrNull()
         }
         if (manifests.size >= 2) {
-            val representations =
-                manifests.map { it.getPeriod(0).adaptationSets[0].representations[0] }
-            val base = manifests.first()
-            val manifest = DashManifest(
-                base.availabilityStartTimeMs, base.durationMs, base.minBufferTimeMs, false,
-                C.TIME_UNSET, C.TIME_UNSET, C.TIME_UNSET, C.TIME_UNSET, null, null, null, null,
-                listOf(
-                    Period(
-                        "0", 0,
-                        listOf(
-                            AdaptationSet(
-                                0, C.TRACK_TYPE_VIDEO, representations,
-                                emptyList(), emptyList(), emptyList(),
+            // A parsed manifest can still have no period/adaptation set/
+            // representation (malformed ladder rung): indexing blindly
+            // crashed with IndexOutOfBounds. Mirror PlaybackService:
+            // any failure here falls through to the fixed-rendition
+            // picks below instead of taking the Short down.
+            val adaptive = runCatching {
+                val representations =
+                    manifests.map { it.getPeriod(0).adaptationSets[0].representations[0] }
+                val base = manifests.first()
+                val manifest = DashManifest(
+                    base.availabilityStartTimeMs, base.durationMs, base.minBufferTimeMs, false,
+                    C.TIME_UNSET, C.TIME_UNSET, C.TIME_UNSET, C.TIME_UNSET, null, null, null, null,
+                    listOf(
+                        Period(
+                            "0", 0,
+                            listOf(
+                                AdaptationSet(
+                                    0, C.TRACK_TYPE_VIDEO, representations,
+                                    emptyList(), emptyList(), emptyList(),
+                                ),
                             ),
                         ),
                     ),
-                ),
-            )
-            val mediaItem = MediaItem.Builder().setMediaId(mediaId).build()
-            val videoSource = DashMediaSource.Factory(MediaCache.dataSourceFactory(context))
-                .createMediaSource(manifest, mediaItem)
-            return MergingMediaSource(videoSource, createStreamSource(context, audio, mediaId))
+                )
+                val mediaItem = MediaItem.Builder().setMediaId(mediaId).build()
+                val videoSource = DashMediaSource.Factory(MediaCache.dataSourceFactory(context))
+                    .createMediaSource(manifest, mediaItem)
+                MergingMediaSource(videoSource, createStreamSource(context, audio, mediaId))
+            }.getOrNull()
+            if (adaptive != null) return adaptive
         }
     }
 

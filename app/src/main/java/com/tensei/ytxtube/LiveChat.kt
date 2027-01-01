@@ -89,6 +89,20 @@ internal data class LiveChatPage(
 internal fun liveChatPollDelayMs(timeoutMs: Long?): Long =
     timeoutMs?.coerceIn(500L, 30_000L) ?: 2_500L
 
+/** A poll only made progress when the server handed back a *different*
+ *  cursor: an unchanged cursor replays the same page forever and is
+ *  stale, exactly like a missing one. */
+internal fun liveChatCursorAdvanced(cursor: String, next: String?): Boolean =
+    !next.isNullOrBlank() && next != cursor
+
+/** Auth failures are not transient network blips: after a few in a row
+ *  the session is dead and polling must stop instead of hammering. */
+internal fun isLiveChatAuthFailure(t: Throwable): Boolean =
+    t is SessionRejectedException || t is NotSignedInException
+
+internal const val LIVE_CHAT_MAX_AUTH_FAILURES = 3
+internal const val LIVE_CHAT_MAX_STALE_POLLS = 3
+
 internal data class LiveChatStart(
     val continuation: String,
     val channelId: String?,
@@ -148,6 +162,7 @@ class LiveChatState(private val scope: CoroutineScope) {
                 var cursor = start.continuation
                 var stalePolls = 0
                 var failures = 0
+                var authFailures = 0
                 while (isActive) {
                     val page = try {
                         withContext(Dispatchers.IO) { LiveChatFeed.page(cursor) }
@@ -155,6 +170,15 @@ class LiveChatState(private val scope: CoroutineScope) {
                         throw cancelled
                     } catch (t: Throwable) {
                         if (gen != generation || videoId != id) return@launch
+                        if (isLiveChatAuthFailure(t) &&
+                            ++authFailures >= LIVE_CHAT_MAX_AUTH_FAILURES
+                        ) {
+                            // Dead session: stop polling for good.
+                            error = YouTube.friendlyError(t)
+                            loading = false
+                            live = false
+                            break
+                        }
                         // Transient failures must not kill chat permanently:
                         // retry with capped backoff.
                         failures++
@@ -164,6 +188,7 @@ class LiveChatState(private val scope: CoroutineScope) {
                     }
                     if (gen != generation || videoId != id) return@launch
                     failures = 0
+                    authFailures = 0
                     error = null
                     if (page.messages.isNotEmpty()) {
                         val seen = messages.mapTo(HashSet()) { it.id }
@@ -171,11 +196,14 @@ class LiveChatState(private val scope: CoroutineScope) {
                     }
                     if (sendParams == null) sendParams = page.sendParams
                     val nextCursor = page.next?.takeIf { it.isNotBlank() }
-                    if (nextCursor != null) {
-                        cursor = nextCursor
+                    if (liveChatCursorAdvanced(cursor, nextCursor)) {
+                        cursor = nextCursor!!
                         stalePolls = 0
-                    } else if (++stalePolls >= 3) {
+                    } else if (++stalePolls >= LIVE_CHAT_MAX_STALE_POLLS) {
+                        // Missing *or unchanged* cursor: the stream/chat
+                        // is over or wedged; stop instead of replaying.
                         live = false
+                        loading = false
                         break
                     }
                     live = true

@@ -107,9 +107,17 @@ internal class WatchTimeReporter(private val player: Player) : Player.Listener {
         pings = 0
     }
 
+    @Volatile private var released = false
+
     /** Flush final ping and terminate the background executor. */
     fun release() {
+        if (released) return
+        // finish() first: it queues the final ping on io, and shutdown()
+        // still runs already-queued tasks. Flag set after so that final
+        // ping is not suppressed; later sends are dropped instead of
+        // hitting a shut-down executor.
         finish()
+        released = true
         io.shutdown()
     }
 
@@ -123,7 +131,7 @@ internal class WatchTimeReporter(private val player: Player) : Player.Listener {
     }
 
     private fun ensureSession(id: String) {
-        if (sessionFuture != null || !Account.signedIn) return
+        if (released || sessionFuture != null || !Account.signedIn) return
         val startSec = player.currentPosition.coerceAtLeast(0L) / 1000.0
         sessionFuture = io.submit<InnerTube.WatchSession?> {
             runCatching { InnerTube.startWatch(id, startSec) }
@@ -163,6 +171,7 @@ internal class WatchTimeReporter(private val player: Player) : Player.Listener {
     }
 
     private fun send(state: String, final: Boolean) {
+        if (released) return
         val id = videoId ?: return
         if (!Account.signedIn) return
         if (starts.isEmpty() && !final) return

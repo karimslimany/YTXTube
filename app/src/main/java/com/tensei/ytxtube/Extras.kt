@@ -10,31 +10,45 @@ import kotlinx.coroutines.launch
 
 /** "Not interested" videos and hidden channels, kept on-device. */
 object HiddenStore {
+    private const val MAX_HIDDEN = 2000
     private var prefs: SharedPreferences? = null
     var version by mutableStateOf(0)
         private set
-    private val videos = HashSet<String>()
-    private val channels = HashSet<String>()
+    // Ordered so the cap evicts the oldest hides, not arbitrary ones.
+    private val videos = LinkedHashSet<String>()
+    private val channels = LinkedHashSet<String>()
 
     fun init(context: Context) {
         val p = context.getSharedPreferences("hidden", Context.MODE_PRIVATE).also { prefs = it }
-        videos += p.getStringSet("videos", emptySet()).orEmpty()
-        channels += p.getStringSet("channels", emptySet()).orEmpty()
+        // runCatching: a type-poisoned value must not crash every launch;
+        // cap on load so a crafted/huge set cannot bloat memory or prefs.
+        videos += runCatching { p.getStringSet("videos", emptySet()) }.getOrNull()
+            .orEmpty().filter { it.length <= 64 }.take(MAX_HIDDEN)
+        channels += runCatching { p.getStringSet("channels", emptySet()) }.getOrNull()
+            .orEmpty().filter { it.length <= 200 }.take(MAX_HIDDEN)
     }
 
     fun isHidden(video: VideoItem): Boolean =
         video.id in videos || video.channel.lowercase() in channels
 
+    private fun addCapped(set: LinkedHashSet<String>, value: String) {
+        if (value in set) return
+        while (set.size >= MAX_HIDDEN) set.remove(set.first())
+        set += value
+    }
+
     fun hideVideo(id: String) {
-        videos += id
-        prefs?.edit()?.putStringSet("videos", videos)?.apply()
+        if (id.isBlank() || id.length > 64) return
+        addCapped(videos, id)
+        // Copy: the live set must not be handed to SharedPreferences.
+        prefs?.edit()?.putStringSet("videos", HashSet(videos))?.apply()
         version++
     }
 
     fun hideChannel(channel: String) {
-        if (channel.isBlank()) return
-        channels += channel.lowercase()
-        prefs?.edit()?.putStringSet("channels", channels)?.apply()
+        if (channel.isBlank() || channel.length > 200) return
+        addCapped(channels, channel.lowercase())
+        prefs?.edit()?.putStringSet("channels", HashSet(channels))?.apply()
         version++
     }
 }
@@ -185,6 +199,40 @@ object SettingsBackup {
     // Keys whose absolute path only makes sense on the exporting device.
     private val skipKeys = setOf("custom_download_dir")
 
+    // Import allowlist: every prefs file the app is known to use, minus
+    // [skip]. Enumerated from all getSharedPreferences/SecureStore call
+    // sites; a crafted backup must not create arbitrary new prefs files
+    // (which later code might read with a typed getter and crash-loop).
+    // Add new prefs files here when they are introduced. Export still
+    // enumerates the directory, so a backup made by a newer version keeps
+    // files this version's allowlist does not know yet.
+    internal val importableFiles = setOf(
+        "appearance", "app_flags", "downloads", "hidden", "language_settings",
+        "local_playlists", "local_subscriptions", "play_queue", "playback",
+        "recent_music", "resume", "seen_shorts_prefs", "shorts_resume_prefs",
+        "sponsorblock",
+    )
+
+    /**
+     * True when writing [decoded] cannot change the type of a key that
+     * already exists on this device. A type change is what crash-loops:
+     * the next typed getter (getBoolean/getFloat/...) throws
+     * ClassCastException on every launch. Keys absent on this device
+     * have no stored type to protect, so they are accepted as written.
+     */
+    internal fun importTypeMatches(existing: Any?, decoded: Any?): Boolean {
+        if (existing == null || decoded == null) return decoded != null
+        return when (existing) {
+            is String -> decoded is String
+            is Boolean -> decoded is Boolean
+            is Int -> decoded is Int
+            is Long -> decoded is Long
+            is Float -> decoded is Float
+            is Set<*> -> decoded is Set<*>
+            else -> false
+        }
+    }
+
     fun export(context: Context): String {
         val files = mutableMapOf<String, Map<String, Any?>>()
         val dir = java.io.File(context.applicationInfo.dataDir, "shared_prefs")
@@ -200,8 +248,9 @@ object SettingsBackup {
     fun import(context: Context, text: String): Boolean = runCatching {
         val root = org.json.JSONObject(text)
         root.keys().forEach { name ->
-            // A crafted backup must not name a prefs file outside shared_prefs.
-            if (name in skip || !name.matches(Regex("[A-Za-z0-9_-]+"))) return@forEach
+            // A crafted backup must not name a prefs file outside shared_prefs,
+            // nor invent a prefs file the app does not use.
+            if (name in skip || name !in importableFiles) return@forEach
             val obj = root.optJSONObject(name) ?: return@forEach
             val prefs = context.getSharedPreferences(name, Context.MODE_PRIVATE)
             val edit = prefs.edit()
@@ -209,7 +258,12 @@ object SettingsBackup {
                 if (key in skipKeys) return@forEach
                 // One bad entry must not abort (or poison) the whole import.
                 runCatching {
-                    when (val value = decode(name, key, obj.get(key), prefs.all[key])) {
+                    val existing = prefs.all[key]
+                    val decoded = decode(name, key, obj.get(key), existing)
+                    // Never change the type of an existing key (see
+                    // importTypeMatches): reject the entry instead.
+                    if (!importTypeMatches(existing, decoded)) return@runCatching
+                    when (val value = decoded) {
                         is String -> edit.putString(key, value)
                         is Boolean -> edit.putBoolean(key, value)
                         is Int -> edit.putInt(key, value)

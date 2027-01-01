@@ -157,4 +157,52 @@ class AuditFixesCTest {
         assertEquals(LikeStatus.None, PostVotes.stateFor(p).vote)
         assertEquals("3", PostVotes.stateFor(p).likeCountText)
     }
+
+    @Test fun liveChatUnchangedCursorIsStale() {
+        assertTrue(liveChatCursorAdvanced("a", "b"))
+        assertFalse(liveChatCursorAdvanced("a", "a"))
+        assertFalse(liveChatCursorAdvanced("a", null))
+        assertFalse(liveChatCursorAdvanced("a", ""))
+        assertTrue(isLiveChatAuthFailure(SessionRejectedException("401")))
+        assertTrue(isLiveChatAuthFailure(NotSignedInException()))
+        assertFalse(isLiveChatAuthFailure(IOException("timeout")))
+    }
+
+    @Test fun postVotesClearDropsSessionState() {
+        val p = post("clear-me")
+        PostVotes.update(p.id, PostVoteState(LikeStatus.Like, "4"))
+        assertEquals(LikeStatus.Like, PostVotes.stateFor(p).vote)
+        PostVotes.clear()
+        // Back to the server state carried by the post itself.
+        assertEquals(LikeStatus.None, PostVotes.stateFor(p).vote)
+        assertEquals("3", PostVotes.stateFor(p).likeCountText)
+    }
+
+    @Test fun runCatchingCancellableRethrowsCancellation() {
+        var rethrown = false
+        try {
+            runCatchingCancellable {
+                throw kotlinx.coroutines.CancellationException("cancelled")
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            rethrown = true
+        }
+        assertTrue(rethrown)
+        assertTrue(runCatchingCancellable { throw IOException("x") }.isFailure)
+        assertEquals(1, runCatchingCancellable { 1 }.getOrNull())
+    }
+
+    @Test fun parseSearchDepthCapped() {
+        // 200-deep nesting around a result: must terminate at the cap
+        // (result beyond it is simply not reached), not overflow.
+        var deep = JSONObject(
+            """{"videoRenderer":{"videoId":"abc12345678","title":{"runs":[{"text":"Deep"}]}}}""",
+        )
+        repeat(200) { deep = JSONObject().put("a", deep) }
+        assertTrue(InnerTube.parseSearch(deep).entries.isEmpty())
+        val shallow = JSONObject(
+            """{"contents":[{"videoRenderer":{"videoId":"abc12345678","title":{"runs":[{"text":"Top"}]}}}]}""",
+        )
+        assertEquals(1, InnerTube.parseSearch(shallow).entries.size)
+    }
 }

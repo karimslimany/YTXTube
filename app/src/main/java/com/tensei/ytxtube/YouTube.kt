@@ -363,7 +363,7 @@ object YouTube {
 
     suspend fun search(query: String, filters: SearchFilters = SearchFilters()): List<VideoItem> =
         withContext(Dispatchers.IO) {
-            val page = runCatching { searchEntries(query, filters) }
+            val page = runCatchingCancellable { searchEntries(query, filters) }
             val videos = page.getOrNull()?.entries?.mapNotNull { it.video }.orEmpty()
             if (videos.isNotEmpty() || !filters.isDefault) {
                 // Filtered searches never silently fall back to unfiltered
@@ -673,10 +673,33 @@ object StreamCache {
 
 
 
-    fun invalidate(id: String) { entries.remove(id) }
+    // Generation counters, guarded by cacheLock: a load captures the
+    // generation at start and may only populate the cache if no
+    // invalidate()/invalidateAll() landed while it was in flight.
+    private val cacheLock = Any()
+    private var generation = 0L
+    private val idGenerations = HashMap<String, Long>()
 
+    fun invalidate(id: String) {
+        synchronized(cacheLock) {
+            entries.remove(id)
+            if (idGenerations.size > 512) idGenerations.clear()
+            idGenerations[id] = (idGenerations[id] ?: 0L) + 1L
+        }
+        // Detach (do not cancel) any in-flight load: its waiters still
+        // get the result, but it no longer re-caches state the caller
+        // just invalidated (account switch, 403...).
+        inflight.remove(id)
+    }
 
-    fun invalidateAll() = entries.evictAll()
+    fun invalidateAll() {
+        synchronized(cacheLock) {
+            entries.evictAll()
+            generation++
+            idGenerations.clear()
+        }
+        inflight.clear()
+    }
 
     fun get(id: String): StreamInfo? =
         entries.get(id)?.takeIf { System.currentTimeMillis() - it.loadedAt < MAX_AGE_MS }?.info
@@ -689,23 +712,38 @@ object StreamCache {
 
     fun getOrLoad(id: String): StreamInfo {
         get(id)?.let { return it }
-        val mine = FutureTask {
+        lateinit var mine: FutureTask<StreamInfo>
+        val (genAtStart, idGenAtStart) = synchronized(cacheLock) {
+            generation to (idGenerations[id] ?: 0L)
+        }
+        fun cacheIfCurrent(info: StreamInfo) {
+            // Only the still-registered load from the current
+            // generation may populate the cache: after invalidate()/
+            // invalidateAll()/waiter-timeout this (stale) result must
+            // not resurrect cleared state. Check-and-put is atomic
+            // under cacheLock against invalidate's bump-and-remove.
+            synchronized(cacheLock) {
+                if (inflight[id] !== mine) return
+                if (generation != genAtStart) return
+                if ((idGenerations[id] ?: 0L) != idGenAtStart) return
+                entries.put(id, Entry(info, System.currentTimeMillis()))
+                CaptionTracks.put(id, CaptionTracks.fromStreamInfo(info))
+                if (info.subtitles.isEmpty()) loadCaptionTracksAsync(id)
+            }
+        }
+        mine = FutureTask {
             try {
                 StreamInfo.getInfo(ServiceList.YouTube, YouTube.watchUrl(id)).also {
-                    entries.put(id, Entry(it, System.currentTimeMillis()))
                     Net.noteMediaHost(StreamSelection.pick(it).let { p -> (p.video ?: p.muxed)?.content })
-                    CaptionTracks.put(id, CaptionTracks.fromStreamInfo(it))
-                    if (it.subtitles.isEmpty()) loadCaptionTracksAsync(id)
+                    cacheIfCurrent(it)
                 }
             } catch (t: Throwable) {
                 if (t is org.schabi.newpipe.extractor.exceptions.SignInConfirmNotBotException) {
 
                     entries.remove(id)
                     StreamInfo.getInfo(ServiceList.YouTube, YouTube.watchUrl(id)).also {
-                        entries.put(id, Entry(it, System.currentTimeMillis()))
                         Net.noteMediaHost(StreamSelection.pick(it).let { p -> (p.video ?: p.muxed)?.content })
-                        CaptionTracks.put(id, CaptionTracks.fromStreamInfo(it))
-                        if (it.subtitles.isEmpty()) loadCaptionTracksAsync(id)
+                        cacheIfCurrent(it)
                     }
                 } else throw t
             }
@@ -717,7 +755,15 @@ object StreamCache {
             // load must surface as a retryable error, not an endless spinner.
             return task.get(45, java.util.concurrent.TimeUnit.SECONDS)
         } catch (e: java.util.concurrent.TimeoutException) {
-            if (running == null) { task.cancel(true); inflight.remove(id, mine) }
+            // Owner or waiter alike: a wedged load must not stay
+            // registered forever, or every later caller joins the same
+            // stuck extraction. Cancel it and unregister so the next
+            // caller starts fresh; other waiters surface the cancel.
+            task.cancel(true)
+            inflight.remove(id, task)
+            throw java.io.IOException("Loading timed out. Check your connection and try again.", e)
+        } catch (e: java.util.concurrent.CancellationException) {
+            // Another waiter's timeout cancelled the shared load.
             throw java.io.IOException("Loading timed out. Check your connection and try again.", e)
         } catch (e: ExecutionException) {
             throw e.cause ?: e
@@ -736,6 +782,7 @@ object StreamCache {
      * demand, so a still-running prefetch loses nothing.
      */
     private fun loadCaptionTracksAsync(id: String) {
+        if (captionLoadsInFlight.size >= MAX_QUEUED_PREFETCH) return
         if (!captionLoadsInFlight.add(id)) return
         prefetcher.execute {
             try {
@@ -753,9 +800,23 @@ object StreamCache {
      */
     private val prefetcher = Executors.newFixedThreadPool(if (DeviceMemory.isLowRam) 4 else 6)
 
+    // Ids queued on the prefetcher but not yet loading: without this,
+    // repeated prefetchAll calls for the same shelf queued duplicates
+    // on the executor's unbounded queue faster than lanes drained it.
+    private val queuedPrefetch = ConcurrentHashMap.newKeySet<String>()
+    private const val MAX_QUEUED_PREFETCH = 32
+
     fun prefetch(id: String) {
         if (get(id) != null || inflight.containsKey(id)) return
-        prefetcher.execute { runCatching { getOrLoad(id) } }
+        if (queuedPrefetch.size >= MAX_QUEUED_PREFETCH) return
+        if (!queuedPrefetch.add(id)) return
+        prefetcher.execute {
+            try {
+                runCatching { getOrLoad(id) }
+            } finally {
+                queuedPrefetch.remove(id)
+            }
+        }
     }
 
     fun prefetchAll(ids: Iterable<String>) {
@@ -1463,7 +1524,7 @@ fun fetchDislikeCount(videoId: String): Long {
             .build()
         Net.client.newCall(req).execute().use { r ->
             if (!r.isSuccessful) return@runCatching -1L
-            org.json.JSONObject(r.body?.string().orEmpty()).optLong("dislikes", -1L)
+            org.json.JSONObject(Account.readBodyCapped(r.body, 256L * 1024)).optLong("dislikes", -1L)
         }
     }.getOrElse { -1L }
 }

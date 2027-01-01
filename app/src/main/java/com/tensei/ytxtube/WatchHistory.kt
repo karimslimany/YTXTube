@@ -46,8 +46,9 @@ object WatchHistory {
         val raw = if (legacy) stored else secure.get(KEY)
         if (raw == null) {
             // Ciphertext existed but could not be decrypted: back it up
-            // before any later persist overwrites it.
-            runCatching { prefs.edit().putString("$KEY.corrupt", stored).apply() }
+            // (still ciphertext, capped) before any later persist
+            // overwrites it.
+            runCatching { prefs.edit().putString("$KEY.corrupt", stored.take(512 * 1024)).apply() }
             loaded = true; return
         }
         val parsed = runCatching {
@@ -59,12 +60,12 @@ object WatchHistory {
                 val id = json.optString("id")
                 if (id.isBlank()) continue
                 out += VideoItem(
-                    id = id,
-                    title = json.optString("title"),
-                    channel = json.optString("channel"),
-                    channelUrl = json.optString("channelUrl").takeIf { it.isNotBlank() && it != "null" },
-                    thumbnail = json.optString("thumb").takeIf { it.isNotBlank() && it != "null" },
-                    avatar = json.optString("avatar").takeIf { it.isNotBlank() && it != "null" },
+                    id = id.take(64),
+                    title = json.optString("title").take(500),
+                    channel = json.optString("channel").take(200),
+                    channelUrl = json.optString("channelUrl").take(2048).takeIf { it.isNotBlank() && it != "null" },
+                    thumbnail = json.optString("thumb").take(2048).takeIf { it.isNotBlank() && it != "null" },
+                    avatar = json.optString("avatar").take(2048).takeIf { it.isNotBlank() && it != "null" },
                     durationSec = json.optLong("duration"),
                     views = json.optLong("views", -1),
                     uploaded = json.optString("uploaded").takeIf { it.isNotBlank() && it != "null" },
@@ -75,7 +76,10 @@ object WatchHistory {
             videos = out
         }
         if (parsed.isFailure) {
-            runCatching { prefs.edit().putString("$KEY.corrupt", raw).apply() }
+            // raw is decrypted plaintext history: the backup must stay
+            // encrypted too, never a plaintext copy in prefs. Capped so
+            // a pathological value cannot bloat prefs forever.
+            runCatching { secure.put("$KEY.corrupt", raw.take(512 * 1024)) }
         }
         loaded = true
         if (legacy && videos.isNotEmpty()) persist()
@@ -99,8 +103,8 @@ object WatchHistory {
         videos = emptyList()
         // Through the same queue as persist(): a queued pre-clear snapshot
         // must not resurrect cleared history after the remove. The
-        // .corrupt backup holds the same history in plaintext, so
-        // clearing must delete it too.
+        // .corrupt backup holds the same history (encrypted, or legacy
+        // plaintext from older versions), so clearing deletes it too.
         io.execute {
             runCatching { secure.remove(KEY) }
             runCatching { prefs.edit().remove("$KEY.corrupt").apply() }

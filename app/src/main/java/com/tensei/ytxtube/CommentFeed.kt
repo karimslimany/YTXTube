@@ -53,7 +53,7 @@ object CommentFeed {
         // from the channel's community tab copy of the same post.
         var effective = post
         if (effective.detailId == null && effective.channelId != null) {
-            runCatching { InnerTube.channelCommunity(effective.channelId!!).posts }
+            runCatchingCancellable { InnerTube.channelCommunity(effective.channelId!!).posts }
                 .getOrNull()?.firstOrNull { it.id == post.id && it.detailId != null }
                 ?.let { effective = it }
         }
@@ -115,12 +115,17 @@ object CommentFeed {
             for (i in 0 until items.length()) {
                 val item = items.optJSONObject(i) ?: continue
                 when {
-                    item.has("commentsHeaderRenderer") -> item.getJSONObject("commentsHeaderRenderer").text("countText")
+                    // optJSONObject, never getJSONObject: server JSON is
+                    // untrusted-shaped and a non-object value here must
+                    // skip the item, not crash the whole page parse.
+                    item.has("commentsHeaderRenderer") -> item.optJSONObject("commentsHeaderRenderer")?.text("countText")
                         ?.let { InnerTube.parseViews(it) }?.takeIf { it >= 0 }?.let { total = it.toInt() }
                     item.has("commentThreadRenderer") -> {
-                        val thread = item.getJSONObject("commentThreadRenderer")
-                        val repliesToken = thread.optJSONObject("replies")?.collectStrings("token")?.firstOrNull()
-                        thread.viewModel()?.let { vm -> parseComment(vm, entities, repliesToken)?.let(comments::add) }
+                        val thread = item.optJSONObject("commentThreadRenderer")
+                        if (thread != null) {
+                            val repliesToken = thread.optJSONObject("replies")?.collectStrings("token")?.firstOrNull()
+                            thread.viewModel()?.let { vm -> parseComment(vm, entities, repliesToken)?.let(comments::add) }
+                        }
                     }
 
                     item.has("commentViewModel") -> item.viewModel()?.let { vm -> parseComment(vm, entities, null)?.let(comments::add) }

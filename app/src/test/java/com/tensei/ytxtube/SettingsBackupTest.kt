@@ -2,6 +2,7 @@ package com.tensei.ytxtube
 
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -54,5 +55,39 @@ class SettingsBackupTest {
         assertTrue(speed is Float)
         assertTrue(estimate is Long)
         assertTrue(height is Int)
+    }
+
+    @Test
+    fun importNeverChangesTypeOfExistingKey() {
+        // Same type: accepted.
+        assertTrue(SettingsBackup.importTypeMatches(true, false))
+        assertTrue(SettingsBackup.importTypeMatches(720, 1080))
+        assertTrue(SettingsBackup.importTypeMatches(1f, 2f))
+        assertTrue(SettingsBackup.importTypeMatches(5L, 6L))
+        assertTrue(SettingsBackup.importTypeMatches("a", "b"))
+        assertTrue(SettingsBackup.importTypeMatches(setOf("a"), setOf("b")))
+        // Type change: rejected (this is what crash-looped typed getters).
+        assertFalse(SettingsBackup.importTypeMatches(true, "yes"))
+        assertFalse(SettingsBackup.importTypeMatches(720, 720L))
+        assertFalse(SettingsBackup.importTypeMatches(720L, 720))
+        assertFalse(SettingsBackup.importTypeMatches(1f, 1))
+        assertFalse(SettingsBackup.importTypeMatches(1f, "1.0"))
+        assertFalse(SettingsBackup.importTypeMatches("FIT", true))
+        assertFalse(SettingsBackup.importTypeMatches(setOf("a"), "a"))
+        // Absent key: accepted as written; undecodable entry: rejected.
+        assertTrue(SettingsBackup.importTypeMatches(null, true))
+        assertFalse(SettingsBackup.importTypeMatches(true, null))
+        assertFalse(SettingsBackup.importTypeMatches(null, null))
+    }
+
+    @Test
+    fun importAllowlistExcludesCredentialsAndUnknownFiles() {
+        assertTrue("playback" in SettingsBackup.importableFiles)
+        assertTrue("local_subscriptions" in SettingsBackup.importableFiles)
+        assertFalse("account" in SettingsBackup.importableFiles)
+        assertFalse("session" in SettingsBackup.importableFiles)
+        assertFalse("watch_history" in SettingsBackup.importableFiles)
+        assertFalse("search_history_prefs" in SettingsBackup.importableFiles)
+        assertFalse("some_invented_file" in SettingsBackup.importableFiles)
     }
 }

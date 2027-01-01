@@ -120,17 +120,66 @@ class MusicFeedState(val scope: CoroutineScope) {
 
     private var initialLoaded = false
     private var job: Job? = null
+    // Bumped by reset(): a load started for the previous account must
+    // not land (or mark itself loaded) after a switch/sign-out.
+    // Observable so MusicScreen reloads even if it stayed composed
+    // under Settings/Sign-in while the account changed.
+    var loadGeneration by mutableStateOf(0)
+        private set
 
     fun ensureLoaded(lib: LibraryData) {
         if (!initialLoaded && !loading) loadAll(lib)
     }
 
+    /** Account switch / sign-out / sign-in: drop everything account-bound. */
+    fun reset() {
+        loadGeneration++
+        job?.cancel(); job = null
+        suggestJob?.cancel(); suggestJob = null
+        searchJob?.cancel(); searchJob = null
+        shelves = emptyList()
+        recentPlays = emptyList()
+        likedTracks = emptyList()
+        loading = false
+        error = null
+        initialLoaded = false
+        trackOptionsFor = null
+        isSearching = false
+        searchQuery = ""
+        searchResults = emptyList()
+        searchLoading = false
+        searchSuggestions = emptyList()
+        mix = null
+        mixSongs = emptyList()
+        mixLoading = false
+        mixError = null
+        scrolledToTopOnce = false
+    }
+
+    /**
+     * Merge on-device recent plays into [recentPlays] on every entry:
+     * tracks played since the last full load (which only runs once)
+     * otherwise never appeared in Listen Again.
+     */
+    fun mergeRecentMusic() {
+        RecentMusic.load()
+        if (RecentMusic.items.isEmpty()) return
+        recentPlays = (RecentMusic.items + recentPlays).distinctBy { it.id }.musicThumbs()
+    }
+
+    private fun List<VideoItem>.musicThumbs(): List<VideoItem> = map {
+        it.copy(
+            thumbnail = highResMusicThumbnail(it.thumbnail)
+                ?: sharpenFeedThumbnail(null, it.id),
+        )
+    }
+
     fun loadAll(lib: LibraryData) {
         RecentMusic.load()
-        initialLoaded = true
         loading = true
         error = null
         job?.cancel()
+        val gen = loadGeneration
         job = scope.launch {
             try {
                 coroutineScope {
@@ -148,20 +197,13 @@ class MusicFeedState(val scope: CoroutineScope) {
                         val local = lib.history.videos.filter { isMusicTrack(it) }
                         (RecentMusic.items + network + local)
                             .distinctBy { it.id }
-                            .map {
-                                it.copy(
-                                    thumbnail = highResMusicThumbnail(it.thumbnail)
-                                        ?: sharpenFeedThumbnail(null, it.id),
-                                )
-                            }
+                            .musicThumbs()
                     }
 
 
                     val likedDeferred = async {
                         if (signedIn) {
-                            runCatching { InnerTube.musicLiked() }.getOrDefault(emptyList()).map {
-                                it.copy(thumbnail = highResMusicThumbnail(it.thumbnail) ?: sharpenFeedThumbnail(null, it.id))
-                            }
+                            runCatching { InnerTube.musicLiked() }.getOrDefault(emptyList()).musicThumbs()
                         } else emptyList()
                     }
 
@@ -169,16 +211,24 @@ class MusicFeedState(val scope: CoroutineScope) {
                     val fetchedHistory = historyDeferred.await()
                     val fetchedLiked = likedDeferred.await()
 
-                    shelves = fetchedShelves
-                    recentPlays = fetchedHistory
-                    likedTracks = fetchedLiked
+                    if (gen == loadGeneration) {
+                        shelves = fetchedShelves
+                        // A track played while this load was in flight is
+                        // in RecentMusic but not in the fetched history.
+                        recentPlays = (RecentMusic.items + fetchedHistory).distinctBy { it.id }
+                        likedTracks = fetchedLiked
+                        // Only a successful load counts: after a failure
+                        // the next entry must retry instead of showing
+                        // the error (or an empty tab) forever.
+                        initialLoaded = true
+                    }
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (t: Throwable) {
-                error = t.message ?: "Failed to load YouTube Music"
+                if (gen == loadGeneration) error = t.message ?: "Failed to load YouTube Music"
             } finally {
-                if (job == coroutineContext[Job]) loading = false
+                if (gen == loadGeneration && job == coroutineContext[Job]) loading = false
             }
         }
     }
@@ -258,7 +308,8 @@ fun MusicScreen(
         }
     }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(state.loadGeneration) {
+        state.mergeRecentMusic()
         state.ensureLoaded(lib)
         lib.history.ensureLoaded()
     }
@@ -316,7 +367,7 @@ fun MusicScreen(
                         // overwrite suggestions for the current text.
                         suggestJob = scope.launch {
                             kotlinx.coroutines.delay(220)
-                            runCatching { YouTube.searchSuggestions("$q music").take(6) }
+                            runCatching { YouTube.searchSuggestions("$q music").distinct().take(6) }
                                 .onSuccess { if (searchQuery == q) searchSuggestions = it }
                         }
                     }

@@ -7,6 +7,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -230,6 +231,21 @@ class NotSignedInException : IOException("Not signed in")
 /** YouTube answered 401/403 — the stored session is stale or was rejected. */
 class SessionRejectedException(message: String) : IOException(message)
 
+/** Non-2xx InnerTube response, carrying the HTTP status as a type-level
+ *  fact (not just message text) so callers can gate retries on it. */
+class InnerTubeHttpException(val httpCode: Int, message: String) : IOException(message)
+
+/** runCatching for suspend fallbacks: a cancelled caller must stay
+ *  cancelled, not silently degrade to the fallback/empty result. */
+internal inline fun <T> runCatchingCancellable(block: () -> T): Result<T> =
+    try {
+        Result.success(block())
+    } catch (e: CancellationException) {
+        throw e
+    } catch (t: Throwable) {
+        Result.failure(t)
+    }
+
 /**
  * Endpoints that are pure reads: re-sending them after a config refresh
  * cannot duplicate a write. Everything else (comment create, live-chat
@@ -386,7 +402,7 @@ object Account {
                                 .header("Cookie", e.cookies)
                                 .build()
                             Net.client.newCall(req).execute().use { r ->
-                                val html = r.body?.string().orEmpty()
+                                val html = Account.readBodyCapped(r.body, 4L * 1024 * 1024)
                                 val emailMatch = emailRegex.find(html)?.value
                                 val nameMatch = Regex(""""accountName":\{"simpleText":"([^"]+)"""").find(html)?.groupValues?.get(1)
                                 val handleMatch = Regex(""""channelHandle":\{"simpleText":"([^"]+)"""").find(html)?.groupValues?.get(1)
@@ -434,7 +450,7 @@ object Account {
 
     suspend fun refreshIdentities() = withContext(Dispatchers.IO) {
         if (!signedIn) { identities = emptyList(); return@withContext }
-        val found = runCatching { parseIdentities(InnerTube.post("account/account_menu", JSONObject())) }
+        val found = runCatchingCancellable { parseIdentities(InnerTube.post("account/account_menu", JSONObject())) }
             .getOrDefault(emptyList())
         withContext(Dispatchers.Main) { identities = found }
     }
@@ -474,6 +490,16 @@ object Account {
         return out.values.toList()
     }
 
+    /** Drop state bound to the previous account/identity: the channel
+     *  identity list (account change only — an identity switch keeps the
+     *  same account's list), session post votes, and rescued player
+     *  responses (which may carry the old account's entitlements). */
+    private fun clearAccountScopedCaches(clearIdentities: Boolean) {
+        if (clearIdentities) identities = emptyList()
+        PostVotes.clear()
+        PlayerFallback.clear()
+    }
+
     /** Switch the active identity (channel) of the current Google account. */
     fun switchIdentity(pageId: String?) {
         val index = entries.indexOfFirst { it.id == activeAccountId }
@@ -489,6 +515,7 @@ object Account {
         StreamCache.invalidateAll()
         CaptionTracks.invalidateAll()
         CommentPosting.forgetAll()
+        clearAccountScopedCaches(clearIdentities = false)
     }
 
     fun looksSignedIn(cookieHeader: String?): Boolean {
@@ -548,6 +575,7 @@ object Account {
             publish()
             // Posting params are bound to the previous account/identity.
             CommentPosting.forgetAll()
+            clearAccountScopedCaches(clearIdentities = true)
         }
         } finally {
             suppressEntryPersist = false
@@ -660,7 +688,7 @@ object Account {
                 .header("Cookie", cookieHeader())
                 .build()
             Net.client.newCall(req).execute().use { r ->
-                val html = r.body?.string().orEmpty()
+                val html = Account.readBodyCapped(r.body, 4L * 1024 * 1024)
                 val emailMatch = emailRegex.find(html)?.value
                 val nameMatch = Regex(""""accountName":\{"simpleText":"([^"]+)"""").find(html)
                 val handleMatch = Regex(""""channelHandle":\{"simpleText":"([^"]+)"""").find(html)
@@ -693,6 +721,7 @@ object Account {
         StreamCache.invalidateAll()
         CaptionTracks.invalidateAll()
         CommentPosting.forgetAll()
+        clearAccountScopedCaches(clearIdentities = true)
         runCatching {
             android.webkit.CookieManager.getInstance().apply {
                 removeAllCookies(null)
@@ -729,15 +758,16 @@ object Account {
         // commit(): killing the process right after sign-out must not
         // resurrect the encrypted session on next launch.
         store?.apply {
-            put(KEY_COOKIES, null, commit = true); put(KEY_CLIENT_VERSION, null)
-            put(KEY_VISITOR, null); put(KEY_NAME, null)
-            put(KEY_HANDLE, null); put(KEY_AVATAR, null)
+            put(KEY_COOKIES, null, commit = true); put(KEY_CLIENT_VERSION, null, commit = true)
+            put(KEY_VISITOR, null, commit = true); put(KEY_NAME, null, commit = true)
+            put(KEY_HANDLE, null, commit = true); put(KEY_AVATAR, null, commit = true)
         }
-        persistAccounts()
+        persistAccounts(commit = true)
         publish()
         StreamCache.invalidateAll()
         CaptionTracks.invalidateAll()
         CommentPosting.forgetAll()
+        clearAccountScopedCaches(clearIdentities = true)
         android.webkit.CookieManager.getInstance().apply { removeAllCookies(null); flush() }
     }
 
@@ -748,7 +778,9 @@ object Account {
             return
         }
         entries.removeAll { it.id == id }
-        persistAccounts()
+        // commit: a killed process must not resurrect the removed
+        // account (and its session) on next launch.
+        persistAccounts(commit = true)
         publish()
     }
 
@@ -817,7 +849,7 @@ object Account {
         }.getOrDefault(emptyList())
     }
 
-    private fun persistAccounts() {
+    private fun persistAccounts(commit: Boolean = false) {
         val array = JSONArray()
         synchronized(entries) {
             entries.forEach { entry ->
@@ -835,8 +867,8 @@ object Account {
                 )
             }
         }
-        store?.put(KEY_ACCOUNTS, array.toString())
-        store?.put(KEY_ACTIVE, activeAccountId)
+        store?.put(KEY_ACCOUNTS, array.toString(), commit = commit)
+        store?.put(KEY_ACTIVE, activeAccountId, commit = commit)
     }
 
     private fun accountId(cookieHeader: String): String {
@@ -935,6 +967,13 @@ object Account {
         }
         if (signatureTimestamp == null) refreshClientConfig()
         return signatureTimestamp
+    }
+
+    /** True when the live session can actually sign requests: SID alone
+     *  cannot produce a SAPISIDHASH, so such a session is not signed in
+     *  for InnerTube purposes (reads fall back to anonymous). */
+    internal fun hasSapisid(): Boolean = synchronized(cookies) {
+        !cookies["SAPISID"].isNullOrBlank() || !cookies["__Secure-3PAPISID"].isNullOrBlank()
     }
 
     internal fun cookieHeader(): String = synchronized(cookies) { cookies.entries.joinToString("; ") { "${it.key}=${it.value}" } }
@@ -1092,6 +1131,15 @@ private val HYPE_POPUP_KEYS = setOf(
     "sheetViewModel", "confirmDialogRenderer", "dialogViewModel",
 )
 
+/** Server-supplied Hype paths are only ever plain lowercase youtubei
+ *  segments (pdg/get_pdg_buy_flow, like/like, browse, ...). Anything
+ *  else — traversal, query smuggling, uppercase, dots, hyphens — is
+ *  not a path we will POST account credentials to. */
+internal val HYPE_API_PATH_REGEX = Regex("^[a-z0-9_]+(/[a-z0-9_]+)*$")
+
+internal fun hypeApiPathAllowed(path: String): Boolean =
+    HYPE_API_PATH_REGEX.matches(path)
+
 /** Normalize a server apiUrl to a youtubei path, or null if unusable. */
 private fun hypeApiPath(apiUrl: String): String? {
     var path = apiUrl.trim()
@@ -1102,7 +1150,7 @@ private fun hypeApiPath(apiUrl: String): String? {
         if (path.startsWith(prefix)) { path = path.removePrefix(prefix); break }
     }
     path = path.substringBefore('?').trim('/')
-    if (path.isBlank() || path.contains(' ') || path.contains("sign_in")) return null
+    if (!hypeApiPathAllowed(path) || path.contains("sign_in")) return null
     return path
 }
 
@@ -1372,12 +1420,14 @@ internal fun hypeSendAttempts(option: HypeOption): List<Pair<String, JSONObject>
     return out.values.toList()
 }
 
-/** True only for an explicit server rejection that was NOT applied:
- *  the one failure after which another envelope shape may be tried. */
-internal fun isHypeInvalidArgument(error: Throwable): Boolean {
-    val message = error.message ?: return false
-    return message.contains("400") && message.contains("INVALID_ARGUMENT")
-}
+/** True only for an explicit HTTP-400 server rejection that was NOT
+ *  applied: the one failure after which another envelope shape may be
+ *  tried. The status must come from the typed HTTP error — message
+ *  text alone (a 200 error payload, a 500 body quoting 400, a timeout
+ *  string) never advances the shape list. */
+internal fun isHypeInvalidArgument(error: Throwable): Boolean =
+    error is InnerTubeHttpException && error.httpCode == 400 &&
+        error.message.orEmpty().contains("INVALID_ARGUMENT")
 
 /** Paid-flow labels that must NEVER be auto-sent: free hype only, no
  *  Jewels/purchase/payment command is ever triggered from a panel or
@@ -1385,7 +1435,7 @@ internal fun isHypeInvalidArgument(error: Throwable): Boolean {
 internal fun hypeIsPaidLabel(label: String): Boolean {
     val l = label.lowercase()
     return listOf(
-        "jewel", "buy", "purchase", "pay", "price", "checkout",
+        "jewel", "buy", "purchase", "pay", "paid", "price", "checkout",
         "super chat", "super thanks", "$", "€", "£", "¥",
     ).any { l.contains(it) }
 }
@@ -1416,12 +1466,39 @@ internal fun hypeAwardMessage(resp: JSONObject): String? {
                         ?.optString("text")?.ifBlank { null }
                 }
             "notificationActionRenderer", "alertRenderer" ->
-                if (subtitle == null) subtitle = obj.text("responseText") ?: obj.text("text")
+                // A generic notification is not an award: only a
+                // hype/points-bearing text counts as confirmation.
+                if (subtitle == null) {
+                    subtitle = (obj.text("responseText") ?: obj.text("text"))
+                        ?.takeIf { hypeHasAwardMarker(it) }
+                }
         }
     }
     val parts = listOfNotNull(subtitle, title, footer).distinct()
     if (parts.isNotEmpty()) return parts.joinToString(" ")
     return points?.let { "Hyped! $it hype points." }
+}
+
+/** Award wording: the confirmation must actually say hype/points were
+ *  granted — any other toast ("Done", a purchase thanks) proves nothing
+ *  about a free hype landing. */
+internal fun hypeHasAwardMarker(text: String): Boolean {
+    val l = text.lowercase()
+    return "hype" in l || "point" in l
+}
+
+/** Confirmation text for a Hype send response, or null when the
+ *  response carries no award marker (caller must not claim success
+ *  wording from an arbitrary toast). */
+internal fun hypeConfirmationMessage(resp: JSONObject): String? {
+    var toast: String? = null
+    resp.walk { key, obj ->
+        if (toast == null && (key == "toastRenderer" || key == "notificationTextRenderer")) {
+            toast = (obj.text("text") ?: obj.text("responseText"))
+                ?.takeIf { hypeHasAwardMarker(it) && !hypeIsPaidLabel(it) }
+        }
+    }
+    return toast ?: hypeAwardMessage(resp)
 }
 
 /**
@@ -1443,9 +1520,14 @@ internal fun parseHypeOffer(
     // does not have. A hype-labelled node with a real POST command is
     // required either way, so points/badges alone never make a button.
     val options = mutableListOf<HypeOption>()
-    fun visit(o: JSONObject, inHype: Boolean, depth: Int = 0) {
+    fun visit(o: JSONObject, inHype: Boolean, inPaid: Boolean = false, depth: Int = 0) {
         if (depth > JSON_WALK_MAX_DEPTH) return
         val labels = hypeLabelsOf(o)
+        // Free only, checked against EVERY label field of this node and
+        // its ancestors: a "Hype" title with a "$4.99" / "Buy Jewels"
+        // subtitle (or a paid card wrapping a hype-labelled button) is
+        // a paid offer and must never become a sendable option.
+        val paid = inPaid || labels.any { hypeIsPaidLabel(it) }
         // Short labels only: a long title/description merely containing
         // the word "hype" must never turn its command into the button.
         // Check EVERY label field: a localized title must not hide an
@@ -1455,7 +1537,7 @@ internal fun parseHypeOffer(
                 (HYPE_WORD.containsMatchIn(l) ||
                     l.contains("Boost this rising creator", ignoreCase = true))
         }
-        if (isHype || inHype) {
+        if (!paid && (isHype || inHype)) {
             // Panel (browse) capture only for the exact Hype menu item
             // or its boost subtitle — never for a "#1 hyped" badge.
             val allowPanel = labels.any { l ->
@@ -1479,9 +1561,9 @@ internal fun parseHypeOffer(
         val keys = o.keys()
         while (keys.hasNext()) {
             when (val v = o.opt(keys.next())) {
-                is JSONObject -> visit(v, inHype || isHype, depth + 1)
+                is JSONObject -> visit(v, inHype || isHype, paid, depth + 1)
                 is JSONArray -> for (i in 0 until v.length()) {
-                    v.optJSONObject(i)?.let { visit(it, inHype || isHype, depth + 1) }
+                    v.optJSONObject(i)?.let { visit(it, inHype || isHype, paid, depth + 1) }
                 }
             }
         }
@@ -1515,13 +1597,16 @@ internal fun hypePanelOptions(
         ?.filter { !it.panel && !hypeIsPaidLabel(it.label) }
         ?.takeIf { it.isNotEmpty() }?.let { return it }
     val candidates = mutableListOf<HypeOption>()
-    fun visit(o: JSONObject, depth: Int = 0) {
+    fun visit(o: JSONObject, inPaid: Boolean = false, depth: Int = 0) {
         if (depth > JSON_WALK_MAX_DEPTH) return
         val labels = hypeLabelsOf(o)
         val label = labels.firstOrNull { it.length in 2..48 }
-        val dismiss = labels.any {
+        // Paid wording in any label field (subtitle included) or on an
+        // ancestor card poisons the whole subtree: free hype only.
+        val paid = inPaid || labels.any { hypeIsPaidLabel(it) }
+        val dismiss = paid || labels.any {
             it.trim().lowercase() in setOf("cancel", "close", "dismiss", "no thanks", "not now")
-        } || labels.any { hypeIsPaidLabel(it) }
+        }
         if (!dismiss && label != null) {
             hypeDirectCommand(o)?.takeIf { !it.panel }?.let { opt ->
                 val named = opt.copy(label = label, clientName = clientName, authMode = authMode.name)
@@ -1533,20 +1618,20 @@ internal fun hypePanelOptions(
         val keys = o.keys()
         while (keys.hasNext()) {
             when (val v = o.opt(keys.next())) {
-                is JSONObject -> visit(v, depth + 1)
-                is JSONArray -> for (i in 0 until v.length()) v.optJSONObject(i)?.let { visit(it, depth + 1) }
+                is JSONObject -> visit(v, paid, depth + 1)
+                is JSONArray -> for (i in 0 until v.length()) v.optJSONObject(i)?.let { visit(it, paid, depth + 1) }
             }
         }
     }
     visit(panel)
-    val hypeish = candidates.filter {
+    // No single-candidate fallback for a generic label ("Confirm",
+    // "Send", "Thanks"): the lone command in a panel is only sendable
+    // when its own label says hype/points/free. Anything else is not
+    // provably the free hype, so nothing is sent.
+    return candidates.filter {
         HYPE_WORD.containsMatchIn(it.label) || it.label.contains("point", ignoreCase = true) ||
+            it.label.contains("free", ignoreCase = true) ||
             it.label.contains("Boost this rising creator", ignoreCase = true)
-    }
-    return when {
-        hypeish.isNotEmpty() -> hypeish
-        candidates.size == 1 -> candidates
-        else -> emptyList()
     }
 }
 
@@ -1561,8 +1646,14 @@ object InnerTube {
         identityMode: PostIdentityMode = PostIdentityMode.Active,
         allowAuthRetry: Boolean = endpoint in AUTH_RETRY_READ_ENDPOINTS,
     ): JSONObject =
-        if (Account.signedIn) post(endpoint, body, identityMode = identityMode, allowAuthRetry = allowAuthRetry)
-        else post(endpoint, body, anonymous = true, allowAuthRetry = allowAuthRetry)
+        // SID-only session (profile restored, no SAPISID): it cannot
+        // sign requests, so reads go anonymous instead of dying with
+        // NotSignedInException on every feed/comment load.
+        if (Account.signedIn && Account.hasSapisid()) {
+            post(endpoint, body, identityMode = identityMode, allowAuthRetry = allowAuthRetry)
+        } else {
+            post(endpoint, body, anonymous = true, allowAuthRetry = allowAuthRetry)
+        }
 
     
 
@@ -1706,7 +1797,8 @@ object InnerTube {
                     // the body turned every write failure into an opaque
                     // "YouTube returned 400" with no diagnosable reason.
                     r.code == 429 -> throw IOException("YouTube is rate-limiting requests. Wait a bit and try again.")
-                    !r.isSuccessful -> throw IOException(
+                    !r.isSuccessful -> throw InnerTubeHttpException(
+                        r.code,
                         innertubeHttpError(r.code, text) ?: "YouTube returned ${r.code}",
                     )
                     // A 200 with an empty/HTML body (consent page) is a
@@ -1768,8 +1860,8 @@ object InnerTube {
 
         Net.client.newCall(reqBuilder.build()).execute().use { r ->
             if (auth != null) Account.absorbSetCookies(r.headers("Set-Cookie"))
-            val text = r.body?.string().orEmpty()
-            if (!r.isSuccessful) throw IOException("YouTube Music returned ${r.code}")
+            val text = Account.readBodyCapped(r.body, 16L * 1024 * 1024)
+            if (!r.isSuccessful) throw InnerTubeHttpException(r.code, "YouTube Music returned ${r.code}")
             return JSONObject(text)
         }
     }
@@ -1783,7 +1875,7 @@ object InnerTube {
 
     suspend fun musicHistory(): List<VideoItem> = withContext(Dispatchers.IO) {
         if (!Account.signedIn) return@withContext emptyList()
-        val root = runCatching { postMusic("browse", JSONObject().put("browseId", "FEmusic_history")) }.getOrNull()
+        val root = runCatchingCancellable { postMusic("browse", JSONObject().put("browseId", "FEmusic_history")) }.getOrNull()
             ?: return@withContext emptyList()
         collectMusicSongs(root).distinctBy { it.id }
     }
@@ -1791,9 +1883,9 @@ object InnerTube {
 
     suspend fun musicLiked(): List<VideoItem> = withContext(Dispatchers.IO) {
         if (!Account.signedIn) return@withContext emptyList()
-        val list = runCatching { playlist("LM").videos.take(50) }
+        val list = runCatchingCancellable { playlist("LM").videos.take(50) }
             .getOrElse {
-                runCatching { playlist("LL").videos.filter { isMusicTrack(it) }.take(50) }
+                runCatchingCancellable { playlist("LL").videos.filter { isMusicTrack(it) }.take(50) }
                     .getOrDefault(emptyList())
             }
         list.map { it.copy(thumbnail = highResMusicThumbnail(it.thumbnail)) }
@@ -1817,7 +1909,7 @@ object InnerTube {
 
 
         var plainFallback: LyricsDoc? = null
-        runCatching {
+        runCatchingCancellable {
             val encT = java.net.URLEncoder.encode(cleanTitle, "UTF-8")
             val encA = java.net.URLEncoder.encode(cleanArtist, "UTF-8")
             val url = "https://lrclib.net/api/get?track_name=$encT&artist_name=$encA"
@@ -1827,7 +1919,7 @@ object InnerTube {
                 .build()
             Net.client.newCall(req).execute().use { r ->
                 if (r.isSuccessful) {
-                    val json = JSONObject(r.body?.string().orEmpty())
+                    val json = JSONObject(Account.readBodyCapped(r.body, 2L * 1024 * 1024))
                     json.optString("syncedLyrics").takeIf { it.isNotBlank() }?.let { lrc ->
                         val doc = parseLyrics(lrc)
                         if (doc.synced) return@withContext doc
@@ -1840,7 +1932,7 @@ object InnerTube {
         }
 
 
-        runCatching {
+        runCatchingCancellable {
             val nextBody = JSONObject().put("videoId", videoId)
             val nextResp = postMusic("next", nextBody)
             val tabs = nextResp.optJSONObject("contents")
@@ -1886,7 +1978,7 @@ object InnerTube {
         // One more chance at a synced match. This runs even when YouTube Music gave us plain
         // lyrics: a synced lrclib result is what drives the karaoke highlight.
         var foundSynced: LyricsDoc? = null
-        runCatching {
+        runCatchingCancellable {
             val searchUrl = "https://lrclib.net/api/search?q=" +
                 java.net.URLEncoder.encode("$cleanTitle $cleanArtist", "UTF-8")
             val searchReq = Request.Builder()
@@ -1894,9 +1986,9 @@ object InnerTube {
                 .header("User-Agent", "YTXTube/1.1 (https://github.com/Koustubh12345/YTXTube)")
                 .build()
             Net.client.newCall(searchReq).execute().use { r ->
-                if (!r.isSuccessful) return@runCatching
-                val text = r.body?.string().orEmpty()
-                if (!text.startsWith("[")) return@runCatching
+                if (!r.isSuccessful) return@runCatchingCancellable
+                val text = Account.readBodyCapped(r.body, 8L * 1024 * 1024)
+                if (!text.startsWith("[")) return@runCatchingCancellable
                 val arr = JSONArray(text)
                 var bestSynced: LyricsDoc? = null
                 var bestDelta = Long.MAX_VALUE
@@ -1993,13 +2085,13 @@ object InnerTube {
 
     private suspend fun loadInfiniteShortsFallback(next: String?, sessionSeen: Set<String>): FeedPage {
         if (next == null) {
-            val trending = runCatching {
+            val trending = runCatchingCancellable {
                 YouTube.trending().videos.filter { it.durationSec in 1..180 && it.id !in sessionSeen }
             }.getOrNull()
             if (!trending.isNullOrEmpty()) {
                 return FeedPage(trending, "anon_shorts:0:start")
             }
-            val search = runCatching {
+            val search = runCatchingCancellable {
                 YouTube.search(SHORTS_TOPICS[0]).filter { it.durationSec in 1..180 && it.id !in sessionSeen }
             }.getOrDefault(emptyList())
             return FeedPage(search, "anon_shorts:1:start")
@@ -2010,7 +2102,7 @@ object InnerTube {
         for (i in 0..3) {
             val topicIdx = (idx + i) % SHORTS_TOPICS.size
             val query = SHORTS_TOPICS[topicIdx]
-            val items = runCatching {
+            val items = runCatchingCancellable {
                 YouTube.search(query).filter { it.durationSec in 1..180 && it.id !in sessionSeen }
             }.getOrNull()
             if (!items.isNullOrEmpty()) {
@@ -2018,7 +2110,7 @@ object InnerTube {
                 return FeedPage(items, nextToken)
             }
         }
-        val randomFallback = runCatching {
+        val randomFallback = runCatchingCancellable {
             YouTube.search(SHORTS_TOPICS.random()).filter { it.durationSec in 1..180 }
         }.getOrDefault(emptyList())
         return FeedPage(randomFallback, "anon_shorts:${(idx + 1) % SHORTS_TOPICS.size}:start")
@@ -2041,7 +2133,7 @@ object InnerTube {
                     while (result.size < 15 && attempts < 8) {
                         attempts++
                         if (!token.isNullOrBlank() && token != "start") {
-                            val page = runCatching {
+                            val page = runCatchingCancellable {
                                 parseShorts(post("browse", JSONObject().put("continuation", token)))
                             }.getOrNull()
                             if (page != null) {
@@ -2054,7 +2146,7 @@ object InnerTube {
                         } else {
                             idx = (idx + 1) % shelves.size
                             val shelf = shelves[idx]
-                            val page = runCatching {
+                            val page = runCatchingCancellable {
                                 parseShorts(post("browse", JSONObject().put("browseId", shelf)))
                             }.getOrNull()
                             if (page != null) {
@@ -2066,7 +2158,7 @@ object InnerTube {
                     }
                     continuationToken = if (!token.isNullOrBlank()) "shelf:$idx:$token" else "shelf:${(idx + 1) % shelves.size}:start"
                 } else if (!next.startsWith("anon_shorts:")) {
-                    val page = runCatching {
+                    val page = runCatchingCancellable {
                         parseShorts(post("browse", JSONObject().put("continuation", next)))
                     }.getOrNull()
                     if (page != null) {
@@ -2078,7 +2170,7 @@ object InnerTube {
             } else {
                 val pages = shelves.map { browseId ->
                     async(Dispatchers.IO) {
-                        runCatching {
+                        runCatchingCancellable {
                             parseShorts(post("browse", JSONObject().put("browseId", browseId)))
                         }.getOrNull()
                     }
@@ -2104,7 +2196,7 @@ object InnerTube {
                         val sIdx = parts.getOrNull(0)?.toIntOrNull() ?: 0
                         val sTok = parts.getOrNull(1)
                         if (!sTok.isNullOrBlank() && sTok != "start") {
-                            val morePage = runCatching {
+                            val morePage = runCatchingCancellable {
                                 parseShorts(post("browse", JSONObject().put("continuation", sTok)))
                             }.getOrNull()
                             if (morePage != null) {
@@ -2116,7 +2208,7 @@ object InnerTube {
                             }
                         } else {
                             val shelf = shelves[(sIdx + 1) % shelves.size]
-                            val morePage = runCatching {
+                            val morePage = runCatchingCancellable {
                                 parseShorts(post("browse", JSONObject().put("browseId", shelf)))
                             }.getOrNull()
                             if (morePage != null) {
@@ -2151,7 +2243,7 @@ object InnerTube {
             // one slow browse after another.
             val pages = shelves.map { browseId ->
                 async(Dispatchers.IO) {
-                    runCatching {
+                    runCatchingCancellable {
                         parseShorts(post("browse", JSONObject().put("browseId", browseId)))
                     }.getOrNull()
                 }
@@ -2437,12 +2529,12 @@ object InnerTube {
         }
         val pid = item.playlistId
         if (!pid.isNullOrEmpty()) {
-            runCatching {
+            runCatchingCancellable {
                 val nextResp = postMusic("next", JSONObject().put("playlistId", pid))
                 val songs = collectMusicSongs(nextResp)
                 if (songs.isNotEmpty()) return@withContext songs.first()
             }
-            runCatching {
+            runCatchingCancellable {
                 val browseResp = postMusic("browse", JSONObject().put("browseId", if (pid.startsWith("VL")) pid else "VL$pid"))
                 val songs = collectMusicSongs(browseResp)
                 if (songs.isNotEmpty()) return@withContext songs.first()
@@ -2450,14 +2542,14 @@ object InnerTube {
         }
         val bid = item.browseId
         if (!bid.isNullOrEmpty()) {
-            runCatching {
+            runCatchingCancellable {
                 val browseResp = postMusic("browse", JSONObject().put("browseId", bid))
                 val songs = collectMusicSongs(browseResp)
                 if (songs.isNotEmpty()) return@withContext songs.first()
             }
         }
 
-        runCatching {
+        runCatchingCancellable {
             val q = "${item.title} ${item.subtitle}".trim()
             val results = YouTube.searchMusic(q)
             if (results.isNotEmpty()) return@withContext results.first()
@@ -2478,9 +2570,9 @@ object InnerTube {
         val pid = item.playlistId
         val bid = item.browseId
         if (!pid.isNullOrEmpty()) {
-            runCatching { addAll(collectMusicSongs(postMusic("next", JSONObject().put("playlistId", pid)))) }
+            runCatchingCancellable { addAll(collectMusicSongs(postMusic("next", JSONObject().put("playlistId", pid)))) }
             if (out.isEmpty()) {
-                runCatching {
+                runCatchingCancellable {
                     addAll(
                         collectMusicSongs(
                             postMusic("browse", JSONObject().put("browseId", if (pid.startsWith("VL")) pid else "VL$pid")),
@@ -2490,10 +2582,10 @@ object InnerTube {
             }
         }
         if (out.isEmpty() && !bid.isNullOrEmpty()) {
-            runCatching { addAll(collectMusicSongs(postMusic("browse", JSONObject().put("browseId", bid)))) }
+            runCatchingCancellable { addAll(collectMusicSongs(postMusic("browse", JSONObject().put("browseId", bid)))) }
 
             if (out.isEmpty() && bid.startsWith("UC")) {
-                runCatching {
+                runCatchingCancellable {
                     val body = JSONObject().put("browseId", bid).put("params", "ggMGKgQIARAA")
                     addAll(collectMusicSongs(postMusic("browse", body)))
                 }
@@ -2501,7 +2593,7 @@ object InnerTube {
         }
 
         if (out.isEmpty() && !item.videoId.isNullOrEmpty()) {
-            runCatching {
+            runCatchingCancellable {
                 val body = JSONObject()
                     .put("videoId", item.videoId)
                     .put("playlistId", "RDAMVM${item.videoId}")
@@ -2509,7 +2601,7 @@ object InnerTube {
             }
         }
         if (out.isEmpty()) {
-            runCatching {
+            runCatchingCancellable {
                 addAll(YouTube.searchMusic("${item.title} ${item.subtitle}".trim()).take(30))
             }
         }
@@ -2671,11 +2763,11 @@ object InnerTube {
         // Initial page: deliver a dynamic, diverse, and unique mix each time
         if (next == null) {
             val randomTopics = POPULAR_TOPICS.shuffled().take(3)
-            val trendingDeferred = async { runCatching { YouTube.trending(null) }.getOrNull() }
-            val shortsDeferred = async { runCatching { shorts(null, emptySet()) }.getOrNull() }
-            val topic1Deferred = async { runCatching { YouTube.search(randomTopics[0]) }.getOrDefault(emptyList()) }
-            val topic2Deferred = async { runCatching { YouTube.search(randomTopics[1]) }.getOrDefault(emptyList()) }
-            val topic3Deferred = async { runCatching { YouTube.search(randomTopics[2]) }.getOrDefault(emptyList()) }
+            val trendingDeferred = async { runCatchingCancellable { YouTube.trending(null) }.getOrNull() }
+            val shortsDeferred = async { runCatchingCancellable { shorts(null, emptySet()) }.getOrNull() }
+            val topic1Deferred = async { runCatchingCancellable { YouTube.search(randomTopics[0]) }.getOrDefault(emptyList()) }
+            val topic2Deferred = async { runCatchingCancellable { YouTube.search(randomTopics[1]) }.getOrDefault(emptyList()) }
+            val topic3Deferred = async { runCatchingCancellable { YouTube.search(randomTopics[2]) }.getOrDefault(emptyList()) }
 
             val trendingVideos = trendingDeferred.await()?.videos.orEmpty()
             val list1 = topic1Deferred.await()
@@ -2717,7 +2809,7 @@ object InnerTube {
         val cursor = parts.getOrNull(1)
 
         if (categoryOrIdx == "trend" && !cursor.isNullOrBlank() && cursor != "start") {
-            val moreTrending = runCatching { YouTube.trending(cursor) }.getOrNull()
+            val moreTrending = runCatchingCancellable { YouTube.trending(cursor) }.getOrNull()
             if (moreTrending != null && moreTrending.videos.isNotEmpty()) {
                 val nextToken = if (!moreTrending.next.isNullOrBlank()) "anon_feed:trend:${moreTrending.next}" else "anon_feed:0:start"
                 return@coroutineScope FeedPage(moreTrending.videos, nextToken)
@@ -2733,7 +2825,7 @@ object InnerTube {
             val query = POPULAR_TOPICS[currentIdx]
             val pageToFetch = if (attempt == 0) pageUrl else null
 
-            val result = runCatching { YouTube.searchPage(query, pageToFetch) }.getOrNull()
+            val result = runCatchingCancellable { YouTube.searchPage(query, pageToFetch) }.getOrNull()
             if (result != null && result.videos.isNotEmpty()) {
                 val filtered = synchronized(anonSeenVideoIds) {
                     result.videos.filter { it.id !in anonSeenVideoIds }
@@ -2755,7 +2847,7 @@ object InnerTube {
 
         // Infinite fallback: query a random topic so scrolling never terminates
         val randomTopic = POPULAR_TOPICS.random()
-        val fallbackVideos = runCatching { YouTube.search(randomTopic) }.getOrDefault(emptyList())
+        val fallbackVideos = runCatchingCancellable { YouTube.search(randomTopic) }.getOrDefault(emptyList())
         val nextIdx = (topicIdx + 1) % POPULAR_TOPICS.size
         return@coroutineScope FeedPage(fallbackVideos, "anon_feed:$nextIdx:start")
     }
@@ -2913,7 +3005,7 @@ object InnerTube {
         // and saved playlists — and follow one shelf continuation.
         val seenContinuations = HashSet<String>()
         for (browseId in listOf("FEplaylist_aggregation", "FElibrary")) {
-            val first = runCatching { post("browse", JSONObject().put("browseId", browseId)) }.getOrNull() ?: continue
+            val first = runCatchingCancellable { post("browse", JSONObject().put("browseId", browseId)) }.getOrNull() ?: continue
             collect(first)
             var token: String? = null
             first.walk { key, obj ->
@@ -2923,7 +3015,7 @@ object InnerTube {
             }
             val t = token
             if (t != null && seenContinuations.add(t)) {
-                runCatching {
+                runCatchingCancellable {
                     post("browse", JSONObject().put("browseId", browseId).put("continuation", t))
                 }.getOrNull()?.let(::collect)
             }
@@ -3029,6 +3121,18 @@ object InnerTube {
      * and never retry blindly.
      */
     suspend fun sendHype(option: HypeOption): String? = withContext(Dispatchers.IO) {
+        // Re-check at send time, not only at capture: free hype only,
+        // and only to an allowlisted youtubei path. Applies to the
+        // entry option and again to any panel-chosen follow-up.
+        fun checkSendable(opt: HypeOption) {
+            if (hypeIsPaidLabel(opt.label)) {
+                throw IOException("Hype option is paid; nothing was sent.")
+            }
+            if (!hypeApiPathAllowed(opt.apiPath)) {
+                throw IOException("Hype option path is not allowed; nothing was sent.")
+            }
+        }
+        checkSendable(option)
         val client = hypeClients.firstOrNull {
             it.name == option.clientName && it.authMode.name == option.authMode
         } ?: hypeClients.firstOrNull { it.name == option.clientName }
@@ -3047,15 +3151,6 @@ object InnerTube {
                 allowAuthRetry = false,
             )
         }
-        fun toastOf(resp: JSONObject): String? {
-            var toast: String? = null
-            resp.walk { key, obj ->
-                if (toast == null && (key == "toastRenderer" || key == "notificationTextRenderer")) {
-                    toast = obj.text("text") ?: obj.text("responseText")
-                }
-            }
-            return toast
-        }
         fun throwIfError(resp: JSONObject) {
             resp.optJSONObject("error")?.let { err ->
                 throw IOException(
@@ -3070,6 +3165,7 @@ object InnerTube {
         // Any other failure — timeout, auth, 200-with-error — stops
         // immediately so a free hype can never be sent twice.
         fun postOption(opt: HypeOption): JSONObject {
+            checkSendable(opt)
             val attempts = hypeSendAttempts(opt)
             val tried = mutableListOf<String>()
             var lastError: IOException? = null
@@ -3093,6 +3189,7 @@ object InnerTube {
                     "keys=$bodyKeys tried=${tried.joinToString(",")}]",
             )
         }
+        var sentOption = option
         var resp = postOption(option)
         if (option.panel || option.apiPath.contains("panel")) {
             // The menu item only opened the Hype panel: capture the
@@ -3103,7 +3200,7 @@ object InnerTube {
             val inner = hypePanelOptions(resp, option.clientName, authMode)
                 .filter { !it.panel }
             if (inner.isEmpty()) {
-                toastOf(resp)?.let { return@withContext it }
+                hypeConfirmationMessage(resp)?.let { return@withContext it }
                 val respKeys = resp.keys().asSequence().take(8).joinToString(",")
                 throw IOException(
                     "Hype panel opened but no send command was offered. " +
@@ -3117,17 +3214,20 @@ object InnerTube {
                 ?: throw IOException(
                     "Hype panel offered only paid options; nothing was sent.",
                 )
+            sentOption = chosen
             resp = postOption(chosen)
         }
         // pdg/get_pdg_buy_flow IS the award: its response carries the
         // result, and no follow-up command from it is ever sent (a
         // buy-flow response may also carry paid Jewels options).
-        toastOf(resp) ?: hypeAwardMessage(resp) ?: run {
-            if (option.apiPath.startsWith("pdg/")) {
+        // Only an award-marked confirmation counts; a generic toast
+        // does not prove the free hype landed.
+        hypeConfirmationMessage(resp) ?: run {
+            if (sentOption.apiPath.startsWith("pdg/")) {
                 val respKeys = resp.keys().asSequence().take(10).joinToString(",")
                 throw IOException(
                     "Hype response not recognized — check before retrying. " +
-                        "[hype ${option.apiPath} resp=$respKeys]",
+                        "[hype ${sentOption.apiPath} resp=$respKeys]",
                 )
             }
             null
@@ -3172,7 +3272,7 @@ object InnerTube {
         // giving up and letting the UI roll back with a real error.
         // Re-read the post first so target/params/clickTracking are bound
         // to the current session and surface, not a stale feed copy.
-        val fresh = runCatching { fetchFreshPost(post) }.getOrNull()
+        val fresh = runCatchingCancellable { fetchFreshPost(post) }.getOrNull()
         val effective = if (fresh != null && (fresh.likeTarget != null || fresh.likeParams != null)) {
             post.copy(
                 likeTarget = fresh.likeTarget ?: post.likeTarget,
@@ -3240,7 +3340,7 @@ object InnerTube {
                 continue
             }
             kotlinx.coroutines.delay(500)
-            val verified = runCatching {
+            val verified = runCatchingCancellable {
                 fetchPostVoteStatus(effective, attempt.identityMode)
             }.getOrNull()
             // Null = post not re-readable (not on the channel's first
@@ -3250,7 +3350,7 @@ object InnerTube {
         }
         // One last re-read: browse responses can lag the write briefly.
         kotlinx.coroutines.delay(1200)
-        if (runCatching { fetchPostVoteStatus(effective) }.getOrNull() == status) return@withContext
+        if (runCatchingCancellable { fetchPostVoteStatus(effective) }.getOrNull() == status) return@withContext
         // Diagnostic toast: which variants were tried and what the last
         // 200 actually contained, so a screenshot pinpoints the failure.
         val detail = buildString {
@@ -3270,14 +3370,14 @@ object InnerTube {
         identityMode: PostIdentityMode = PostIdentityMode.Active,
     ): CommunityPost? {
         post.channelId?.let { channelId ->
-            val found = runCatching { channelCommunity(channelId, identityMode = identityMode).posts }
+            val found = runCatchingCancellable { channelCommunity(channelId, identityMode = identityMode).posts }
                 .getOrNull()?.firstOrNull { it.id == post.id }
             if (found != null) return found
         }
         post.detailId?.let { detailId ->
             val body = JSONObject().put("browseId", detailId)
             post.detailParams?.let { body.put("params", it) }
-            val found = runCatching {
+            val found = runCatchingCancellable {
                 parseCommunity(post("browse", body, identityMode = identityMode)).posts
             }.getOrNull()?.firstOrNull { it.id == post.id }
             if (found != null) return found
@@ -3386,7 +3486,7 @@ object InnerTube {
                     Log.w("YTXTube", "watch tracking $clientName HTTP ${r.code} for $videoId")
                     return@use null
                 }
-                val json = JSONObject(r.body?.string().orEmpty())
+                val json = JSONObject(Account.readBodyCapped(r.body, 16L * 1024 * 1024))
                 val tracking = json.optJSONObject("playbackTracking")
                 if (tracking == null || !tracking.has("videostatsWatchtimeUrl")) {
                     val status = json.optJSONObject("playabilityStatus")?.optString("status").orEmpty()
@@ -3644,7 +3744,8 @@ object InnerTube {
         fun add(entry: SearchEntry?) {
             if (entry != null) entries.putIfAbsent(entry.key, entry)
         }
-        fun visit(node: Any?) {
+        fun visit(node: Any?, depth: Int = 0) {
+            if (depth > JSON_WALK_MAX_DEPTH) return
             when (node) {
                 is JSONObject -> {
                     val keys = node.keys()
@@ -3678,11 +3779,11 @@ object InnerTube {
                             }
                             "continuationItemRenderer", "continuationItemViewModel" ->
                                 (value as? JSONObject)?.collectStrings("token")?.firstOrNull()?.let { next = it }
-                            else -> visit(value)
+                            else -> visit(value, depth + 1)
                         }
                     }
                 }
-                is JSONArray -> for (i in 0 until node.length()) visit(node.opt(i))
+                is JSONArray -> for (i in 0 until node.length()) visit(node.opt(i), depth + 1)
                 else -> Unit
             }
         }
@@ -3929,7 +4030,8 @@ object InnerTube {
                     // Recursive scan keeping the serviceEndpoint wrapper, so
                     // its clickTrackingParams (sent as context.clickTracking
                     // by the web client) are not lost.
-                    fun scanEndpoints(node: Any?) {
+                    fun scanEndpoints(node: Any?, depth: Int = 0) {
+                        if (depth > JSON_WALK_MAX_DEPTH) return
                         when (node) {
                             is JSONObject -> {
                                 val endpoint = node.optJSONObject("likeEndpoint")
@@ -3958,9 +4060,9 @@ object InnerTube {
                                     removeLikeParams = merged.third
                                 }
                                 val keys = node.keys()
-                                while (keys.hasNext()) scanEndpoints(node.opt(keys.next()))
+                                while (keys.hasNext()) scanEndpoints(node.opt(keys.next()), depth + 1)
                             }
-                            is JSONArray -> for (i in 0 until node.length()) scanEndpoints(node.opt(i))
+                            is JSONArray -> for (i in 0 until node.length()) scanEndpoints(node.opt(i), depth + 1)
                         }
                     }
                     scanEndpoints(obj)
@@ -4484,6 +4586,15 @@ object PostVotes {
         if (entries[postId] != expected) return false
         entries[postId] = before
         return true
+    }
+
+    /** Account/identity changed: session votes belong to the previous
+     *  account. In-flight sagas keep their running marker so the drain
+     *  loop settles and exits without resurrecting cleared state. */
+    fun clear() {
+        synchronized(pressLock) {
+            entries.clear(); desired.clear(); confirmed.clear()
+        }
     }
 
     internal fun clearForTest() {

@@ -222,6 +222,19 @@ private constructor(
         val key = identifier + "\u0000" + java.util.UUID.randomUUID()
         addPoTokenEmitter(key, cont)
         cont.invokeOnCancellation { poTokenContinuations.remove(key, cont) }
+        // Closed before/while registering: close() already popped every
+        // continuation it could see, so one registered after that pop
+        // would wait forever on a destroyed WebView. close() sets
+        // `closed` before popping, so checking after registering closes
+        // the race: either close() pops (and fails) this continuation,
+        // or this check sees closed and fails it here. pop returns the
+        // continuation only if close() did not already claim it.
+        if (closed.get()) {
+          popPoTokenContinuation(key)?.resumeWithException(
+            PoTokenException("PoTokenWebView closed")
+          )
+          return@suspendCancellableCoroutine
+        }
         val quotedKey = org.json.JSONObject.quote(key)
         webView.evaluateJavascript(
           """(function(key) {
@@ -286,9 +299,17 @@ private constructor(
   }
 
   private fun popAllPoTokenContinuations(): Map<String, Continuation<String>> {
-    val result = poTokenContinuations.toMap()
-    poTokenContinuations.clear()
-    return result
+    // Collections.synchronizedMap only synchronizes single operations:
+    // toMap() iterates the entry set, and a concurrent add/remove from
+    // the JS bridge thread during that iteration can throw
+    // ConcurrentModificationException or lose a continuation (its mint
+    // would hang until the caller timeout). Snapshot + clear must be
+    // atomic under the map's own mutex (the map itself).
+    synchronized(poTokenContinuations) {
+      val result = poTokenContinuations.toMap()
+      poTokenContinuations.clear()
+      return result
+    }
   }
 
 

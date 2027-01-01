@@ -463,14 +463,189 @@ class HypeParseTest {
     }
 
     @Test fun onlyExplicit400InvalidArgumentAllowsNextShape() {
+        // Typed HTTP 400 + INVALID_ARGUMENT: the one advance signal.
         assertTrue(
             isHypeInvalidArgument(
-                java.io.IOException(
+                InnerTubeHttpException(
+                    400,
                     "YouTube 400: 400: INVALID_ARGUMENT: Request contains an invalid argument.",
                 ),
             ),
         )
-        assertTrue(!isHypeInvalidArgument(java.io.IOException("YouTube returned 500")))
+        // Message text alone never advances: a 200 error payload or a
+        // 500 body quoting "400 INVALID_ARGUMENT" is not a rejection
+        // the server provably did not apply.
+        assertTrue(
+            !isHypeInvalidArgument(
+                java.io.IOException("400: INVALID_ARGUMENT: Request contains an invalid argument."),
+            ),
+        )
+        assertTrue(
+            !isHypeInvalidArgument(
+                InnerTubeHttpException(500, "YouTube 500: 400: INVALID_ARGUMENT"),
+            ),
+        )
+        assertTrue(!isHypeInvalidArgument(InnerTubeHttpException(400, "YouTube returned 400")))
         assertTrue(!isHypeInvalidArgument(java.io.IOException("timeout")))
+    }
+
+    // --- Free-only guard: paid wording in ANY label field ---
+
+    @Test fun paidSubtitleRejectsHypeTitleOption() {
+        // Title says Hype, subtitle says paid: never a sendable option.
+        val next = nextWithMenu(
+            """{"items":[{"listItemViewModel":{
+              "title":{"content":"Hype"},
+              "subtitle":{"content":"Buy Jewels to hype this video"},
+              "rendererContext":{"commandContext":{"onTap":{"innertubeCommand":{
+                "commandMetadata":{"webCommandMetadata":{"sendPost":true,"apiUrl":"/youtubei/v1/pdg/get_pdg_buy_flow"}},
+                "getPdgBuyFlowCommand":{"params":"paidParams"}}}}}}
+            }}]}""",
+        )
+        assertNull(parseHypeOffer(next))
+    }
+
+    @Test fun paidPriceInTooltipRejectsHypeOption() {
+        val next = nextWithMenu(
+            """{"items":[{"buttonViewModel":{
+              "title":"Hype","tooltip":"Hype for $4.99",
+              "onTap":{"innertubeCommand":{
+                "commandMetadata":{"webCommandMetadata":{"sendPost":true,"apiUrl":"/youtubei/v1/pdg/get_pdg_buy_flow"}},
+                "getPdgBuyFlowCommand":{"params":"paidParams"}}}}
+            }}]}""",
+        )
+        assertNull(parseHypeOffer(next))
+    }
+
+    @Test fun paidInnerButtonInsideHypeCardNotCaptured() {
+        // The card is hype-labelled, so descendants were captured via
+        // inHype: the paid inner button must still be rejected, while
+        // the free one next to it is kept.
+        val next = nextWithMenu(
+            """{"items":[{"menuServiceItemRenderer":{
+              "text":{"runs":[{"text":"Hype"}]},
+              "serviceEndpoint":{"openPopupAction":{"popup":{"confirmDialogRenderer":{
+                "confirmButton":{"buttonRenderer":{
+                  "text":{"runs":[{"text":"Hype 2K points"}]},
+                  "serviceEndpoint":{
+                    "commandMetadata":{"webCommandMetadata":{"sendPost":true,"apiUrl":"/youtubei/v1/hype/send"}},
+                    "hypeEndpoint":{"params":"freeParams"}}}},
+                "cancelButton":{"buttonRenderer":{
+                  "text":{"runs":[{"text":"Buy Jewels"}]},
+                  "serviceEndpoint":{
+                    "commandMetadata":{"webCommandMetadata":{"sendPost":true,"apiUrl":"/youtubei/v1/pdg/buy"}},
+                    "getPdgBuyFlowCommand":{"params":"paidParams"}}}}
+              }}}}
+            }}]}""",
+        )
+        val offer = parseHypeOffer(next)!!
+        assertEquals(1, offer.options.size)
+        assertTrue(offer.options.single().bodyJson.contains("freeParams"))
+        assertTrue(offer.options.none { hypeIsPaidLabel(it.label) })
+    }
+
+    @Test fun paidAncestorCardRejectsHypeButton() {
+        val panel = JSONObject(
+            """{"contents":[{"cardViewModel":{
+              "title":"Super Thanks","subtitle":"Purchase to support the creator",
+              "buttons":[{"buttonViewModel":{"title":"Hype for free","onTap":{"innertubeCommand":{
+                "commandMetadata":{"webCommandMetadata":{"sendPost":true,"apiUrl":"/youtubei/v1/pdg/get_pdg_buy_flow"}},
+                "getPdgBuyFlowCommand":{"params":"nestedParams"}}}}}}]
+            }}]}""",
+        )
+        assertTrue(hypePanelOptions(panel, "WEB", HypeAuthMode.Signed).isEmpty())
+    }
+
+    @Test fun panelPaidSubtitleButtonNotSendCandidate() {
+        val panel = JSONObject(
+            """{"contents":[
+              {"listItemViewModel":{
+                "title":{"content":"Hype"},
+                "subtitle":{"content":"$4.99 via Jewels"},
+                "rendererContext":{"commandContext":{"onTap":{"innertubeCommand":{
+                  "commandMetadata":{"webCommandMetadata":{"sendPost":true,"apiUrl":"/youtubei/v1/pdg/get_pdg_buy_flow"}},
+                  "getPdgBuyFlowCommand":{"params":"paidParams"}}}}}}}}
+            ]}""",
+        )
+        assertTrue(hypePanelOptions(panel, "WEB", HypeAuthMode.Signed).isEmpty())
+    }
+
+    @Test fun panelSingleGenericCandidateNotSent() {
+        // Lone "Confirm" command: not provably the free hype.
+        val panel = JSONObject(
+            """{"contents":[
+              {"buttonViewModel":{"title":"Confirm","onTap":{"innertubeCommand":{
+                "commandMetadata":{"webCommandMetadata":{"sendPost":true,"apiUrl":"/youtubei/v1/pdg/get_pdg_buy_flow"}},
+                "getPdgBuyFlowCommand":{"params":"genericParams"}}}}}}
+            ]}""",
+        )
+        assertTrue(hypePanelOptions(panel, "WEB", HypeAuthMode.Signed).isEmpty())
+    }
+
+    @Test fun panelSingleFreeCandidateKept() {
+        val panel = JSONObject(
+            """{"contents":[
+              {"buttonViewModel":{"title":"Free","onTap":{"innertubeCommand":{
+                "commandMetadata":{"webCommandMetadata":{"sendPost":true,"apiUrl":"/youtubei/v1/pdg/get_pdg_buy_flow"}},
+                "getPdgBuyFlowCommand":{"params":"freeParams"}}}}}}
+            ]}""",
+        )
+        val options = hypePanelOptions(panel, "WEB", HypeAuthMode.Signed)
+        assertEquals(1, options.size)
+        assertTrue(options.single().bodyJson.contains("freeParams"))
+    }
+
+    @Test fun hypeApiPathAllowlist() {
+        assertTrue(hypeApiPathAllowed("pdg/get_pdg_buy_flow"))
+        assertTrue(hypeApiPathAllowed("browse"))
+        assertTrue(hypeApiPathAllowed("comment/perform_comment_action"))
+        assertTrue(!hypeApiPathAllowed("../account/delete"))
+        assertTrue(!hypeApiPathAllowed("pdg/get-pdg"))
+        assertTrue(!hypeApiPathAllowed("PDG/buy"))
+        assertTrue(!hypeApiPathAllowed("pdg//buy"))
+        assertTrue(!hypeApiPathAllowed("pdg/buy?x=1"))
+        assertTrue(!hypeApiPathAllowed(""))
+        assertTrue(!hypeApiPathAllowed("/pdg/buy"))
+    }
+
+    @Test fun nonAllowlistedApiUrlNotCaptured() {
+        val next = nextWithMenu(
+            """{"items":[{"menuServiceItemRenderer":{
+              "text":{"runs":[{"text":"Hype"}]},
+              "serviceEndpoint":{
+                "commandMetadata":{"webCommandMetadata":{"sendPost":true,"apiUrl":"/youtubei/v1/pdg/get-pdg-buy-flow"}},
+                "getPdgBuyFlowCommand":{"params":"p"}}}
+            }}]}""",
+        )
+        assertNull(parseHypeOffer(next))
+    }
+
+    @Test fun confirmationNeedsAwardMarker() {
+        // Generic toast: not a confirmation.
+        assertNull(
+            hypeConfirmationMessage(
+                JSONObject(
+                    """{"actions":[{"showToastAction":{"toast":{"toastRenderer":{
+                      "text":{"runs":[{"text":"Done"}]}}}}}}]}""",
+                ),
+            ),
+        )
+        // Purchase thanks: not a free-hype confirmation either.
+        assertNull(
+            hypeConfirmationMessage(
+                JSONObject(
+                    """{"actions":[{"showToastAction":{"toast":{"toastRenderer":{
+                      "text":{"runs":[{"text":"Thanks for your purchase"}]}}}}}}]}""",
+                ),
+            ),
+        )
+        // Award wording counts.
+        val msg = hypeConfirmationMessage(
+            JSONObject(
+                """{"actions":[{"showToastAction":{"toast":{"toastRenderer":{
+                  "text":{"runs":[{"text":"150 points were added to the video"}]}}}}}}]}""",
+            ),
+        )
+        assertTrue(msg!!.contains("150 points"))
     }
 }

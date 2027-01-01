@@ -2,7 +2,6 @@ package com.tensei.ytxtube
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -117,11 +116,13 @@ private fun SectionChip(label: String, selected: Boolean, onClick: () -> Unit) {
                         .background(c.surfaceContainerHigh)
                         .background(Brush.linearGradient(0f to glow.copy(alpha = 0.34f), 0.65f to Color.Transparent))
                         .border(1.dp, glow.copy(alpha = 0.28f), shape)
-                        .selectable(selected = true, role = Role.Tab, onClick = onClick)
                 } else {
-                    Modifier.clickable(role = Role.Tab, onClick = onClick)
+                    Modifier
                 },
             )
+            // selectable (not clickable) so screen readers announce
+            // the selected state for every chip, not just the active one.
+            .selectable(selected = selected, role = Role.Tab, onClick = onClick)
             .heightIn(min = 44.dp)
             .widthIn(min = 48.dp)
             .padding(horizontal = 16.dp),

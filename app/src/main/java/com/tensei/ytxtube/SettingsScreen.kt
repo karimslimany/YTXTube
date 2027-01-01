@@ -1333,13 +1333,17 @@ private fun GeneralModificationContent(
         contract = ActivityResultContracts.OpenDocumentTree()
     ) { uri: Uri? ->
         if (uri != null) {
-            val docId = DocumentsContract.getTreeDocumentId(uri)
-            val path = if (docId.startsWith("primary:")) {
-                File(Environment.getExternalStorageDirectory(), docId.removePrefix("primary:"))
+            val docId = runCatching { DocumentsContract.getTreeDocumentId(uri) }.getOrNull()
+            if (docId == null || !docId.startsWith("primary:")) {
+                // SD-card/USB volumes have no plain file path the
+                // downloader can write to. Say so instead of silently
+                // falling back to the default folder and reporting
+                // success for a folder the user did not pick.
+                onMessage("That storage isn't supported for downloads. Pick a folder on internal storage.")
             } else {
-                File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "Tubo Downloads")
+                val path = File(Environment.getExternalStorageDirectory(), docId.removePrefix("primary:"))
+                reportFolderResult(Downloads.setCustomDownloadDir(path))
             }
-            reportFolderResult(Downloads.setCustomDownloadDir(path))
         }
     }
 
@@ -1367,8 +1371,10 @@ private fun GeneralModificationContent(
     ) { uri: Uri? ->
         if (uri != null) {
             backupScope.launch {
-                val text = withContext(Dispatchers.IO) {
-                    runCatching {
+                // Read AND import on IO: parsing/applying a backup on
+                // the main thread janks/ANRs on a large file.
+                val imported = withContext(Dispatchers.IO) {
+                    val text = runCatching {
                         // Bounded read: a huge/wrong file must not OOM/ANR.
                         context.contentResolver.openInputStream(uri)?.use { input ->
                             val out = java.io.ByteArrayOutputStream()
@@ -1384,8 +1390,9 @@ private fun GeneralModificationContent(
                             String(out.toByteArray(), Charsets.UTF_8)
                         }
                     }.getOrNull()
+                    text != null && SettingsBackup.import(context, text)
                 }
-                backupMessage = if (text != null && SettingsBackup.import(context, text)) {
+                backupMessage = if (imported) {
                     "Settings imported. Restart the app to apply."
                 } else "Import failed"
             }
@@ -1673,11 +1680,43 @@ private data class StorageData(
     val ytxTotal: Long,
 )
 
-private fun getFolderSize(dir: File?): Long {
+/** True when [file] resolves outside [parent] (a symlink): never follow. */
+private fun isSymlinkChild(parent: File, file: File): Boolean = runCatching {
+    File(file.canonicalPath).parent != parent.canonicalPath
+}.getOrDefault(true)
+
+private fun getFolderSize(dir: File?, depth: Int = 0): Long {
+    if (dir == null || depth > 16 || !dir.exists()) return 0L
+    var size = 0L
+    dir.listFiles()?.forEach { file ->
+        when {
+            // A symlinked dir could point anywhere (or loop); its
+            // contents are not this folder's size.
+            file.isDirectory && !isSymlinkChild(dir, file) ->
+                size += getFolderSize(file, depth + 1)
+            file.isFile && !isSymlinkChild(dir, file) -> size += file.length()
+        }
+    }
+    return size
+}
+
+/**
+ * Download-folder size: top-level files plus the thumbs subfolder only.
+ * The folder may be a shared user folder (Download/DCIM) containing
+ * arbitrary trees; recursing into all of it is slow and counts other
+ * apps' files as Tubo downloads.
+ */
+private fun getDownloadsFolderSize(dir: File?): Long {
     if (dir == null || !dir.exists()) return 0L
     var size = 0L
     dir.listFiles()?.forEach { file ->
-        size += if (file.isDirectory) getFolderSize(file) else file.length()
+        if (file.isFile && !isSymlinkChild(dir, file)) size += file.length()
+    }
+    val thumbs = File(dir, "thumbs")
+    if (thumbs.isDirectory && !isSymlinkChild(dir, thumbs)) {
+        thumbs.listFiles()?.forEach { file ->
+            if (file.isFile && !isSymlinkChild(thumbs, file)) size += file.length()
+        }
     }
     return size
 }
@@ -1726,7 +1765,7 @@ private fun calculateStorageData(context: Context): StorageData {
 
         val appSize = runCatching { File(context.packageCodePath).length() }.getOrDefault(18_000_000L)
         val cacheSize = getFolderSize(context.cacheDir) + (context.externalCacheDir?.let { getFolderSize(it) } ?: 0L)
-        val downloadsSize = getFolderSize(Downloads.currentDownloadDir)
+        val downloadsSize = getDownloadsFolderSize(Downloads.currentDownloadDir)
         val dataSize = getFolderSize(context.filesDir)
 
         StorageData(
@@ -1752,6 +1791,7 @@ private fun StorageUsageContent(context: Context, onCacheCleared: () -> Unit) {
     var isCalculating by remember { mutableStateOf(cachedStorageData == null) }
     var isClearing by remember { mutableStateOf(false) }
     var clearedNotice by remember { mutableStateOf<String?>(null) }
+    var confirmClear by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         withContext(Dispatchers.IO) {
@@ -1871,27 +1911,7 @@ private fun StorageUsageContent(context: Context, onCacheCleared: () -> Unit) {
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(12.dp))
                 .background(Color(0xFF2E1517))
-                .pressable(enabled = !isClearing) {
-                    isClearing = true
-                    scope.launch {
-                        withContext(Dispatchers.IO) {
-                            StreamCache.invalidateAll()
-                            Downloads.deleteAllDownloadsAndWork()
-                            runCatching {
-                                context.cacheDir.deleteRecursively()
-                                context.externalCacheDir?.deleteRecursively()
-                            }
-                            val fresh = calculateStorageData(context)
-                            cachedStorageData = fresh
-                            withContext(Dispatchers.Main) {
-                                storageData = fresh
-                                isClearing = false
-                                clearedNotice = I18n.t("cache_cleared_notice", "Cache & downloads cleared!")
-                                onCacheCleared()
-                            }
-                        }
-                    }
-                }
+                .pressable(enabled = !isClearing) { confirmClear = true }
                 .padding(vertical = 9.dp),
             contentAlignment = Alignment.Center,
         ) {
@@ -1918,6 +1938,42 @@ private fun StorageUsageContent(context: Context, onCacheCleared: () -> Unit) {
                     fontSize = 12.5.sp,
                 )
             }
+        }
+        if (confirmClear) {
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = { confirmClear = false },
+                title = { Text(I18n.t("clear_cache_downloads", "Clear Tubo Cache & Downloads")) },
+                text = { Text(I18n.t("clear_cache_downloads_confirm", "This deletes all downloaded videos and music plus the cache. This cannot be undone.")) },
+                confirmButton = {
+                    androidx.compose.material3.TextButton(onClick = {
+                        confirmClear = false
+                        isClearing = true
+                        scope.launch {
+                            withContext(Dispatchers.IO) {
+                                StreamCache.invalidateAll()
+                                Downloads.deleteAllDownloadsAndWork()
+                                runCatching {
+                                    context.cacheDir.deleteRecursively()
+                                    context.externalCacheDir?.deleteRecursively()
+                                }
+                                val fresh = calculateStorageData(context)
+                                cachedStorageData = fresh
+                                withContext(Dispatchers.Main) {
+                                    storageData = fresh
+                                    isClearing = false
+                                    clearedNotice = I18n.t("cache_cleared_notice", "Cache & downloads cleared!")
+                                    onCacheCleared()
+                                }
+                            }
+                        }
+                    }) { Text(I18n.t("clear", "Clear")) }
+                },
+                dismissButton = {
+                    androidx.compose.material3.TextButton(onClick = { confirmClear = false }) {
+                        Text(I18n.t("cancel", "Cancel"))
+                    }
+                },
+            )
         }
     }
 }

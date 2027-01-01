@@ -27,21 +27,27 @@ class SecureStore(context: Context, name: String) {
             val editor = prefs.edit().remove(key)
             return if (commit) editor.commit() else { editor.apply(); true }
         }
-        return try {
-            encryptAndStore(key, value, commit)
-        } catch (_: InvalidKeyException) {
-            // Key invalidated (lock-screen/biometric change, keystore
-            // reset): every value under the alias is unreadable. Delete
-            // alias + this value, regenerate once, and retry the write.
-            regenerateAlias()
-            prefs.edit().remove(key).apply()
-            runCatching { encryptAndStore(key, value, commit) }.getOrDefault(false)
-        } catch (_: AEADBadTagException) {
-            regenerateAlias()
-            prefs.edit().remove(key).apply()
-            runCatching { encryptAndStore(key, value, commit) }.getOrDefault(false)
-        } catch (_: Throwable) {
-            false
+        // aliasLock is held across encrypt+store: a concurrent alias
+        // regeneration must not slip between picking the key and writing
+        // the ciphertext, or the stored value would be sealed under a
+        // deleted key and unreadable forever. The lock is reentrant, so
+        // secretKey()/regenerateAlias() can take it again inside.
+        return synchronized(aliasLock) {
+            try {
+                encryptAndStore(key, value, commit)
+            } catch (_: InvalidKeyException) {
+                // Key permanently invalidated (lock-screen/biometric
+                // change, keystore reset): every value under the alias
+                // is unreadable. Delete alias, regenerate, retry once.
+                // Only key invalidation regenerates — a corrupt value
+                // (AEAD failure on read) must never destroy the alias
+                // and every other store's values with it.
+                regenerateAlias()
+                prefs.edit().remove(key).apply()
+                runCatching { encryptAndStore(key, value, commit) }.getOrDefault(false)
+            } catch (_: Throwable) {
+                false
+            }
         }
     }
 
@@ -55,34 +61,40 @@ class SecureStore(context: Context, name: String) {
 
     fun get(key: String): String? {
         val stored = runCatching { prefs.getString(key, null) }.getOrNull() ?: return null
-        return try {
-            val sealed = Base64.decode(stored, Base64.NO_WRAP)
-            if (sealed.size <= IV_BYTES) {
+        // Held across decrypt for the same reason as put(): the alias
+        // must not be regenerated between fetching the key and using it.
+        return synchronized(aliasLock) {
+            try {
+                val sealed = Base64.decode(stored, Base64.NO_WRAP)
+                if (sealed.size <= IV_BYTES) {
+                    prefs.edit().remove(key).apply()
+                    return@synchronized null
+                }
+                val cipher = Cipher.getInstance(TRANSFORMATION)
+                cipher.init(Cipher.DECRYPT_MODE, secretKey(), GCMParameterSpec(128, sealed, 0, IV_BYTES))
+                String(cipher.doFinal(sealed, IV_BYTES, sealed.size - IV_BYTES), Charsets.UTF_8)
+            } catch (_: AEADBadTagException) {
+                // This value no longer decrypts (corrupted, or written
+                // under an older alias): drop ONLY this value. The alias
+                // is shared by every store, so regenerating it here
+                // would destroy account cookies/history that still
+                // decrypt fine — one bad value must not sign the user out.
                 prefs.edit().remove(key).apply()
-                return null
+                null
+            } catch (_: InvalidKeyException) {
+                // The key itself is invalidated: nothing under the alias
+                // can decrypt. Drop this value and regenerate the alias
+                // once per process (flag check + regenerate are atomic
+                // under aliasLock, already held here).
+                prefs.edit().remove(key).apply()
+                regenerateAliasOncePerProcess()
+                null
+            } catch (_: IllegalArgumentException) {
+                prefs.edit().remove(key).apply()
+                null
+            } catch (_: Throwable) {
+                null
             }
-            val cipher = Cipher.getInstance(TRANSFORMATION)
-            cipher.init(Cipher.DECRYPT_MODE, secretKey(), GCMParameterSpec(128, sealed, 0, IV_BYTES))
-            String(cipher.doFinal(sealed, IV_BYTES, sealed.size - IV_BYTES), Charsets.UTF_8)
-        } catch (_: AEADBadTagException) {
-            // Value no longer decrypts under the alias (key rotated/reset
-            // or value corrupted): drop the value, and the first time per
-            // process also delete + regenerate the alias so later writes
-            // start from a known-good key. Once per process only — all
-            // stores share the alias, and deleting it again for every
-            // stale value would destroy values written after regeneration.
-            prefs.edit().remove(key).apply()
-            regenerateAliasOncePerProcess()
-            null
-        } catch (_: InvalidKeyException) {
-            prefs.edit().remove(key).apply()
-            regenerateAliasOncePerProcess()
-            null
-        } catch (_: IllegalArgumentException) {
-            prefs.edit().remove(key).apply()
-            null
-        } catch (_: Throwable) {
-            null
         }
     }
 
@@ -116,6 +128,7 @@ class SecureStore(context: Context, name: String) {
     /** Deletes the alias and immediately regenerates a fresh key. */
     private fun regenerateAlias() {
         synchronized(aliasLock) {
+            aliasRegenerated = true
             runCatching {
                 val keyStore = KeyStore.getInstance(KEYSTORE).apply { load(null) }
                 if (keyStore.containsAlias(ALIAS)) keyStore.deleteEntry(ALIAS)
@@ -126,11 +139,14 @@ class SecureStore(context: Context, name: String) {
     }
 
     private fun regenerateAliasOncePerProcess() {
+        // Flag check and regeneration in one lock hold: two threads
+        // hitting an invalidated key must not regenerate twice (the
+        // second delete would kill values written under the first
+        // regenerated key).
         synchronized(aliasLock) {
             if (aliasRegenerated) return
-            aliasRegenerated = true
+            regenerateAlias()
         }
-        regenerateAlias()
     }
 
     private companion object {

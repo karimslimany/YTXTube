@@ -63,28 +63,37 @@ class DownloadsAuditTest {
         assertEquals("videoId1234@0", downloadTaskKey("videoId1234", 0, hdr = false))
     }
 
-    @Test fun ownedDownloadFileOnlyMatchesAppWorkFiles() {
-        val known = setOf("Title [720p] abc123_-XYZ.mp4")
-        // Known task files and exact work-file shapes are ours.
+    @Test fun ownedDownloadFileOnlyMatchesKnownNames() {
+        val known = setOf(
+            "Title [720p] abc123_-XYZ.mp4",
+            "abc123_-XYZ_720_video.part",
+            "abc123_-XYZ_720_video.part.chunks",
+            "abc123_-XYZ_720_video.part.chunks.tmp",
+        )
         assertTrue(isOwnedDownloadFile("Title [720p] abc123_-XYZ.mp4", known))
-        assertTrue(isOwnedDownloadFile("abc123_-XYZ_720_video.part", emptySet()))
-        assertTrue(isOwnedDownloadFile("abc123_-XYZ_720hdr_video.part.chunks", emptySet()))
-        assertTrue(isOwnedDownloadFile("abc123_-XYZ_0_audio.part.chunks.tmp", emptySet()))
-        // Foreign files that merely end in .part/.chunks are not.
-        assertFalse(isOwnedDownloadFile("movie.part", emptySet()))
-        assertFalse(isOwnedDownloadFile("backup.chunks", emptySet()))
-        assertFalse(isOwnedDownloadFile("abc123_-XYZ_720_subtitle.part", emptySet()))
-        assertFalse(isOwnedDownloadFile("abc123_-XYZ_720_video.part.bak", emptySet()))
-        assertFalse(isOwnedDownloadFile("some song.m4a", emptySet()))
+        assertTrue(isOwnedDownloadFile("abc123_-XYZ_720_video.part", known))
+        assertTrue(isOwnedDownloadFile("abc123_-XYZ_720_video.part.chunks.tmp", known))
+        // No pattern sweep: work-file-shaped names that are not a known
+        // task/key are foreign and must survive.
+        assertFalse(isOwnedDownloadFile("abc123_-XYZ_720hdr_video.part.chunks", known))
+        assertFalse(isOwnedDownloadFile("abc123_-XYZ_0_audio.part.chunks.tmp", known))
+        assertFalse(isOwnedDownloadFile("movie.part", known))
+        assertFalse(isOwnedDownloadFile("backup.chunks", known))
+        assertFalse(isOwnedDownloadFile("abc123_-XYZ_720_subtitle.part", known))
+        assertFalse(isOwnedDownloadFile("abc123_-XYZ_720_video.part.bak", known))
+        assertFalse(isOwnedDownloadFile("some song.m4a", known))
         assertFalse(isOwnedDownloadFile("Title [720p] abc123_-XYZ.mp4", emptySet()))
     }
 
-    @Test fun ownedThumbFileOnlyMatchesIdJpg() {
-        assertTrue(isOwnedThumbFile("abc123_-XYZ.jpg"))
-        assertTrue(isOwnedThumbFile("abc123_-XYZ.jpg.tmp"))
-        assertFalse(isOwnedThumbFile("family photo.jpg"))
-        assertFalse(isOwnedThumbFile("abc123_-XYZ.png"))
-        assertFalse(isOwnedThumbFile(".jpg"))
+    @Test fun ownedThumbFileOnlyMatchesKnownNames() {
+        val known = setOf("abc123_-XYZ.jpg", "abc123_-XYZ.jpg.tmp")
+        assertTrue(isOwnedThumbFile("abc123_-XYZ.jpg", known))
+        assertTrue(isOwnedThumbFile("abc123_-XYZ.jpg.tmp", known))
+        // Id-shaped but not a known thumbnail: foreign, survives.
+        assertFalse(isOwnedThumbFile("xyz987_-ABC.jpg", known))
+        assertFalse(isOwnedThumbFile("family photo.jpg", known))
+        assertFalse(isOwnedThumbFile("abc123_-XYZ.png", known))
+        assertFalse(isOwnedThumbFile(".jpg", known))
     }
 
     @Test fun downloadFileNameParsesExactAppNames() {

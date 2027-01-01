@@ -34,6 +34,18 @@ object PlayerFallback {
     private val failures = android.util.LruCache<String, Long>(MAX_CACHE_ENTRIES)
     private const val FAILURE_CACHE_MS = 60_000L
 
+    // Bumped by clear(): a fetch already in flight for the previous
+    // account must not re-populate the cache after an account switch.
+    @Volatile private var generation = 0L
+
+    /** Account/identity changed: rescued responses may carry the old
+     *  account's entitlements, and negative entries its blocks. */
+    fun clear() {
+        generation++
+        cache.evictAll()
+        failures.evictAll()
+    }
+
     fun handles(url: String) = "/youtubei/v1/reel/reel_item_watch" in url ||
         "/youtubei/v1/player" in url ||
         "/watch" in url
@@ -104,6 +116,12 @@ object PlayerFallback {
     }
 
     private fun fetchFallbackLocked(videoId: String): JSONObject? {
+        val genAtStart = generation
+        fun cacheIfCurrent(answer: JSONObject) {
+            if (generation == genAtStart) {
+                cache.put(videoId, Cached(System.currentTimeMillis(), answer))
+            }
+        }
         val failedAt = failures.get(videoId)
         if (failedAt != null && System.currentTimeMillis() - failedAt < FAILURE_CACHE_MS) return null
 
@@ -115,7 +133,7 @@ object PlayerFallback {
                 ?.takeIf(::isPlayable)
                 ?.let {
                     Log.i(TAG, "Rescued $videoId with signed-in WEB")
-                    cache.put(videoId, Cached(System.currentTimeMillis(), it))
+                    cacheIfCurrent(it)
                     return it
                 }
         }
@@ -176,13 +194,15 @@ object PlayerFallback {
                 .getOrNull() ?: continue
             if (isPlayable(answer)) {
                 Log.i(TAG, "Rescued $videoId with ${cfg.name}")
-                cache.put(videoId, Cached(System.currentTimeMillis(), answer))
+                cacheIfCurrent(answer)
                 return answer
             }
             Log.w(TAG, "Fallback ${cfg.name} had no streams for $videoId " +
                 "(status=${answer.optJSONObject("playabilityStatus")?.optString("status")})")
         }
-        failures.put(videoId, System.currentTimeMillis())
+        if (generation == genAtStart) {
+            failures.put(videoId, System.currentTimeMillis())
+        }
         return null
     }
 
@@ -287,9 +307,9 @@ object PlayerFallback {
         Net.client.newCall(request).execute().use { response ->
             check(response.isSuccessful) { "HTTP ${response.code}" }
             val body = checkNotNull(response.body) { "Empty response body" }
-            check(body.contentLength() <= MAX_BODY_BYTES) { "Response too large" }
-            val text = body.string()
-            check(text.length <= MAX_BODY_BYTES) { "Response too large" }
+            // Streaming cap: aborts once the cap is exceeded instead of
+            // buffering an unbounded (e.g. chunked) body first.
+            val text = Account.readBodyCapped(body, MAX_BODY_BYTES.toLong())
             return JSONObject(text)
         }
     }

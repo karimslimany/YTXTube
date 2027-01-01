@@ -516,11 +516,17 @@ fun VideoContent(
             ) {
 
 
-                Thumbnail(
-                    state.current?.thumbnail,
-                    Modifier.fillMaxSize().graphicsLayer { alpha = if (scrubbing) 0f else 1f },
-                    radius = 0,
-                )
+                // Poster only until the first frame renders: keeping the
+                // thumbnail composed under the surface forever costs a
+                // full-size image layer (decode + draw) for the whole
+                // playback. show() resets firstFrameRendered per video.
+                if (!state.firstFrameRendered) {
+                    Thumbnail(
+                        state.current?.thumbnail,
+                        Modifier.fillMaxSize().graphicsLayer { alpha = if (scrubbing) 0f else 1f },
+                        radius = 0,
+                    )
+                }
                 LocalVideoSurface.current(Modifier.fillMaxSize())
                 if (scrubbing && scrubPreviewMs != null) {
                     ScrubVideoPreview(

@@ -981,7 +981,11 @@ fun LiquidMiniPlayer(
                         .background(Color.Black),
                 ) {
                     if (showVideo) {
-                        Thumbnail(item.thumbnail, Modifier.fillMaxSize(), radius = 0)
+                        // Poster until first frame (kept in audio-only,
+                        // where the thumbnail IS the visual).
+                        if (!state.firstFrameRendered || AudioOnly.enabled) {
+                            Thumbnail(item.thumbnail, Modifier.fillMaxSize(), radius = 0)
+                        }
                         if (!AudioOnly.enabled) {
                             Box(Modifier.fillMaxSize().aspectFit(state.stageAspect, cover = true)) {
                                 LocalVideoSurface.current(Modifier.fillMaxSize().aspectFit(state.videoAspect))
@@ -1039,7 +1043,9 @@ fun MiniPlayer(
             .background(Color.Black),
     ) {
         if (showVideo && !AudioOnly.enabled) {
-            Thumbnail(item.thumbnail, Modifier.fillMaxSize(), radius = 0)
+            if (!state.firstFrameRendered) {
+                Thumbnail(item.thumbnail, Modifier.fillMaxSize(), radius = 0)
+            }
             Box(Modifier.fillMaxSize().aspectFit(state.stageAspect, cover = true)) {
                 LocalVideoSurface.current(Modifier.fillMaxSize().aspectFit(state.videoAspect))
             }
@@ -1304,12 +1310,23 @@ fun BitChordMusicPlayer(
     var englishScript by remember(item.id) { mutableStateOf(false) }
 
     LaunchedEffect(item.id, showLyrics) {
-        if (showLyrics && lyrics == null && !lyricsLoading) {
+        // No !lyricsLoading guard: toggling lyrics off/on quickly used
+        // to relaunch this effect while the cancelled fetch still had
+        // the flag set, so it skipped, the old fetch cleared the flag,
+        // and nothing ever refetched (wedged on "no lyrics").
+        if (showLyrics && lyrics == null) {
             lyricsLoading = true
-            lyrics = runCatching {
-                InnerTube.musicLyrics(item.id, item.title, item.channel, item.durationSec)
-            }.getOrNull()
-            lyricsLoading = false
+            try {
+                lyrics = try {
+                    InnerTube.musicLyrics(item.id, item.title, item.channel, item.durationSec)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    null
+                }
+            } finally {
+                lyricsLoading = false
+            }
         }
     }
     val albumScale by animateFloatAsState(

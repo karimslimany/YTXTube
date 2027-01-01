@@ -45,17 +45,26 @@ object LocalSubscriptions {
         }
         val parsed = runCatching {
             val array = JSONArray(raw)
-            val out = ArrayList<ChannelRef>(array.length())
+            val out = ArrayList<ChannelRef>()
+            val seen = HashSet<String>()
             for (i in 0 until array.length()) {
+                // MAX_CHANNELS on load too, not just on add/import:
+                // restored/imported state must not exceed the cap the
+                // rest of the code (feed fan-out, persist) assumes.
+                if (out.size >= MAX_CHANNELS) break
                 val json = array.optJSONObject(i) ?: continue
                 val id = json.optString("id")
-                if (!id.startsWith("UC")) continue
-                out += ChannelRef(id, json.optString("name"), json.optString("avatar").takeIf { it.isNotBlank() && it != "null" })
+                if (!CHANNEL_ID_REGEX.matches(id) || !seen.add(id)) continue
+                out += ChannelRef(
+                    id,
+                    json.optString("name").take(200),
+                    json.optString("avatar").take(2048).takeIf { it.isNotBlank() && it != "null" },
+                )
             }
             channels = out
         }
         if (parsed.isFailure) {
-            runCatching { prefs.edit().putString("$KEY.corrupt", raw).apply() }
+            runCatching { prefs.edit().putString("$KEY.corrupt", raw.take(512 * 1024)).apply() }
         }
         loaded = true
     }
@@ -89,13 +98,16 @@ object LocalSubscriptions {
     fun importCsv(text: String): Int {
         load()
         val before = channels.size
+        // Bounded input: callers read the picked file whole, so cap what
+        // is parsed here (a Takeout subscriptions.csv is far smaller).
+        val text = text.take(2 * 1024 * 1024)
         val found = LinkedHashMap<String, ChannelRef>()
         for (rawLine in text.lineSequence().take(5000)) {
             val line = rawLine.trim()
             if (line.isEmpty() || line.startsWith("Channel ID", ignoreCase = true)) continue
             val id = CHANNEL_ID_REGEX.find(line)?.value ?: continue
             // Title is the last CSV field in the Takeout format.
-            val title = parseCsvLine(line).lastOrNull()?.trim()?.takeIf { it.isNotBlank() && !it.contains("youtube.com") && it != id } ?: ""
+            val title = parseCsvLine(line).lastOrNull()?.trim()?.take(200)?.takeIf { it.isNotBlank() && !it.contains("youtube.com") && it != id } ?: ""
             found.putIfAbsent(id, ChannelRef(id, title, null))
         }
         val merged = LinkedHashMap<String, ChannelRef>()

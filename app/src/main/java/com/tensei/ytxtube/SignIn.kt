@@ -78,7 +78,7 @@ fun SignInScreen(onDone: () -> Unit, onCancel: () -> Unit) {
         }
     }
 
-    Column(Modifier.fillMaxSize().background(c.surface).statusBarsPadding().navigationBarsPadding()) {
+    Column(Modifier.fillMaxSize().background(c.surface).overlayTouchBlock().statusBarsPadding().navigationBarsPadding()) {
         Row(
             Modifier
                 .fillMaxWidth()
@@ -160,7 +160,7 @@ fun SignInScreen(onDone: () -> Unit, onCancel: () -> Unit) {
                                 )
                             val c5 = if (isTrustedHost) cookies.getCookie(url).orEmpty() else ""
                             val header = listOf(c1, c2, c3, c4, c5).filter { it.isNotBlank() }.joinToString("; ")
-                            if (!Account.looksSignedIn(header)) return
+                            if (!header.contains("SAPISID=") && !header.contains("__Secure-3PAPISID=")) return
                             // Never finish sign-in from an untrusted page.
                             if (!isTrustedHost) return
                             val onYouTube = urlHost == "youtube.com" || urlHost.endsWith(".youtube.com")
@@ -238,7 +238,7 @@ fun SignInScreen(onDone: () -> Unit, onCancel: () -> Unit) {
             )
             if (finishing || error != null) {
                 Column(
-                    Modifier.fillMaxSize().background(c.surface).padding(32.dp),
+                    Modifier.fillMaxSize().background(c.surface).overlayTouchBlock().padding(32.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
                 ) {

@@ -117,6 +117,20 @@ internal fun updateDeclaredLengthError(declared: Long, expectedSize: Long, maxBy
 internal fun updateChecksumMatches(actualSha256: String, expectedSha256: String): Boolean =
     actualSha256.isNotEmpty() && actualSha256.equals(expectedSha256, ignoreCase = true)
 
+/** SHA-256 of a file, streamed; used to re-verify the APK at install. */
+internal fun sha256Hex(file: File): String {
+    val digest = java.security.MessageDigest.getInstance("SHA-256")
+    file.inputStream().use { input ->
+        val buffer = ByteArray(64 * 1024)
+        while (true) {
+            val read = input.read(buffer)
+            if (read <= 0) break
+            digest.update(buffer, 0, read)
+        }
+    }
+    return digest.digest().joinToString("") { "%02x".format(it) }
+}
+
 /**
  * The `rel="next"` URL from a GitHub API Link header, or null when there
  * is no next page. Only the project's own releases endpoint is ever
@@ -176,7 +190,11 @@ class UpdateState(private val scope: CoroutineScope) {
     var messageIsError by mutableStateOf(false)
 
     private var downloadJob: Job? = null
+    private var installJob: Job? = null
     private var downloadedVersion: String? = null
+
+    /** Serializes publishing a verified temp APK over Tubo.apk. */
+    private val publishLock = Any()
 
     /**
      * Ownership token for the in-flight download. Cancelling bumps it,
@@ -231,14 +249,16 @@ class UpdateState(private val scope: CoroutineScope) {
                     downloadApk(
                         context,
                         update,
+                        generation = generation,
                         ownsTarget = { generation == downloadGeneration },
                     ) { p -> if (generation == downloadGeneration) progress = p }
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
                 } catch (_: Throwable) {
-                    if (generation == downloadGeneration) {
-                        File(context.cacheDir, "updates/Tubo.apk").delete()
-                    }
+                    // downloadApk cleans up its own per-generation temp
+                    // file; the shared Tubo.apk is never deleted here, so
+                    // a failing/cancelled job cannot remove a successor's
+                    // (or a previously verified) file.
                     null
                 }
             }
@@ -259,8 +279,9 @@ class UpdateState(private val scope: CoroutineScope) {
     fun cancelDownload() {
         // Invalidate the job's ownership first: even if it is still
         // unwinding (or a new download starts immediately), it can no
-        // longer mutate state or delete the target file. The partial
-        // file it leaves is deleted by the next download's start.
+        // longer mutate state or publish over Tubo.apk. It writes a
+        // per-generation temp file, so a restart never shares a file
+        // with the unwinding job.
         downloadGeneration++
         downloadJob?.cancel()
         downloadJob = null
@@ -270,7 +291,10 @@ class UpdateState(private val scope: CoroutineScope) {
 
     fun install(context: Context) {
         val file = downloaded ?: return
-        if (!file.exists() || file.length() <= 0L || downloadedVersion != info?.version) {
+        val update = info
+        if (!file.exists() || file.length() <= 0L || update == null ||
+            downloadedVersion != update.version
+        ) {
             downloaded = null
             downloadedVersion = null
             error = "Download the update again."
@@ -288,16 +312,39 @@ class UpdateState(private val scope: CoroutineScope) {
             }
             return
         }
+        if (installJob?.isActive == true) return
         error = null
-        runCatching {
-            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-            val intent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(uri, "application/vnd.android.package-archive")
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        // Re-verify size + SHA-256 at install time, on IO: the file was
+        // verified when downloaded, but it sits in cache until the user
+        // taps Install, and only the bytes on disk now are what the
+        // installer will run.
+        installJob = scope.launch {
+            val verified = withContext(Dispatchers.IO) {
+                runCatching {
+                    (update.sizeBytes <= 0L || file.length() == update.sizeBytes) &&
+                        update.sha256.matches(Regex("[0-9a-fA-F]{64}")) &&
+                        updateChecksumMatches(sha256Hex(file), update.sha256)
+                }.getOrDefault(false)
             }
-            context.startActivity(intent)
-        }.onFailure {
-            error = "Couldn't open the installer. Try again."
+            // State may have moved on while hashing (new check/download).
+            if (downloaded !== file || info?.version != update.version) return@launch
+            if (!verified) {
+                downloaded = null
+                downloadedVersion = null
+                withContext(Dispatchers.IO) { runCatching { file.delete() } }
+                error = "Download the update again."
+                return@launch
+            }
+            runCatching {
+                val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                val intent = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(uri, "application/vnd.android.package-archive")
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(intent)
+            }.onFailure {
+                error = "Couldn't open the installer. Try again."
+            }
         }
     }
 
@@ -535,6 +582,7 @@ class UpdateState(private val scope: CoroutineScope) {
     private suspend fun downloadApk(
         context: Context,
         update: UpdateInfo,
+        generation: Int,
         ownsTarget: () -> Boolean,
         onProgress: (Float) -> Unit,
     ): File {
@@ -548,7 +596,14 @@ class UpdateState(private val scope: CoroutineScope) {
         val maxBytes = 150L * 1024 * 1024
         val dir = File(context.cacheDir, "updates").apply { mkdirs() }
         val target = File(dir, "Tubo.apk")
-        if (target.exists()) target.delete()
+        // Per-generation temp file: a cancelled job still unwinding and
+        // its restarted successor never write the same file (their
+        // interleaved writes used to corrupt Tubo.apk while each job's
+        // network-side hash still verified). The temp is renamed over
+        // Tubo.apk only after size+checksum verification, and only by
+        // the generation that still owns the download.
+        val temp = File(dir, "Tubo-$generation.apk.part")
+        if (temp.exists()) temp.delete()
         fun requestFor(url: String) = Request.Builder()
             .url(url)
             .header("User-Agent", "Tubo/${BuildConfig.VERSION_NAME}")
@@ -585,7 +640,7 @@ class UpdateState(private val scope: CoroutineScope) {
                 // APK from disk afterwards just to verify it.
                 val digest = java.security.MessageDigest.getInstance("SHA-256")
                 body.byteStream().use { input ->
-                    target.outputStream().use { output ->
+                    temp.outputStream().use { output ->
                         val buffer = ByteArray(64 * 1024)
                         var read: Int
                         var done = 0L
@@ -612,22 +667,31 @@ class UpdateState(private val scope: CoroutineScope) {
                 }
                 actualSha256 = digest.digest().joinToString("") { "%02x".format(it) }
             }
-            if (target.length() <= 0L) error("Empty download")
-            if (update.sizeBytes > 0L && target.length() != update.sizeBytes) {
-                if (ownsTarget()) target.delete()
+            if (temp.length() <= 0L) error("Empty download")
+            if (update.sizeBytes > 0L && temp.length() != update.sizeBytes) {
                 error("Download size mismatch")
             }
             // Verify SHA-256 against the published digest before the APK
             // ever reaches the installer (hashed during the download above).
             if (!updateChecksumMatches(actualSha256, update.sha256)) {
-                if (ownsTarget()) target.delete()
                 error("Download checksum mismatch")
             }
+            // Publish only if this generation still owns the download;
+            // check + rename are atomic under publishLock so a successor
+            // cannot publish first and then be overwritten by this job.
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            synchronized(publishLock) {
+                if (!ownsTarget()) error("Download superseded")
+                if (target.exists()) target.delete()
+                if (!temp.renameTo(target)) {
+                    temp.copyTo(target, overwrite = true)
+                    temp.delete()
+                }
+            }
         } catch (t: Throwable) {
-            // Only the owning generation deletes the shared target; a
-            // cancelled job unwinding late must not delete the file its
-            // successor is writing.
-            if (ownsTarget()) target.delete()
+            // Only this generation's temp file is removed; Tubo.apk (a
+            // successor's or a previously verified file) is untouched.
+            temp.delete()
             throw t
         }
         return target

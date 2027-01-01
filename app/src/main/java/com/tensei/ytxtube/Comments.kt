@@ -115,6 +115,14 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 
+/**
+ * Displayed like count. [serverLikes] already includes the viewer's own
+ * like when [serverLiked] is true, so only the delta from that baseline
+ * is applied (adding 1 whenever liked double-counted an existing like).
+ */
+internal fun commentLikeCount(serverLikes: Int, serverLiked: Boolean, likedNow: Boolean): Int =
+    (serverLikes + (if (likedNow) 1 else 0) - (if (serverLiked) 1 else 0)).coerceAtLeast(0)
+
 @Stable
 class CommentsState(private val scope: CoroutineScope) {
     var videoId: String? = null
@@ -129,8 +137,14 @@ class CommentsState(private val scope: CoroutineScope) {
         private set
     var error by mutableStateOf<String?>(null)
         private set
-    private var next: String? = null
-    val hasMore get() = next != null
+    // Observable so the panel's load-more effect can key on it: a page
+    // adding no new comments otherwise never retriggers the effect.
+    var nextToken by mutableStateOf<String?>(null)
+        private set
+    val hasMore get() = nextToken != null
+    /** Set only by a failed load-more, for the footer retry. */
+    var loadMoreError by mutableStateOf<String?>(null)
+        private set
     private var post: CommunityPost? = null
     // Bumped whenever the target video/post changes: blocking fetches can
     // return after a switch (even back to the same id), and stale pages,
@@ -141,6 +155,9 @@ class CommentsState(private val scope: CoroutineScope) {
     val replies = mutableStateMapOf<String, List<Comment>>()
 
     val liked = mutableStateMapOf<String, Boolean>()
+
+    /** Whether the server count already included our like on arrival. */
+    val serverLiked = mutableStateMapOf<String, Boolean>()
 
 
     fun toggleLike(comment: Comment, onError: (String) -> Unit) {
@@ -154,6 +171,7 @@ class CommentsState(private val scope: CoroutineScope) {
             return
         }
         val now = liked[comment.id] != true
+        val wasDisliked = disliked[comment.id] == true
         liked[comment.id] = now
         if (now) disliked[comment.id] = false
         val gen = generation
@@ -163,6 +181,7 @@ class CommentsState(private val scope: CoroutineScope) {
                     if (e is kotlinx.coroutines.CancellationException) throw e
                     if (gen == generation && videoId == id) {
                         liked[comment.id] = !now
+                        if (now) disliked[comment.id] = wasDisliked
                         onError(likeErrorMessage(e))
                     }
                 }
@@ -234,7 +253,8 @@ class CommentsState(private val scope: CoroutineScope) {
         generation++
         job?.cancel()
         videoId = id
-        comments = emptyList(); total = -1; disabled = false; error = null; next = null
+        comments = emptyList(); total = -1; disabled = false; error = null; nextToken = null; loadMoreError = null
+        liked.clear(); disliked.clear(); serverLiked.clear()
         replies.clear(); repliesLoading.clear(); replyingTo = null; draft = ""; postError = null; posting = false
         loading = true
     }
@@ -251,10 +271,13 @@ class CommentsState(private val scope: CoroutineScope) {
         total = -1
         disabled = false
         error = null
-        next = null
+        nextToken = null
+        loadMoreError = null
         replies.clear()
         repliesLoading.clear()
         liked.clear()
+        disliked.clear()
+        serverLiked.clear()
         loading = true
         job?.cancel()
         job = scope.launch {
@@ -264,7 +287,7 @@ class CommentsState(private val scope: CoroutineScope) {
                 comments = page.comments
                 total = page.total
                 disabled = page.disabled
-                next = page.next
+                nextToken = page.next
                 arrived(page.comments)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -288,10 +311,13 @@ class CommentsState(private val scope: CoroutineScope) {
         total = post.comments?.let { InnerTube.parseViews(it) }?.takeIf { it >= 0 }?.toInt() ?: -1
         disabled = false
         error = null
-        next = null
+        nextToken = null
+        loadMoreError = null
         replies.clear()
         repliesLoading.clear()
         liked.clear()
+        disliked.clear()
+        serverLiked.clear()
         loading = true
         job?.cancel()
         job = scope.launch {
@@ -301,7 +327,7 @@ class CommentsState(private val scope: CoroutineScope) {
                 comments = page.comments
                 if (page.total > 0) total = page.total
                 disabled = false
-                next = page.next
+                nextToken = page.next
                 arrived(page.comments)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -320,9 +346,10 @@ class CommentsState(private val scope: CoroutineScope) {
 
     fun loadMore() {
         val id = videoId ?: return
-        val page = next ?: return
+        val page = nextToken ?: return
         if (loading) return
         loading = true
+        loadMoreError = null
         val gen = generation
         val forPost = post
         job = scope.launch {
@@ -332,12 +359,15 @@ class CommentsState(private val scope: CoroutineScope) {
                 val seen = comments.mapTo(HashSet()) { it.id }
                 val added = more.comments.filter { seen.add(it.id) }
                 comments = comments + added
-                next = nextPageToken(page, more.next, added.size)
+                nextToken = nextPageToken(page, more.next, added.size)
                 arrived(more.comments)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (t: Throwable) {
-                if (gen == generation && videoId == id) error = YouTube.friendlyError(t)
+                if (gen == generation && videoId == id) {
+                    error = YouTube.friendlyError(t)
+                    loadMoreError = error
+                }
             } finally {
                 if (gen == generation) loading = false
             }
@@ -372,7 +402,12 @@ class CommentsState(private val scope: CoroutineScope) {
 
 
     private fun arrived(page: List<Comment>) {
-        page.forEach { if (it.liked) liked[it.id] = true }
+        page.forEach {
+            // First sighting fixes the baseline; a duplicate in a later
+            // page must not overwrite it or resurrect an undone like.
+            if (it.id !in serverLiked) serverLiked[it.id] = it.liked
+            if (it.liked && it.id !in liked) liked[it.id] = true
+        }
         ChannelNames.resolve(scope, page.mapNotNullTo(LinkedHashSet()) { it.channelId })
     }
 
@@ -629,12 +664,29 @@ fun CommentsPanel(
             val nearEnd by remember {
                 derivedStateOf { (list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) >= list.layoutInfo.totalItemsCount - 4 }
             }
-            LaunchedEffect(nearEnd) { if (nearEnd) state.loadMore() }
+            // Keyed on size + token so an all-duplicate page still
+            // advances; never auto-retries after a failed page.
+            LaunchedEffect(nearEnd, state.comments.size, state.nextToken, state.loadMoreError) {
+                if (nearEnd && state.loadMoreError == null) state.loadMore()
+            }
             LazyColumn(state = list, modifier = Modifier.weight(1f).nestedScroll(listPull)) {
                 items(state.comments, key = { it.id }) {
                     CommentRow(it, state, creatorAvatar, creatorName)
                 }
-                if (state.loading || state.hasMore) item {
+                if (state.loadMoreError != null && state.comments.isNotEmpty() && !state.loading) item {
+                    Column(
+                        Modifier.fillMaxWidth().padding(20.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Text(state.loadMoreError.orEmpty(), color = c.onSurfaceVariant, fontSize = 14.sp)
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            I18n.t("retry", "Retry"),
+                            color = c.primary, fontSize = 14.sp, fontWeight = FontWeight.Bold,
+                            modifier = Modifier.clickable { state.loadMore() }.padding(vertical = 6.dp),
+                        )
+                    }
+                } else if (state.loading) item {
                     Box(Modifier.fillMaxWidth().padding(20.dp), Alignment.Center) {
                         CircularProgressIndicator(color = c.primary, strokeWidth = 3.dp, modifier = Modifier.size(26.dp))
                     }
@@ -875,7 +927,7 @@ private fun CommentRow(
                         if (isLiked) "Unlike" else "Like",
                         active = isLiked, kind = Flourish.Pop, tint = likeTint, size = 16.dp,
                     )
-                    val count = (comment.likes + if (isLiked) 1 else 0).coerceAtLeast(0)
+                    val count = commentLikeCount(comment.likes, state.serverLiked[comment.id] == true, isLiked)
                     if (count > 0) {
                         Spacer(Modifier.width(5.dp))
                         Text(formatCount(count.toLong()), color = likeTint, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)

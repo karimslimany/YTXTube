@@ -12,12 +12,18 @@ import java.io.IOException
 class AuditFixesTest {
 
     @Test fun clearDownloadsOnlyDeletesOwnedFiles() {
-        val known = setOf("Title [1080p] abc123_-XYZ.mp4")
+        // Known task files + known-key work files, as clearAll passes them.
+        val known = setOf(
+            "Title [1080p] abc123_-XYZ.mp4",
+            "abc123_-XYZ_1080_video.part",
+            "abc123_-XYZ_1080_video.part.chunks",
+        )
         assertTrue(isOwnedDownloadFile("Title [1080p] abc123_-XYZ.mp4", known))
-        // App work files match the exact <id>_<height>[hdr]_(video|audio)
-        // shape; foreign .part/.chunks files must survive a clear.
         assertTrue(isOwnedDownloadFile("abc123_-XYZ_1080_video.part", known))
-        assertTrue(isOwnedDownloadFile("abc123_-XYZ_2160hdr_audio.part.chunks", known))
+        // Pattern-shaped but not a known key: a foreign file that merely
+        // looks like our work file must survive a clear (no pattern sweep).
+        assertFalse(isOwnedDownloadFile("abc123_-XYZ_2160hdr_audio.part.chunks", known))
+        assertFalse(isOwnedDownloadFile("xyz987_-ABC_720_video.part", known))
         assertFalse(isOwnedDownloadFile("something.part", known))
         assertFalse(isOwnedDownloadFile("backup.part.chunks", known))
         // Unrelated files in a shared folder (Download/DCIM) must survive.

@@ -148,8 +148,19 @@ class PoTokenGenerator {
   ): PoTokenResult {
     if (com.tensei.ytxtube.BuildConfig.DEBUG) Log.d(TAG, "Web poToken requested")
 
-    val (poTokenGenerator, streamingPot, hasBeenRecreated) =
-      webPoTokenGenLock.withLock {
+    // The player-token mint happens INSIDE the lock. It used to run
+    // after withLock returned, so a concurrent call (force-recreate,
+    // timeout cleanup, prewarm cleanup) could close the generator
+    // mid-mint and fail this request. Minting under the lock cannot
+    // deadlock: generatePoToken only posts JS to the main thread and
+    // suspends; the JS-bridge callback that resumes it never takes
+    // this lock (the adopt/recreate mints below already worked this
+    // way). Cost: concurrent mints serialize instead of overlapping.
+    var force = forceRecreate
+    while (true) {
+      var recreated = false
+      try {
+        return webPoTokenGenLock.withLock {
         // The background prewarm (initialize) runs under a throwaway
         // "init-…" session because the real session id is not known yet.
         // Adopt that WebView on first real use — only the streaming token
@@ -160,10 +171,10 @@ class PoTokenGenerator {
           isExpired = webPoTokenGenerator?.isExpired ?: true,
           currentSessionId = webPoTokenSessionId,
           requestedSessionId = sessionId,
-          forceRecreate = forceRecreate,
+          forceRecreate = force,
         )
         var shouldRecreate =
-          forceRecreate ||
+          force ||
             webPoTokenGenerator == null ||
             webPoTokenGenerator!!.isExpired ||
             (webPoTokenSessionId != sessionId && !adoptPrewarmed)
@@ -191,7 +202,8 @@ class PoTokenGenerator {
           }
         }
         if (shouldRecreate) {
-          if (com.tensei.ytxtube.BuildConfig.DEBUG) Log.d(TAG, "Creating new PoTokenWebView (forceRecreate=$forceRecreate)")
+          recreated = true
+          if (com.tensei.ytxtube.BuildConfig.DEBUG) Log.d(TAG, "Creating new PoTokenWebView (forceRecreate=$force)")
           withContext(Dispatchers.Main) { runCatching { webPoTokenGenerator?.close() } }
           // Clear before creating: if creation or the first mint fails, no
           // closed generator or stale token may remain bound to this
@@ -213,26 +225,23 @@ class PoTokenGenerator {
           if (com.tensei.ytxtube.BuildConfig.DEBUG) Log.d(TAG, "Streaming poToken generated")
         }
 
-        Triple(webPoTokenGenerator!!, webPoTokenStreamingPot!!, shouldRecreate)
-      }
-
-    val playerPot =
-      try {
-        poTokenGenerator.generatePoToken(videoId)
-      } catch (throwable: Throwable) {
-        if (hasBeenRecreated) {
-          throw throwable
-        } else {
-          Log.e(TAG, "Failed to obtain poToken, retrying", throwable)
-          return getWebClientPoToken(videoId = videoId, sessionId = sessionId, forceRecreate = true)
+        val playerPot = webPoTokenGenerator!!.generatePoToken(videoId)
+        if (com.tensei.ytxtube.BuildConfig.DEBUG) Log.d(TAG, "poToken generated successfully")
+        PoTokenResult(
+          playerRequestPoToken = playerPot,
+          streamingDataPoToken = webPoTokenStreamingPot!!,
+        )
         }
+      } catch (e: CancellationException) {
+        throw e
+      } catch (t: Throwable) {
+        // One retry on a fresh WebView, but only when this attempt did
+        // not already recreate it — otherwise a broken WebView would
+        // loop. The lock is released before retrying.
+        if (force || recreated) throw t
+        Log.e(TAG, "Failed to obtain poToken, retrying", t)
+        force = true
       }
-
-    if (com.tensei.ytxtube.BuildConfig.DEBUG) Log.d(TAG, "poToken generated successfully")
-
-    return PoTokenResult(
-      playerRequestPoToken = playerPot,
-      streamingDataPoToken = streamingPot,
-    )
+    }
   }
 }

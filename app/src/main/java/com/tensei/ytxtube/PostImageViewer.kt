@@ -3,7 +3,8 @@ package com.tensei.ytxtube
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -178,29 +179,96 @@ private fun ZoomablePostImage(
                 )
             }
             .pointerInput(url) {
-                detectTransformGestures { _, pan, zoom, _ ->
-                    if (scale <= 1.01f && zoom == 1f) {
-                        // Unzoomed single-finger drag: vertical = swipe
-                        // down to close; horizontal belongs to the pager.
-                        if (abs(pan.y) > abs(pan.x)) {
-                            dismissDrag = (dismissDrag + pan.y).coerceAtLeast(0f)
-                            if (dismissDrag > 220f) onSwipeDownClose()
+                // Custom transform handling: detectTransformGestures
+                // consumes every move, so an unzoomed one-finger swipe
+                // never reached the pager. Here moves are consumed only
+                // for pinch (>= 2 pointers), pans while zoomed, and a
+                // vertical swipe-down-to-close; an unzoomed horizontal
+                // drag is left unconsumed for the pager.
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    // 0 = undecided, 1 = pager owns it, 2 = dismiss drag,
+                    // 3 = pinch / zoomed pan.
+                    var mode = 0
+                    var total = Offset.Zero
+                    var prevCentroid = down.position
+                    var prevSpan = 0f
+                    var prevCount = 1
+                    var closed = false
+                    fun dismissBy(dy: Float) {
+                        dismissDrag = (dismissDrag + dy).coerceAtLeast(0f)
+                        if (dismissDrag > 220f && !closed) {
+                            closed = true
+                            onSwipeDownClose()
                         }
-                        return@detectTransformGestures
                     }
-                    dismissDrag = 0f
-                    scale = (scale * zoom).coerceIn(1f, 5f)
-                    offset = if (scale <= 1.01f) {
-                        Offset.Zero
-                    } else {
-                        // Clamp pan so the photo cannot be flung away.
-                        val maxX = size.width * (scale - 1f) / 2f
-                        val maxY = size.height * (scale - 1f) / 2f
-                        Offset(
-                            (offset.x + pan.x).coerceIn(-maxX, maxX),
-                            (offset.y + pan.y).coerceIn(-maxY, maxY),
-                        )
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val pressed = event.changes.filter { it.pressed }
+                        if (pressed.isEmpty()) break
+                        val centroid = pressed.fold(Offset.Zero) { acc, c -> acc + c.position } /
+                            pressed.size.toFloat()
+                        val span = if (pressed.size >= 2) {
+                            pressed.fold(0f) { acc, c -> acc + (c.position - centroid).getDistance() } /
+                                pressed.size * 2f
+                        } else 0f
+                        if (pressed.size != prevCount) {
+                            // Finger added/removed: re-baseline so the
+                            // centroid/span jump does not move the photo.
+                            if (pressed.size >= 2) {
+                                mode = 3
+                                total = Offset.Zero
+                                pressed.forEach { it.consume() }
+                            }
+                            prevCentroid = centroid
+                            prevSpan = span
+                            prevCount = pressed.size
+                            continue
+                        }
+                        val pan = centroid - prevCentroid
+                        when {
+                            pressed.size >= 2 || scale > 1.01f -> {
+                                mode = 3
+                                total = Offset.Zero
+                                pressed.forEach { it.consume() }
+                                dismissDrag = 0f
+                                val zoom = if (pressed.size >= 2 && prevSpan > 0f) span / prevSpan else 1f
+                                scale = (scale * zoom).coerceIn(1f, 5f)
+                                offset = if (scale <= 1.01f) {
+                                    Offset.Zero
+                                } else {
+                                    // Clamp pan so the photo cannot be flung away.
+                                    val maxX = size.width * (scale - 1f) / 2f
+                                    val maxY = size.height * (scale - 1f) / 2f
+                                    Offset(
+                                        (offset.x + pan.x).coerceIn(-maxX, maxX),
+                                        (offset.y + pan.y).coerceIn(-maxY, maxY),
+                                    )
+                                }
+                            }
+                            mode == 1 -> Unit // Pager owns this drag; never consume.
+                            mode == 2 -> {
+                                pressed.forEach { it.consume() }
+                                dismissBy(pan.y)
+                            }
+                            else -> {
+                                total += pan
+                                if (total.getDistance() > viewConfiguration.touchSlop) {
+                                    if (abs(total.x) >= abs(total.y)) {
+                                        mode = 1
+                                    } else {
+                                        mode = 2
+                                        pressed.forEach { it.consume() }
+                                        dismissBy(total.y)
+                                    }
+                                }
+                            }
+                        }
+                        prevCentroid = centroid
+                        prevSpan = span
                     }
+                    // Released below the close threshold: snap back.
+                    if (!closed) dismissDrag = 0f
                 }
             },
         contentAlignment = Alignment.Center,

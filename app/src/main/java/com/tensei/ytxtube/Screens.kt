@@ -335,12 +335,24 @@ fun SubscriptionsScreen(
         if (uri != null) {
             scope.launch {
                 val text = withContext(Dispatchers.IO) {
-                    runCatching { context.contentResolver.openInputStream(uri)?.bufferedReader()?.readText() }.getOrNull()
+                    runCatching {
+                        context.contentResolver.openInputStream(uri)?.use { input ->
+                            val buf = ByteArray(2 * 1024 * 1024)
+                            var total = 0
+                            while (true) {
+                                val n = input.read(buf, total, buf.size - total)
+                                if (n < 0) break
+                                total += n
+                                if (total >= buf.size) break
+                            }
+                            String(buf, 0, total, Charsets.UTF_8)
+                        }
+                    }.getOrNull()
                 }
                 if (text == null) {
                     importNote = "Couldn't read that file."
                 } else {
-                    val added = LocalSubscriptions.importCsv(text)
+                    val added = withContext(Dispatchers.IO) { LocalSubscriptions.importCsv(text) }
                     importNote = if (LocalSubscriptions.channels.isEmpty()) "No channels found in that file. Pick the subscriptions.csv from a YouTube Takeout."
                         else "Imported ${LocalSubscriptions.channels.size} channels ($added new)."
                     lib.subscriptions.refresh()
@@ -1092,7 +1104,9 @@ class SearchState(private val scope: CoroutineScope) {
             delay(220)
             suggestionsLoading = true
             try {
-                suggestions = YouTube.searchSuggestions(text)
+                // distinct(): duplicates crash the keyed suggestion list.
+                val found = YouTube.searchSuggestions(text).distinct()
+                if (query == text) suggestions = found
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (t: Throwable) {
@@ -1111,6 +1125,11 @@ class SearchState(private val scope: CoroutineScope) {
         suggestions = emptyList()
         suggestionsLoading = false
         submitted = q
+        // Clear the previous query's results/token up front: on error
+        // they otherwise stayed on screen (and load-more kept paging
+        // the old query) under the new submitted text.
+        results = emptyList()
+        nextPage = null
         loading = true
         error = null
         job?.cancel()
@@ -1119,7 +1138,7 @@ class SearchState(private val scope: CoroutineScope) {
         job = scope.launch {
             try {
                 val page = YouTube.searchEntries(q, filters)
-                results = page.entries; nextPage = page.next; generation++
+                results = page.entries.distinctBy { it.key }; nextPage = page.next; generation++
             } catch (e: kotlinx.coroutines.CancellationException) {
                 // A cancelled search must not stamp an error / clear the
                 // loading flag of the search that replaced it.

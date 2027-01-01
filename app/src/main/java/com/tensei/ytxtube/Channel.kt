@@ -22,8 +22,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -96,9 +96,23 @@ class ChannelState(val url: String, private val scope: CoroutineScope) {
     var communityLoading by mutableStateOf(false)
         private set
 
-    private var next: String? = null
-    private var shortsNext: String? = null
-    private var communityNext: String? = null
+    // Observable so the load-more effect can key on the token: a page
+    // that adds no new items (or fails) otherwise never retriggers it
+    // and the footer spinner stalls forever.
+    var next by mutableStateOf<String?>(null)
+        private set
+    var shortsNext by mutableStateOf<String?>(null)
+        private set
+    var communityNext by mutableStateOf<String?>(null)
+        private set
+    var shortsError by mutableStateOf<String?>(null)
+        private set
+    var liveError by mutableStateOf<String?>(null)
+        private set
+    var communityError by mutableStateOf<String?>(null)
+        private set
+    var videosMoreError by mutableStateOf<String?>(null)
+        private set
     // A tab that loaded successfully but is empty must not refetch on
     // every revisit; only a failed load is retried.
     private var shortsLoaded = false
@@ -122,6 +136,7 @@ class ChannelState(val url: String, private val scope: CoroutineScope) {
     fun load() {
         loading = true
         error = null
+        videosMoreError = null
         scope.launch {
             runCatching { YouTube.channel(url) }
                 .onSuccess { base ->
@@ -150,6 +165,7 @@ class ChannelState(val url: String, private val scope: CoroutineScope) {
         val d = details ?: return
         if (liveLoading) return
         liveLoading = true
+        liveError = null
         scope.launch {
             runCatching { YouTube.channelLive(d, null) }
                 .onSuccess { p ->
@@ -159,6 +175,7 @@ class ChannelState(val url: String, private val scope: CoroutineScope) {
                 .onFailure {
                     if (it is kotlinx.coroutines.CancellationException) throw it
                     liveVideos = videos.filter { it.isLive }
+                    liveError = YouTube.friendlyError(it)
                 }
             liveLoading = false
         }
@@ -168,6 +185,7 @@ class ChannelState(val url: String, private val scope: CoroutineScope) {
         val d = details ?: return
         if (shortsLoading) return
         shortsLoading = true
+        shortsError = null
         scope.launch {
             runCatching { YouTube.channelShorts(d, null) }
                 .onSuccess { p ->
@@ -175,7 +193,10 @@ class ChannelState(val url: String, private val scope: CoroutineScope) {
                     shorts = p.videos
                     shortsNext = p.next
                 }
-                .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+                .onFailure {
+                    if (it is kotlinx.coroutines.CancellationException) throw it
+                    shortsError = YouTube.friendlyError(it)
+                }
             shortsLoading = false
         }
     }
@@ -185,14 +206,20 @@ class ChannelState(val url: String, private val scope: CoroutineScope) {
         val page = shortsNext ?: return
         if (shortsLoading) return
         shortsLoading = true
+        shortsError = null
         scope.launch {
             runCatching { YouTube.channelShorts(d, page) }
                 .onSuccess { p ->
                     val seen = shorts.mapTo(HashSet()) { it.id }
-                    shorts = shorts + p.videos.filter { seen.add(it.id) }
-                    shortsNext = p.next
+                    val added = p.videos.filter { seen.add(it.id) }
+                    shorts = shorts + added
+                    // Same token + nothing new would loop forever.
+                    shortsNext = nextPageToken(page, p.next, added.size)
                 }
-                .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+                .onFailure {
+                    if (it is kotlinx.coroutines.CancellationException) throw it
+                    shortsError = YouTube.friendlyError(it)
+                }
             shortsLoading = false
         }
     }
@@ -201,6 +228,7 @@ class ChannelState(val url: String, private val scope: CoroutineScope) {
         val d = details ?: return
         if (communityLoading) return
         communityLoading = true
+        communityError = null
         scope.launch {
             runCatching { YouTube.channelCommunity(d, null) }
                 .onSuccess { p ->
@@ -211,6 +239,7 @@ class ChannelState(val url: String, private val scope: CoroutineScope) {
                 .onFailure {
                     if (it is kotlinx.coroutines.CancellationException) throw it
                     communityPosts = emptyList()
+                    communityError = YouTube.friendlyError(it)
                 }
             communityLoading = false
         }
@@ -221,14 +250,19 @@ class ChannelState(val url: String, private val scope: CoroutineScope) {
         val page = communityNext ?: return
         if (communityLoading) return
         communityLoading = true
+        communityError = null
         scope.launch {
             runCatching { YouTube.channelCommunity(d, page) }
                 .onSuccess { p ->
                     val seen = communityPosts.mapTo(HashSet()) { it.id }
-                    communityPosts = communityPosts + p.posts.filter { seen.add(it.id) }
-                    communityNext = p.next
+                    val added = p.posts.filter { seen.add(it.id) }
+                    communityPosts = communityPosts + added
+                    communityNext = nextPageToken(page, p.next, added.size)
                 }
-                .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+                .onFailure {
+                    if (it is kotlinx.coroutines.CancellationException) throw it
+                    communityError = YouTube.friendlyError(it)
+                }
             communityLoading = false
         }
     }
@@ -238,14 +272,19 @@ class ChannelState(val url: String, private val scope: CoroutineScope) {
         val page = next ?: return
         if (loading) return
         loading = true
+        videosMoreError = null
         scope.launch {
             runCatching { YouTube.channelVideos(d, page) }
                 .onSuccess { p ->
                     val seen = videos.mapTo(HashSet()) { it.id }
-                    videos = videos + p.videos.filter { seen.add(it.id) }
-                    next = p.next
+                    val added = p.videos.filter { seen.add(it.id) }
+                    videos = videos + added
+                    next = nextPageToken(page, p.next, added.size)
                 }
-                .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+                .onFailure {
+                    if (it is kotlinx.coroutines.CancellationException) throw it
+                    videosMoreError = YouTube.friendlyError(it)
+                }
             loading = false
         }
     }
@@ -350,16 +389,28 @@ fun ChannelScreen(
     onMessage: (String) -> Unit,
 ) {
     val c = MaterialTheme.colorScheme
-    val list = rememberLazyListState()
-    val nearEnd by remember {
+    // One scroll state per tab: a shared state carried the Videos
+    // scroll offset into Shorts/Community (and back). A fresh tab
+    // starts at the top; revisiting restores its own position.
+    val listStates = remember { ChannelTab.entries.associateWith { LazyListState() } }
+    val list = listStates.getValue(state.activeTab)
+    val nearEnd by remember(list) {
         derivedStateOf { (list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) >= list.layoutInfo.totalItemsCount - 4 }
     }
-    LaunchedEffect(nearEnd, state.activeTab, state.videos.size, state.shorts.size, state.communityPosts.size) {
+    // Keyed on the continuation tokens too, so a page that adds no new
+    // items still advances; a failed page sets an error (shown with a
+    // retry in the footer) and must not auto-retry in a loop.
+    LaunchedEffect(
+        nearEnd, state.activeTab,
+        state.videos.size, state.shorts.size, state.communityPosts.size,
+        state.next, state.shortsNext, state.communityNext,
+        state.videosMoreError, state.shortsError, state.communityError,
+    ) {
         if (!nearEnd) return@LaunchedEffect
         when (state.activeTab) {
-            ChannelTab.Videos -> if (state.videos.isNotEmpty()) state.loadMore()
-            ChannelTab.Shorts -> if (state.shorts.isNotEmpty()) state.loadMoreShorts()
-            ChannelTab.Community -> if (state.communityPosts.isNotEmpty()) state.loadMoreCommunity()
+            ChannelTab.Videos -> if (state.videos.isNotEmpty() && state.videosMoreError == null) state.loadMore()
+            ChannelTab.Shorts -> if (state.shorts.isNotEmpty() && state.shortsError == null) state.loadMoreShorts()
+            ChannelTab.Community -> if (state.communityPosts.isNotEmpty() && state.communityError == null) state.loadMoreCommunity()
             else -> {}
         }
     }
@@ -429,13 +480,19 @@ fun ChannelScreen(
                 }
                 when (state.activeTab) {
                     ChannelTab.Videos -> {
+                        if (state.videos.isEmpty() && !state.loading && state.error != null) {
+                            item {
+                                EmptyState(
+                                    Icons.Rounded.CloudOff, "Couldn't load videos", state.error.orEmpty(),
+                                    action = { PillButton("Try again", state::load) },
+                                )
+                            }
+                        }
                         items(state.videos, key = { it.id }, contentType = { "video" }) { video ->
                             VideoCard(video, onClick = { onOpen(video) }, modifier = Modifier.animateItem())
                         }
-                        if (state.loading || state.hasMore) item {
-                            Box(Modifier.fillMaxWidth().padding(28.dp), Alignment.Center) {
-                                CircularProgressIndicator(color = c.primary, strokeWidth = 4.dp, modifier = Modifier.size(32.dp))
-                            }
+                        if (state.loading || state.videosMoreError != null) item {
+                            LoadMoreFooter(state.loading, state.videosMoreError) { state.loadMore() }
                         }
                     }
                     ChannelTab.Shorts -> {
@@ -447,7 +504,10 @@ fun ChannelScreen(
                             }
                         } else if (state.shorts.isEmpty()) {
                             item {
-                                EmptyState(
+                                if (state.shortsError != null) EmptyState(
+                                    Icons.Rounded.CloudOff, "Couldn't load Shorts", state.shortsError.orEmpty(),
+                                    action = { PillButton("Try again", state::loadShorts) },
+                                ) else EmptyState(
                                     Icons.Rounded.CloudOff,
                                     "No Shorts yet",
                                     "This channel hasn't posted any Shorts.",
@@ -457,10 +517,8 @@ fun ChannelScreen(
                             items(state.shorts.chunked(3), key = { row -> row.first().id }, contentType = { "shorts-row" }) { row ->
                                 ShortsRow(row, onOpenShort, Modifier.animateItem())
                             }
-                            if (state.shortsLoading) item {
-                                Box(Modifier.fillMaxWidth().padding(28.dp), Alignment.Center) {
-                                    CircularProgressIndicator(color = c.primary, strokeWidth = 4.dp, modifier = Modifier.size(32.dp))
-                                }
+                            if (state.shortsLoading || state.shortsError != null) item {
+                                LoadMoreFooter(state.shortsLoading, state.shortsError) { state.loadMoreShorts() }
                             }
                         }
                     }
@@ -473,7 +531,10 @@ fun ChannelScreen(
                             }
                         } else if (state.liveVideos.isEmpty()) {
                             item {
-                                EmptyState(
+                                if (state.liveError != null) EmptyState(
+                                    Icons.Rounded.CloudOff, "Couldn't load live streams", state.liveError.orEmpty(),
+                                    action = { PillButton("Try again", state::loadLive) },
+                                ) else EmptyState(
                                     Icons.Rounded.CloudOff,
                                     "No live streams",
                                     "This channel has no active live streams or past live broadcasts.",
@@ -494,7 +555,10 @@ fun ChannelScreen(
                             }
                         } else if (state.communityPosts.isEmpty()) {
                             item {
-                                EmptyState(
+                                if (state.communityError != null) EmptyState(
+                                    Icons.Rounded.CloudOff, "Couldn't load posts", state.communityError.orEmpty(),
+                                    action = { PillButton("Try again", state::loadCommunity) },
+                                ) else EmptyState(
                                     Icons.Rounded.CloudOff,
                                     "No community posts",
                                     "This channel hasn't posted anything to their community tab yet.",
@@ -502,10 +566,8 @@ fun ChannelScreen(
                             }
                         } else {
                             items(state.communityPosts, key = { it.id }, contentType = { "community-post" }) { post -> CommunityCard(post) }
-                            if (state.communityLoading) item {
-                                Box(Modifier.fillMaxWidth().padding(28.dp), Alignment.Center) {
-                                    CircularProgressIndicator(color = c.primary, strokeWidth = 4.dp, modifier = Modifier.size(32.dp))
-                                }
+                            if (state.communityLoading || state.communityError != null) item {
+                                LoadMoreFooter(state.communityLoading, state.communityError) { state.loadMoreCommunity() }
                             }
                         }
                     }
@@ -513,6 +575,27 @@ fun ChannelScreen(
             }
         }
     }
+    }
+}
+
+/** Pagination footer: spinner only while loading; a failed page shows
+ *  the error with a retry instead of spinning forever. */
+@Composable
+private fun LoadMoreFooter(loading: Boolean, error: String?, onRetry: () -> Unit) {
+    val c = MaterialTheme.colorScheme
+    if (error != null && !loading) {
+        Column(
+            Modifier.fillMaxWidth().padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text(error, color = c.onSurfaceVariant, fontSize = 14.sp)
+            Spacer(Modifier.height(10.dp))
+            PillButton("Try again", onRetry)
+        }
+    } else {
+        Box(Modifier.fillMaxWidth().padding(28.dp), Alignment.Center) {
+            CircularProgressIndicator(color = c.primary, strokeWidth = 4.dp, modifier = Modifier.size(32.dp))
+        }
     }
 }
 

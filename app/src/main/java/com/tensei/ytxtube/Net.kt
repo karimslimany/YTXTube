@@ -10,6 +10,13 @@ import org.schabi.newpipe.extractor.exceptions.ReCaptchaException
 import java.util.concurrent.TimeUnit
 
 
+/** See [Net.mediaClient]. Top-level so the derivation is unit-testable. */
+internal fun deriveMediaClient(base: OkHttpClient): OkHttpClient =
+    base.newBuilder()
+        .callTimeout(0, TimeUnit.MILLISECONDS)
+        .cache(null)
+        .build()
+
 object Net {
 
     val HL_REGEX = Regex("\"hl\"\\s*:\\s*\"[^\"]*\"")
@@ -69,6 +76,19 @@ object Net {
             }
             .build()
     }
+
+    /**
+     * Streaming/download client for ExoPlayer data sources. [client]'s
+     * 45 s call timeout bounds a WHOLE call, so a media range request
+     * that legitimately streams for longer (slow link, large segment,
+     * paused-then-resumed read) was killed mid-body. Derived via
+     * newBuilder: shares the dispatcher, connection pool and retry
+     * interceptor, keeps connect/read timeouts (a stalled socket still
+     * fails), but has no call timeout and no HTTP cache — media bytes
+     * must not evict the metadata cache (ExoPlayer has its own media
+     * cache). Use this for OkHttpDataSource.Factory, never [client].
+     */
+    val mediaClient: OkHttpClient by lazy { deriveMediaClient(client) }
 
     val imageClient: OkHttpClient by lazy {
         // Thumbnails mostly share one host (i.ytimg.com): 24 parallel

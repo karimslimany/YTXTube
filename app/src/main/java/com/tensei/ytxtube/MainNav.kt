@@ -7,7 +7,7 @@ import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -37,6 +37,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -107,7 +110,12 @@ internal fun NavPill(selected: Tab, onSelect: (Tab) -> Unit, modifier: Modifier 
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()
-                        .clickable(interactionSource = interaction, indication = null) {
+                        .selectable(
+                            selected = active,
+                            role = Role.Tab,
+                            interactionSource = interaction,
+                            indication = null,
+                        ) {
                             view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
                             onSelect(t)
                         },
@@ -125,7 +133,9 @@ internal fun NavPill(selected: Tab, onSelect: (Tab) -> Unit, modifier: Modifier 
                             verticalArrangement = Arrangement.Center,
                         ) {
                             if (t == Tab.Downloads && Account.profile != null) {
-                                ChannelAvatar(Account.profile!!.avatar, Account.profile!!.name, size = 28)
+                                Box(Modifier.semantics { contentDescription = t.label }) {
+                                    ChannelAvatar(Account.profile!!.avatar, Account.profile!!.name, size = 28)
+                                }
                             } else Icon(
                                 if (active) t.selectedIcon else t.icon,
                                 contentDescription = t.label,

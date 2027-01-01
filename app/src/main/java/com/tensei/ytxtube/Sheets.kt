@@ -100,6 +100,9 @@ fun VideoOptionsSheet(video: VideoItem, player: PlayerState, onDismiss: () -> Un
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = c.surfaceContainerLow,
     ) {
+        // Scrollable: with many local playlists expanded the options
+        // overflowed the sheet and the lower ones were unreachable.
+        Column(Modifier.verticalScroll(rememberScrollState())) {
         Row(Modifier.padding(horizontal = 20.dp).padding(bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             Thumbnail(video.thumbnail, Modifier.width(112.dp).aspectRatio(16f / 9f), radius = 14)
             Spacer(Modifier.width(14.dp))
@@ -167,6 +170,7 @@ fun VideoOptionsSheet(video: VideoItem, player: PlayerState, onDismiss: () -> Un
             onDismiss()
         }
         Spacer(Modifier.height(24.dp))
+        }
     }
 }
 

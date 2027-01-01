@@ -18,6 +18,9 @@ object ResumeStore {
 
     private const val EDGE_MS = 10_000L
 
+    /** Sanity cap for a duration (30 days); longer is corrupt state. */
+    private const val MAX_DURATION_MS = 30L * 24 * 3600 * 1000
+
     @Volatile
     private var prefs: SharedPreferences? = null
 
@@ -25,11 +28,28 @@ object ResumeStore {
 
     fun init(context: Context) {
         val p = context.getSharedPreferences("resume", Context.MODE_PRIVATE).also { prefs = it }
+        // Cap and clamp on load, not just on save: restored/imported
+        // state may hold far more than MAX_ENTRIES, absurd durations or
+        // positions past the end, none of which may reach progress math
+        // or grow prefs without bound. Dropped keys are removed so the
+        // store shrinks back instead of re-reading junk every launch.
+        val dropped = ArrayList<String>()
         p.all.forEach { (id, value) ->
-            val parts = (value as? String)?.split(',') ?: return@forEach
-            val pos = parts.getOrNull(0)?.toLongOrNull() ?: return@forEach
-            val dur = parts.getOrNull(1)?.toLongOrNull() ?: 0L
-            positions[id] = pos to dur
+            val parts = (value as? String)?.split(',')
+            val pos = parts?.getOrNull(0)?.toLongOrNull()
+            val dur = parts?.getOrNull(1)?.toLongOrNull() ?: 0L
+            if (id.isBlank() || id.length > 64 || pos == null || pos < 0L ||
+                dur <= 0L || dur > MAX_DURATION_MS || positions.size >= MAX_ENTRIES
+            ) {
+                dropped += id
+                return@forEach
+            }
+            positions[id] = pos.coerceAtMost(dur) to dur
+        }
+        if (dropped.isNotEmpty()) {
+            val edit = p.edit()
+            dropped.forEach { edit.remove(it) }
+            edit.apply()
         }
     }
 
@@ -43,12 +63,16 @@ object ResumeStore {
     }
 
     fun save(id: String, positionMs: Long, durationMs: Long) {
-        if (id.isBlank() || durationMs <= 0 || durationMs == C.TIME_UNSET) return
+        if (id.isBlank() || id.length > 64 || durationMs <= 0 || durationMs == C.TIME_UNSET) return
+        // Removal first: the ended/auto-transition path saves
+        // (MAX_VALUE, MAX_VALUE) to clear the entry, which the duration
+        // cap below must not swallow.
         if (positionMs < EDGE_MS || positionMs > durationMs - EDGE_MS) {
 
             if (positions.remove(id) != null) prefs?.edit()?.remove(id)?.apply()
             return
         }
+        if (durationMs > MAX_DURATION_MS) return
         positions[id] = positionMs to durationMs
         prefs?.edit()?.putString(id, "$positionMs,$durationMs")?.apply()
         if (positions.size > MAX_ENTRIES) trim()

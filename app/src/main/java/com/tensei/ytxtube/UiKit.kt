@@ -279,7 +279,6 @@ fun Modifier.prefetchOnPress(videoId: String): Modifier = pointerInput(videoId) 
 
 
 val LocalVideoMenu = staticCompositionLocalOf<(VideoItem) -> Unit> { {} }
-val LocalPlayerOpen = staticCompositionLocalOf { false }
 val LocalOpenDownloads = staticCompositionLocalOf<() -> Unit> { {} }
 
 @Composable
