@@ -14,8 +14,12 @@ class AuditFixesTest {
     @Test fun clearDownloadsOnlyDeletesOwnedFiles() {
         val known = setOf("Title [1080p] abc123_-XYZ.mp4")
         assertTrue(isOwnedDownloadFile("Title [1080p] abc123_-XYZ.mp4", known))
-        assertTrue(isOwnedDownloadFile("something.part", known))
-        assertTrue(isOwnedDownloadFile("something.part.chunks", known))
+        // App work files match the exact <id>_<height>[hdr]_(video|audio)
+        // shape; foreign .part/.chunks files must survive a clear.
+        assertTrue(isOwnedDownloadFile("abc123_-XYZ_1080_video.part", known))
+        assertTrue(isOwnedDownloadFile("abc123_-XYZ_2160hdr_audio.part.chunks", known))
+        assertFalse(isOwnedDownloadFile("something.part", known))
+        assertFalse(isOwnedDownloadFile("backup.part.chunks", known))
         // Unrelated files in a shared folder (Download/DCIM) must survive.
         assertFalse(isOwnedDownloadFile("IMG_0001.jpg", known))
         assertFalse(isOwnedDownloadFile("document.pdf", known))

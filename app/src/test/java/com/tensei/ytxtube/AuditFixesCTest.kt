@@ -95,11 +95,13 @@ class AuditFixesCTest {
         // The bottom value is beyond the cap; a shallow one is found.
         assertTrue(deep.collectStrings("x").isEmpty())
         assertEquals(listOf("top"), JSONObject().put("x", "top").collectStrings("x"))
-        // Normal shallow structures still walk fully.
-        val shallow = JSONObject("""{"a":{"b":{"c":1}},"d":[{"e":2}]}""")
+        // Normal shallow structures still walk fully. walk visits
+        // JSONObject values only: array/scalar values are descended
+        // into but not themselves visited.
+        val shallow = JSONObject("""{"a":{"b":{"c":1}},"d":[{"e":{}}]}""")
         val keys = mutableListOf<String>()
         shallow.walk { key, _ -> keys += key }
-        assertEquals(setOf("a", "b", "d", "e"), keys.toSet())
+        assertEquals(setOf("a", "b", "e"), keys.toSet())
     }
 
     private fun post(id: String) = CommunityPost(
@@ -139,11 +141,18 @@ class AuditFixesCTest {
     }
 
     @Test fun postVotesRollBackToConfirmedOnFailure() {
-        PostVotes.sendVoteForTest = { _, _ -> throw IOException("nope") }
+        val releaseSend = CountDownLatch(1)
+        PostVotes.sendVoteForTest = { _, _ ->
+            // Hold the saga in flight so the optimistic state is
+            // observable before the failure rolls it back.
+            releaseSend.await(10, TimeUnit.SECONDS)
+            throw IOException("nope")
+        }
         val p = post("rollback-me")
         val error = CountDownLatch(1)
         PostVotes.press(p, LikeStatus.Like) { error.countDown() }
         assertEquals(LikeStatus.Like, PostVotes.stateFor(p).vote)
+        releaseSend.countDown()
         assertTrue(error.await(10, TimeUnit.SECONDS))
         assertEquals(LikeStatus.None, PostVotes.stateFor(p).vote)
         assertEquals("3", PostVotes.stateFor(p).likeCountText)
