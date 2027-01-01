@@ -193,7 +193,7 @@ private class ShortsFeedState(
             seen += videos.map { it.id }
             next = warm.next
             loaded = true
-            StreamCache.prefetchAll(videos.take(shortsPrefetchCount(PowerSaver.active)).map { it.id })
+            StreamCache.prefetchAll(videos.take(shortsPrefetchCount(PowerSaver.active, PowerSaver.thermalSevere)).map { it.id })
         }
         scope.launch {
             runCatching { InnerTube.shorts(null, seen) }
@@ -214,7 +214,7 @@ private class ShortsFeedState(
                         // Start resolving streams the moment the list lands,
                         // not when the pager settles — extraction is the
                         // slow part, and the first Shorts should be warm.
-                        StreamCache.prefetchAll(videos.take(shortsPrefetchCount(PowerSaver.active)).map { it.id })
+                        StreamCache.prefetchAll(videos.take(shortsPrefetchCount(PowerSaver.active, PowerSaver.thermalSevere)).map { it.id })
                     }
                 }
                 .onFailure { if (warm == null) error = YouTube.friendlyError(it) }
@@ -263,7 +263,7 @@ private class ShortsFeedState(
                     if (newItems.isNotEmpty()) {
                         videos = videos + newItems
                         seen += newItems.map { it.id }
-                        StreamCache.prefetchAll(newItems.take(shortsPrefetchCount(PowerSaver.active)).map { it.id })
+                        StreamCache.prefetchAll(newItems.take(shortsPrefetchCount(PowerSaver.active, PowerSaver.thermalSevere)).map { it.id })
                     }
                     next = page.next ?: "anon_shorts:${(videos.size / 10) % 9}:start"
                 }

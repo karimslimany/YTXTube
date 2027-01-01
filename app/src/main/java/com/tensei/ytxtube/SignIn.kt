@@ -203,11 +203,8 @@ fun SignInScreen(onDone: () -> Unit, onCancel: () -> Unit) {
                             ): Boolean {
                                 val reqUri = request.url
                                 val host = reqUri.host.orEmpty().lowercase(java.util.Locale.US)
-                                val allowed = reqUri.scheme.equals("https", ignoreCase = true) && (
-                                    host == "youtube.com" || host.endsWith(".youtube.com") ||
-                                        host == "google.com" || host.endsWith(".google.com") ||
-                                        Regex("^(accounts|myaccount)\\.google\\.[a-z.]{2,6}$").matches(host)
-                                    )
+                                val allowed = reqUri.scheme.equals("https", ignoreCase = true) &&
+                                    isTrustedSignInHost(host)
                                 return !allowed
                             }
 
@@ -385,4 +382,28 @@ fun AccountSheet(onSignIn: () -> Unit, onSignedOut: () -> Unit, onDismiss: () ->
             }
         }
     }
+}
+
+/**
+ * Explicit sign-in host allowlist. The old suffix/regex check let any
+ * *.google.com subdomain and any accounts.google.<anything> through;
+ * sign-in only ever needs YouTube and the account hosts below.
+ */
+internal fun isTrustedSignInHost(host: String): Boolean {
+    val h = host.lowercase(java.util.Locale.US)
+    if (h == "youtube.com" || h.endsWith(".youtube.com")) return true
+    if (h == "google.com" || h == "www.google.com") return true
+    if (h in setOf("accounts.google.com", "myaccount.google.com", "accounts.youtube.com")) return true
+    // Regional account hosts Google redirects to by locale.
+    val regional = setOf(
+        "co.uk", "de", "fr", "es", "it", "nl", "be", "ch", "at", "pl", "pt",
+        "com.br", "com.mx", "com.ar", "com.co", "cl", "pe", "ca", "com.au",
+        "co.in", "co.jp", "co.kr", "com.tr", "com.eg", "dz", "ma", "tn",
+        "com.sa", "ae", "com.pk", "com.bd", "co.id", "com.my", "com.sg",
+        "com.ph", "com.vn", "co.th", "com.ng", "co.ke", "co.za",
+    )
+    for (tld in regional) {
+        if (h == "accounts.google.$tld" || h == "myaccount.google.$tld") return true
+    }
+    return false
 }

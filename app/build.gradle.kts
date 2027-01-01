@@ -15,8 +15,8 @@ android {
         applicationId = "com.tensei.ytxtube"
         minSdk = 24
         targetSdk = 36
-        versionCode = 2472
-        versionName = "2.3.6.117"
+        versionCode = 2473
+        versionName = "2.3.6.118"
     }
 
     signingConfigs {
@@ -88,8 +88,8 @@ android {
 
 
     dependenciesInfo {
-        includeInApk = true
-        includeInBundle = true
+        includeInApk = false
+        includeInBundle = false
     }
 
     packaging {
@@ -129,7 +129,8 @@ dependencies {
     val composeBom = platform("androidx.compose:compose-bom:2026.09.00")
     val media3 = "1.10.1"
 
-    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.1.5")
+    # No java.nio.file usage in sources; base desugar covers java.time on API 24+.
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
 
     implementation(composeBom)
     implementation("androidx.core:core-ktx:1.19.0")

@@ -1176,7 +1176,7 @@ private fun DownloadFolderSelectionDialog(
                 Spacer(Modifier.height(14.dp))
 
                 val defaultDir = Downloads.defaultDownloadDir().absolutePath
-                val isDefault = currentPath == defaultDir
+                val isDefault = currentPath == "Downloads/Tubo Downloads"
 
                 Row(
                     modifier = Modifier
@@ -1333,17 +1333,17 @@ private fun GeneralModificationContent(
         contract = ActivityResultContracts.OpenDocumentTree()
     ) { uri: Uri? ->
         if (uri != null) {
-            val docId = runCatching { DocumentsContract.getTreeDocumentId(uri) }.getOrNull()
-            if (docId == null || !docId.startsWith("primary:")) {
-                // SD-card/USB volumes have no plain file path the
-                // downloader can write to. Say so instead of silently
-                // falling back to the default folder and reporting
-                // success for a folder the user did not pick.
-                onMessage("That storage isn't supported for downloads. Pick a folder on internal storage.")
-            } else {
-                val path = File(Environment.getExternalStorageDirectory(), docId.removePrefix("primary:"))
-                reportFolderResult(Downloads.setCustomDownloadDir(path))
+            // Keep the SAF grant across restarts; completed downloads
+            // are published into this tree via ContentResolver (scoped
+            // storage gives no File write access to a picked folder).
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                        android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                )
             }
+            reportFolderResult(Downloads.setCustomTreeUri(uri.toString()))
         }
     }
 
@@ -1602,7 +1602,7 @@ private fun GeneralModificationContent(
         )
         Spacer(Modifier.height(2.dp))
 
-        val currentPath = Downloads.currentDownloadDir.absolutePath
+        val currentPath = Downloads.publishTargetLabel()
         SettingsClickRow(
             title = I18n.t("select_download_folder", "Select Download folder"),
             subtitle = currentPath,
@@ -1646,23 +1646,17 @@ private fun GeneralModificationContent(
 
     if (showFolderDialog) {
         DownloadFolderSelectionDialog(
-            currentPath = Downloads.currentDownloadDir.absolutePath,
+            currentPath = Downloads.publishTargetLabel(),
             onResetDefault = {
                 reportFolderResult(Downloads.resetToDefaultDownloadDir())
                 showFolderDialog = false
             },
             onSelectMusic = {
-                val musicDir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC), "Tubo")
-                reportFolderResult(Downloads.setCustomDownloadDir(musicDir))
+                reportFolderResult(Downloads.setPublishToMusic())
                 showFolderDialog = false
             },
             onCustomPick = {
-                runCatching {
-                    val initialUri = Uri.fromFile(Downloads.currentDownloadDir)
-                    folderPicker.launch(initialUri)
-                }.onFailure {
-                    folderPicker.launch(null)
-                }
+                runCatching { folderPicker.launch(null) }
                 showFolderDialog = false
             },
             onDismiss = { showFolderDialog = false }

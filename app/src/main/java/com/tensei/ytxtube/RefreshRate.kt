@@ -90,7 +90,12 @@ internal fun positionPollMs(
 }
 
 /** Shorts stream resolutions warmed ahead; fewer under battery saver. */
-internal fun shortsPrefetchCount(powerSaver: Boolean): Int = if (powerSaver) 3 else 8
+internal fun shortsPrefetchCount(powerSaver: Boolean, thermalSevere: Boolean = false): Int =
+    when {
+        thermalSevere -> 0
+        powerSaver -> 3
+        else -> 8
+    }
 
 object RefreshRate {
     /** Idle time after a touch before the playback cap re-applies. */

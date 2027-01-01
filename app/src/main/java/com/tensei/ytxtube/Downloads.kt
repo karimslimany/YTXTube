@@ -1,6 +1,9 @@
 package com.tensei.ytxtube
 
+import android.content.ContentValues
 import android.content.Context
+import android.provider.DocumentsContract
+import android.provider.MediaStore
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat as AndroidMediaFormat
@@ -281,6 +284,9 @@ class DownloadTask(
     /** Local copy of the thumbnail, saved with the download so it shows offline. */
     var thumbFile by mutableStateOf<String?>(null)
         internal set
+    /** content:// URI of the published copy (MediaStore/SAF), if published. */
+    var publishedUri by mutableStateOf<String?>(null)
+        internal set
 
     val progress: Float
         get() = when {
@@ -290,8 +296,9 @@ class DownloadTask(
         }
 
     val file: File get() = Downloads.fileFor(fileName)
-    val localUri: String get() = Uri.fromFile(file).toString()
-    val played: Boolean get() = status == DownloadStatus.Complete && file.exists()
+    val localUri: String get() = publishedUri ?: Uri.fromFile(file).toString()
+    val played: Boolean
+        get() = status == DownloadStatus.Complete && (publishedUri != null || file.exists())
 }
 
 
@@ -316,6 +323,18 @@ data class DownloadOption(
 
 
 
+
+/** Next mux buffer capacity: at least [needed], doubling, capped 64 MB. */
+internal fun muxBufferCapacity(current: Int, needed: Long): Int {
+    if (needed <= current) return current
+    var cap = maxOf(current, 64 * 1024).toLong()
+    while (cap < needed && cap < 64L * 1024 * 1024) cap *= 2
+    return cap.coerceAtMost(64L * 1024 * 1024).toInt()
+}
+
+/** Reorder window bound: frame count AND bytes (one sample always allowed). */
+internal fun reorderWindowFull(count: Int, bytes: Long): Boolean =
+    count > 24 || (count > 0 && bytes >= 32L * 1024 * 1024)
 
 object Downloads {
     private const val MAX_ACTIVE = 2
@@ -403,37 +422,94 @@ object Downloads {
     private val lastReport = ConcurrentHashMap<String, Long>()
 
     private const val KEY_CUSTOM_DIR = "custom_download_dir"
+    private const val KEY_CUSTOM_TREE = "custom_download_tree_uri"
+    private const val KEY_PUBLISH_MUSIC = "publish_downloads_to_music"
 
     val currentDownloadDir: File get() = if (::dir.isInitialized) dir else defaultDownloadDir()
 
+    /** Legacy public folder (pre-scoped-storage builds wrote here via File). */
     fun defaultDownloadDir(): File {
         val pubDownloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
         val dir = File(pubDownloads, "Tubo Downloads")
-        // One-time migration from the pre-rename folder, keeping files.
         val legacy = File(pubDownloads, "YTXTube Downloads")
-        if (!dir.exists() && legacy.isDirectory) {
-            runCatching { legacy.renameTo(dir) }
-        }
         return if (dir.exists() || !legacy.exists()) dir else legacy
+    }
+
+    /**
+     * Work/final staging lives in app-private storage: with scoped
+     * storage (targetSdk 36, no WRITE_EXTERNAL_STORAGE) plain File
+     * writes to public Downloads or a SAF-picked folder are not
+     * guaranteed. Completed files are published via MediaStore/SAF
+     * (see publishCompleted); the private copy is then removed.
+     */
+    private fun privateDownloadDir(context: Context): File {
+        val base = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+            ?: File(context.filesDir, "downloads")
+        return File(base, "Tubo Downloads")
+    }
+
+    /** Human label of where completed downloads are published. */
+    fun publishTargetLabel(): String {
+        if (!::prefs.isInitialized) return "Downloads/Tubo Downloads"
+        prefs.getString(KEY_CUSTOM_TREE, null)?.let { tree ->
+            val docId = runCatching { DocumentsContract.getTreeDocumentId(Uri.parse(tree)) }.getOrNull()
+            return docId?.substringAfter(':', docId)?.ifBlank { null } ?: "Selected folder"
+        }
+        return if (prefs.getBoolean(KEY_PUBLISH_MUSIC, false)) "Music/Tubo" else "Downloads/Tubo Downloads"
     }
 
     fun init(context: Context) {
         if (initialized) return
         appContext = context.applicationContext
         prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val customPath = prefs.getString(KEY_CUSTOM_DIR, null)
-        val targetDir = if (!customPath.isNullOrBlank()) {
-            File(customPath)
-        } else {
-            defaultDownloadDir()
-        }
-        dir = targetDir.apply { runCatching { mkdirs() } }
-        // Only accept work (and persist) once restore has finished, so an
-        // early enqueue can't interleave with the restore scan.
+        dir = privateDownloadDir(context).apply { runCatching { mkdirs() } }
+        migrateLegacyDownloads()
         val restored = restore()
         initialized = true
         if (restored) persist()
         if (seenForeground) onAppForeground()
+    }
+
+    /**
+     * One-time move of downloads/work files written by older builds to
+     * the public/custom folder into private staging, so existing tasks
+     * keep playing/resuming. Only names this app writes are touched.
+     */
+    private fun migrateLegacyDownloads() {
+        val candidates = listOfNotNull(
+            prefs.getString(KEY_CUSTOM_DIR, null)?.takeIf { it.isNotBlank() }?.let { File(it) },
+            defaultDownloadDir(),
+        ).distinctBy { runCatching { it.canonicalPath }.getOrDefault(it.path) }
+        for (old in candidates) {
+            if (!old.isDirectory) continue
+            if (runCatching { old.canonicalPath == dir.canonicalPath }.getOrDefault(false)) continue
+            runCatching {
+                old.listFiles()?.forEach { f ->
+                    if (!f.isFile) return@forEach
+                    val owned = parseDownloadFileName(f.name) != null ||
+                        f.name.endsWith(".part") || f.name.endsWith(".chunks") ||
+                        f.name.endsWith(".chunks.tmp")
+                    if (!owned) return@forEach
+                    val dest = File(dir, f.name)
+                    if (dest.exists()) return@forEach
+                    if (!f.renameTo(dest)) {
+                        runCatching { f.copyTo(dest); f.delete() }
+                    }
+                }
+                val oldThumbs = File(old, "thumbs")
+                if (oldThumbs.isDirectory) {
+                    val newThumbs = File(dir, "thumbs").apply { mkdirs() }
+                    oldThumbs.listFiles()?.forEach { f ->
+                        if (f.isFile && f.name.endsWith(".jpg")) {
+                            val dest = File(newThumbs, f.name)
+                            if (!dest.exists() && !f.renameTo(dest)) {
+                                runCatching { f.copyTo(dest); f.delete() }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /**
@@ -507,25 +583,41 @@ object Downloads {
         }
     }
 
-    fun setCustomDownloadDir(newDir: File): Boolean {
-        // Task files are referenced by name relative to the current
-        // folder, so switching with ANY task present (complete, paused
-        // or active) would orphan its file/parts in the old folder and
-        // point the task at a same-named file in the new one. Refuse
-        // until the download list is empty; Settings surfaces why.
+    /**
+     * Publish completed downloads into the SAF tree the user picked.
+     * Refused while tasks exist (their published copies live in the old
+     * target); Settings surfaces why.
+     */
+    fun setCustomTreeUri(treeUri: String): Boolean {
         if (!initialized || tasks.isNotEmpty() || jobs.isNotEmpty()) return false
-        runCatching { newDir.mkdirs() }
-        if (!newDir.isDirectory || !newDir.canWrite()) return false
-        dir = newDir
-        prefs.edit().putString(KEY_CUSTOM_DIR, newDir.absolutePath).apply()
+        val uri = runCatching { Uri.parse(treeUri) }.getOrNull() ?: return false
+        if (uri.scheme != "content") return false
+        prefs.edit()
+            .putString(KEY_CUSTOM_TREE, treeUri)
+            .remove(KEY_CUSTOM_DIR)
+            .putBoolean(KEY_PUBLISH_MUSIC, false)
+            .apply()
+        return true
+    }
+
+    /** Publish completed downloads to Music/Tubo instead of Downloads. */
+    fun setPublishToMusic(): Boolean {
+        if (!initialized || tasks.isNotEmpty() || jobs.isNotEmpty()) return false
+        prefs.edit()
+            .remove(KEY_CUSTOM_TREE)
+            .remove(KEY_CUSTOM_DIR)
+            .putBoolean(KEY_PUBLISH_MUSIC, true)
+            .apply()
         return true
     }
 
     fun resetToDefaultDownloadDir(): Boolean {
         if (!initialized || tasks.isNotEmpty() || jobs.isNotEmpty()) return false
-        val def = defaultDownloadDir().apply { runCatching { mkdirs() } }
-        dir = def
-        prefs.edit().remove(KEY_CUSTOM_DIR).apply()
+        prefs.edit()
+            .remove(KEY_CUSTOM_TREE)
+            .remove(KEY_CUSTOM_DIR)
+            .putBoolean(KEY_PUBLISH_MUSIC, false)
+            .apply()
         return true
     }
 
@@ -743,6 +835,7 @@ object Downloads {
 
     private fun deleteTaskFiles(task: DownloadTask) {
         deleteWork(task)
+        deletePublished(task)
         runCatching { task.file.delete() }
         // Thumbnail is named by video id and may be shared by another
         // height of the same video; only delete when unreferenced.
@@ -783,6 +876,7 @@ object Downloads {
     fun clearAll() {
         if (!initialized) return
         val snapshot = tasks.toList()
+        snapshot.forEach { deletePublished(it) }
         val knownFiles = knownFileNames(snapshot)
         val knownThumbs = knownThumbNames(snapshot)
         // Cancel every registered job, including jobs of tasks removed
@@ -899,6 +993,140 @@ object Downloads {
         }
     }
 
+
+    private fun mimeFor(task: DownloadTask): String = when {
+        task.height == 0 -> "audio/mp4"
+        task.container == "webm" -> "video/webm"
+        else -> "video/mp4"
+    }
+
+    /** Integrity gate: completed file must expose readable tracks. */
+    internal fun verifyDownloadTracks(file: File, expectVideo: Boolean): Boolean {
+        if (!file.exists() || file.length() <= 0L) return false
+        val ex = MediaExtractor()
+        return try {
+            ex.setDataSource(file.absolutePath)
+            var audio = false
+            var video = false
+            for (i in 0 until ex.trackCount) {
+                val mime = ex.getTrackFormat(i).getString(AndroidMediaFormat.KEY_MIME).orEmpty()
+                if (mime.startsWith("audio/")) audio = true
+                if (mime.startsWith("video/")) video = true
+            }
+            audio && (!expectVideo || video)
+        } catch (_: Throwable) {
+            false
+        } finally {
+            runCatching { ex.release() }
+        }
+    }
+
+    /**
+     * Publish a completed private file to the user's target:
+     * SAF tree if picked, else MediaStore (API 29+), else the public
+     * Downloads folder when writable (API < 29). On success the
+     * private copy is removed and [DownloadTask.publishedUri] set.
+     * Failure keeps the private copy: the download still plays.
+     */
+    private fun publishCompleted(task: DownloadTask) {
+        val ctx = appContext ?: return
+        val src = task.file
+        if (!src.exists() || src.length() <= 0L) return
+        if (!verifyDownloadTracks(src, expectVideo = task.height > 0)) {
+            throw IOException("Downloaded file is unreadable")
+        }
+        val published = runCatching { publishCopy(ctx, task, src) }.getOrNull()
+        if (published != null) {
+            task.publishedUri = published
+            runCatching { src.delete() }
+        } else {
+            Log.w(TAG, "publish failed for ${task.key}; keeping private copy")
+        }
+    }
+
+    private fun publishCopy(ctx: Context, task: DownloadTask, src: File): String? {
+        val resolver = ctx.contentResolver
+        val tree = prefs.getString(KEY_CUSTOM_TREE, null)
+        if (!tree.isNullOrBlank()) {
+            val treeUri = Uri.parse(tree)
+            val parentDoc = DocumentsContract.buildDocumentUriUsingTree(
+                treeUri, DocumentsContract.getTreeDocumentId(treeUri),
+            )
+            val docUri = DocumentsContract.createDocument(
+                resolver, parentDoc, mimeFor(task), task.fileName,
+            ) ?: return null
+            val ok = runCatching {
+                resolver.openOutputStream(docUri)?.use { out ->
+                    src.inputStream().buffered().use { it.copyTo(out) }
+                } ?: error("no stream")
+                true
+            }.getOrDefault(false)
+            if (!ok) {
+                runCatching { DocumentsContract.deleteDocument(resolver, docUri) }
+                return null
+            }
+            return docUri.toString()
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val toMusic = prefs.getBoolean(KEY_PUBLISH_MUSIC, false)
+            val collection = if (toMusic) {
+                MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            } else {
+                MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            }
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, task.fileName)
+                put(MediaStore.MediaColumns.MIME_TYPE, mimeFor(task))
+                put(
+                    MediaStore.MediaColumns.RELATIVE_PATH,
+                    if (toMusic) Environment.DIRECTORY_MUSIC + "/Tubo"
+                    else Environment.DIRECTORY_DOWNLOADS + "/Tubo Downloads",
+                )
+                put(MediaStore.MediaColumns.IS_PENDING, 1)
+            }
+            val uri = resolver.insert(collection, values) ?: return null
+            val ok = runCatching {
+                resolver.openOutputStream(uri)?.use { out ->
+                    src.inputStream().buffered().use { it.copyTo(out) }
+                } ?: error("no stream")
+                values.clear()
+                values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+                resolver.update(uri, values, null, null)
+                true
+            }.getOrDefault(false)
+            if (!ok) {
+                runCatching { resolver.delete(uri, null, null) }
+                return null
+            }
+            return uri.toString()
+        }
+        // API < 29: public folder copy when writable; private otherwise.
+        val pub = if (prefs.getBoolean(KEY_PUBLISH_MUSIC, false)) {
+            File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC), "Tubo")
+        } else {
+            defaultDownloadDir()
+        }
+        runCatching { pub.mkdirs() }
+        if (!pub.isDirectory || !pub.canWrite()) return null
+        val dest = File(pub, task.fileName)
+        src.copyTo(dest, overwrite = true)
+        return Uri.fromFile(dest).toString()
+    }
+
+    private fun deletePublished(task: DownloadTask) {
+        val uri = task.publishedUri ?: return
+        val ctx = appContext ?: return
+        runCatching {
+            val parsed = Uri.parse(uri)
+            if (parsed.scheme == "content") {
+                ctx.contentResolver.delete(parsed, null, null)
+            } else if (parsed.scheme == "file") {
+                parsed.path?.let { File(it).delete() }
+            }
+        }
+        task.publishedUri = null
+    }
+
     private suspend fun runDownload(task: DownloadTask) {
         task.status = DownloadStatus.Downloading
         StreamCache.invalidate(task.videoId)
@@ -924,7 +1152,9 @@ object Downloads {
             File(work.path + ".chunks").delete()
             task.total = target.length()
             task.downloaded = task.total
+            publishCompleted(task)
             task.status = DownloadStatus.Complete
+            persist()
             return
         }
 
@@ -1033,10 +1263,11 @@ object Downloads {
         // Pause/remove during processing cancels the job; never flip a
         // paused/removed task to Complete after the mux returns.
         currentCoroutineContext().ensureActive()
+        publishCompleted(task)
         task.error = null
         task.status = DownloadStatus.Complete
         persist()
-        Log.i(TAG, "download ${task.key} complete: ${task.file.length()} bytes")
+        Log.i(TAG, "download ${task.key} complete: ${task.total} bytes")
     }
 
     private fun report(task: DownloadTask, done: Long) {
@@ -1653,8 +1884,18 @@ object Downloads {
             val aOut = m.addTrack(audioEx.getTrackFormat(aTrack))
             m.start()
 
-            val vBuffer = ByteBuffer.allocateDirect(4 * 1024 * 1024)
-            val aBuffer = ByteBuffer.allocateDirect(4 * 1024 * 1024)
+            // Growable: 4K HDR keyframes can exceed any fixed buffer;
+            // readSampleData truncates/throws when the sample is larger.
+            var vBuffer = ByteBuffer.allocateDirect(1024 * 1024)
+            var aBuffer = ByteBuffer.allocateDirect(256 * 1024)
+            fun ensureVideoCapacity(needed: Long) {
+                val cap = muxBufferCapacity(vBuffer.capacity(), needed)
+                if (cap > vBuffer.capacity()) vBuffer = ByteBuffer.allocateDirect(cap)
+            }
+            fun ensureAudioCapacity(needed: Long) {
+                val cap = muxBufferCapacity(aBuffer.capacity(), needed)
+                if (cap > aBuffer.capacity()) aBuffer = ByteBuffer.allocateDirect(cap)
+            }
             val info = MediaCodec.BufferInfo()
 
             // Video samples arrive in DECODE order. With B-frames their
@@ -1665,9 +1906,13 @@ object Downloads {
             // small reorder window and emit video samples in true timestamp
             // order; the muxed file then keeps the original timing exactly.
             val reorder = java.util.PriorityQueue<MuxSample>(compareBy { it.pts })
+            var reorderBytes = 0L
             var videoEof = false
             fun fillVideo() {
-                while (!videoEof && reorder.size <= 24) {
+                // Byte-bounded window (not frame count alone): 24 huge
+                // 4K samples must not pin unbounded RAM.
+                while (!videoEof && !reorderWindowFull(reorder.size, reorderBytes)) {
+                    ensureVideoCapacity(videoEx.sampleSize)
                     val size = videoEx.readSampleData(vBuffer, 0)
                     if (size < 0) {
                         videoEof = true
@@ -1679,10 +1924,12 @@ object Downloads {
                     dup.limit(size)
                     dup.get(data)
                     reorder.add(MuxSample(data, videoEx.sampleTime, videoEx.sampleFlags))
+                    reorderBytes += size
                     videoEx.advance()
                 }
             }
             fillVideo()
+            ensureAudioCapacity(audioEx.sampleSize)
             var aSize = audioEx.readSampleData(aBuffer, 0)
             val base = when {
                 reorder.isNotEmpty() && aSize >= 0 -> min(reorder.peek()!!.pts, audioEx.sampleTime)
@@ -1692,25 +1939,27 @@ object Downloads {
             }
 
             var lastATime = -1L
-            var vCur: MuxSample? = reorder.poll()
+            var vCur: MuxSample? = reorder.poll()?.also { reorderBytes -= it.data.size }
             while (vCur != null || aSize >= 0) {
                 if (job?.isActive == false) throw CancellationException("Muxing cancelled")
                 val vTime = vCur?.pts ?: Long.MAX_VALUE
                 val aTime = if (aSize >= 0) audioEx.sampleTime else Long.MAX_VALUE
                 if (vTime <= aTime) {
                     val s = vCur!!
+                    ensureVideoCapacity(s.data.size.toLong())
                     vBuffer.clear()
                     vBuffer.put(s.data)
                     info.set(0, s.data.size, (s.pts - base).coerceAtLeast(0L), s.flags)
                     m.writeSampleData(vOut, vBuffer, info)
                     fillVideo()
-                    vCur = reorder.poll()
+                    vCur = reorder.poll()?.also { reorderBytes -= it.data.size }
                 } else {
                     val pts = (aTime - base).coerceAtLeast(lastATime + 1)
                     lastATime = pts
                     info.set(0, aSize, pts, audioEx.sampleFlags)
                     m.writeSampleData(aOut, aBuffer, info)
                     audioEx.advance()
+                    ensureAudioCapacity(audioEx.sampleSize)
                     aSize = audioEx.readSampleData(aBuffer, 0)
                 }
             }
@@ -1789,7 +2038,8 @@ object Downloads {
                         .put("hdr", task.hdr)
                         .put("downloaded", task.downloaded)
                         .put("total", task.total)
-                        .put("status", task.status.name),
+                        .put("status", task.status.name)
+                        .put("publishedUri", task.publishedUri ?: JSONObject.NULL),
                 )
             }
             prefs.edit().putString(PERSIST_KEY, array.toString()).apply()
@@ -1849,12 +2099,14 @@ object Downloads {
                     total = total,
                     status = if (status == DownloadStatus.Complete) status else DownloadStatus.Paused,
                 )
+                task.publishedUri = json.optString("publishedUri")
+                    .takeIf { it.startsWith("content://") || it.startsWith("file://") }
                 task.thumbFile = json.optString("thumbFile")
                     .takeIf {
                         it.isNotBlank() && it != "null" && File(it).exists() &&
                             File(it).canonicalPath.startsWith(dir.canonicalPath + File.separator)
                     }
-                if (status == DownloadStatus.Complete && !task.file.exists()) continue
+                if (status == DownloadStatus.Complete && !task.file.exists() && task.publishedUri == null) continue
                 tasks.add(task)
             }
         }.onFailure {

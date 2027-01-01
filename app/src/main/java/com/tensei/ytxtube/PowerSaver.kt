@@ -33,6 +33,10 @@ object PowerSaver {
     var active by mutableStateOf(false)
         private set
 
+    /** Severe+ thermal status: prefetch stops entirely (see Shorts). */
+    var thermalSevere by mutableStateOf(false)
+        private set
+
     fun init(context: Context) {
         if (appContext != null) return
         val ctx = context.applicationContext
@@ -59,11 +63,13 @@ object PowerSaver {
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val power = ctx.getSystemService(PowerManager::class.java)
-            thermalElevated = (power?.currentThermalStatus ?: PowerManager.THERMAL_STATUS_NONE) >=
-                PowerManager.THERMAL_STATUS_MODERATE
+            val initial = power?.currentThermalStatus ?: PowerManager.THERMAL_STATUS_NONE
+            thermalElevated = initial >= PowerManager.THERMAL_STATUS_MODERATE
+            thermalSevere = initial >= PowerManager.THERMAL_STATUS_SEVERE
             runCatching {
                 power?.addThermalStatusListener(ContextCompat.getMainExecutor(ctx)) { status ->
                     thermalElevated = status >= PowerManager.THERMAL_STATUS_MODERATE
+                    thermalSevere = status >= PowerManager.THERMAL_STATUS_SEVERE
                     recompute()
                 }
             }

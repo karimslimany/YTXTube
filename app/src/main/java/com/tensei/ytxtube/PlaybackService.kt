@@ -328,7 +328,7 @@ class PlaybackService : MediaLibraryService() {
             mediaItems.map { item ->
                 // Local URIs are accepted from this app only.
                 val local = if (!ownApp) null else {
-                    item.requestMetadata.mediaUri?.takeIf { it.scheme == "file" }
+                    item.requestMetadata.mediaUri?.takeIf { it.scheme == "file" || it.scheme == "content" }
                         ?: item.mediaMetadata.extras?.getString("local_uri")?.let(Uri::parse)
                 }
                 if (local != null) {
@@ -447,7 +447,8 @@ private class StreamRecoverer(
         }
         val item = player.currentMediaItem ?: return
 
-        if (item.localConfiguration?.uri?.scheme == "file") return
+        if (item.localConfiguration?.uri?.scheme == "file" ||
+            item.localConfiguration?.uri?.scheme == "content") return
         val id = item.mediaId
         val position = player.currentPosition
         if (id != lastId || position >= lastPositionMs + PROGRESS_MS) attempts = 0
@@ -696,6 +697,13 @@ private class YouTubeMediaSourceFactory(context: Context) : MediaSource.Factory 
         context,
         OkHttpDataSource.Factory(Net.mediaClient).setUserAgent(Net.MEDIA_USER_AGENT),
     )
+    // VOD through the shared MediaCache (stable id+itag keys, LRU cap):
+    // re-opening a video replays from disk. Live HLS and local files
+    // stay on the plain factory — caching live segments is wasteful
+    // and local files need no cache.
+    private val cachedDataSourceFactory: DataSource.Factory by lazy {
+        MediaCache.dataSourceFactory(context)
+    }
     private val fallback = DefaultMediaSourceFactory(dataSourceFactory)
 
     override fun setDrmSessionManagerProvider(provider: DrmSessionManagerProvider): MediaSource.Factory =
@@ -711,7 +719,8 @@ private class YouTubeMediaSourceFactory(context: Context) : MediaSource.Factory 
 
     private fun buildSource(mediaItem: MediaItem): MediaSource {
 
-        if (mediaItem.localConfiguration?.uri?.scheme == "file") {
+        if (mediaItem.localConfiguration?.uri?.scheme == "file" ||
+            mediaItem.localConfiguration?.uri?.scheme == "content") {
             return fallback.createMediaSource(mediaItem)
         }
         val info = StreamCache.get(mediaItem.mediaId) ?: return fallback.createMediaSource(mediaItem)
@@ -815,7 +824,7 @@ private class YouTubeMediaSourceFactory(context: Context) : MediaSource.Factory 
             C.TIME_UNSET, C.TIME_UNSET, C.TIME_UNSET, C.TIME_UNSET, null, null, null, null,
             listOf(Period("0", 0, listOf(AdaptationSet(0, C.TRACK_TYPE_VIDEO, representations, emptyList(), emptyList(), emptyList())))),
         )
-        return DashMediaSource.Factory(dataSourceFactory).createMediaSource(manifest, mediaItem)
+        return DashMediaSource.Factory(cachedDataSourceFactory).createMediaSource(manifest, mediaItem)
     }
 
     private fun source(stream: Stream, durationSec: Long, mediaItem: MediaItem): MediaSource {
@@ -825,12 +834,12 @@ private class YouTubeMediaSourceFactory(context: Context) : MediaSource.Factory 
             val dash = runCatching {
                 val xml = YoutubeProgressiveDashManifestCreator.fromProgressiveStreamingUrl(url, itag, durationSec)
                 val manifest = DashManifestParser().parse(Uri.parse(url), ByteArrayInputStream(xml.toByteArray()))
-                DashMediaSource.Factory(dataSourceFactory).createMediaSource(manifest, mediaItem)
+                DashMediaSource.Factory(cachedDataSourceFactory).createMediaSource(manifest, mediaItem)
             }.getOrNull()
             if (dash != null) return dash
         }
 
-        return ProgressiveMediaSource.Factory(dataSourceFactory)
+        return ProgressiveMediaSource.Factory(cachedDataSourceFactory)
             .createMediaSource(mediaItem.buildUpon().setUri(url).build())
     }
 }

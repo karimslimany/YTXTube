@@ -39,6 +39,18 @@ class YTXTubeApplication : Application(), ImageLoaderFactory {
     companion object {
         lateinit var appContext: Context
             private set
+
+        @Volatile
+        private var poToken: PoTokenGenerator? = null
+        @Volatile
+        private var poTokenPrewarmed = false
+
+        /** One-time background prewarm, deferred until first browse/play intent. */
+        fun prewarmPoToken() {
+            if (poTokenPrewarmed) return
+            poTokenPrewarmed = true
+            poToken?.initialize()
+        }
     }
 
     override fun onCreate() {
@@ -53,8 +65,11 @@ class YTXTubeApplication : Application(), ImageLoaderFactory {
         NewPipe.init(NewPipeDownloader.instance)
 
 
+        // Lazy PoToken: no WebView/BotGuard work at cold start. The
+        // provider mints on first extraction; prewarmPoToken() is
+        // called once browsing actually starts (StreamCache prefetch).
         val poTokenGenerator = PoTokenGenerator()
-        poTokenGenerator.initialize()
+        poToken = poTokenGenerator
         YoutubeStreamExtractor.setPoTokenProvider(YtxPoTokenProvider(poTokenGenerator))
 
 

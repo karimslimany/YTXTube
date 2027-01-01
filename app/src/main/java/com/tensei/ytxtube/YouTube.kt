@@ -820,6 +820,9 @@ object StreamCache {
     }
 
     fun prefetchAll(ids: Iterable<String>) {
+        // First browse intent: warm PoToken in the background instead
+        // of paying WebView setup at every cold start.
+        YTXTubeApplication.prewarmPoToken()
         ids.forEach(::prefetch)
     }
 }
