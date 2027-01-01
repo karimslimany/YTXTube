@@ -129,7 +129,7 @@ dependencies {
     val composeBom = platform("androidx.compose:compose-bom:2026.09.00")
     val media3 = "1.10.1"
 
-    # No java.nio.file usage in sources; base desugar covers java.time on API 24+.
+    // No java.nio.file usage in sources; base desugar covers java.time on API 24+.
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
 
     implementation(composeBom)
