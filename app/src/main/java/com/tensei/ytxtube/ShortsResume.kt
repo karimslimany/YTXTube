@@ -138,3 +138,17 @@ object ShortsResume {
         return decision
     }
 }
+
+/**
+ * Seek target when rebuilding a Short after a playback error: resume at
+ * the pre-error position, unless it is unknown/negative or so close to
+ * the end that resuming there would instantly end (or loop) — then 0.
+ * Lives here (pure file) so unit tests don't initialise ShortsScreenKt,
+ * whose top-level Brush scrims touch Android graphics stubs.
+ */
+internal fun shortsRecoverySeekMs(positionMs: Long, durationMs: Long): Long = when {
+    positionMs <= 0L -> 0L
+    durationMs > 0L && positionMs >= durationMs - 1_000L -> 0L
+    else -> positionMs
+}
+

@@ -2186,17 +2186,6 @@ private class ShortsPreloader(context: Context) {
     }
 }
 
-/**
- * Seek target when rebuilding a Short after a playback error: resume at
- * the pre-error position, unless it is unknown/negative or so close to
- * the end that resuming there would instantly end (or loop) — then 0.
- */
-internal fun shortsRecoverySeekMs(positionMs: Long, durationMs: Long): Long = when {
-    positionMs <= 0L -> 0L
-    durationMs > 0L && positionMs >= durationMs - 1_000L -> 0L
-    else -> positionMs
-}
-
 @OptIn(UnstableApi::class)
 private fun createStreamSource(context: Context, stream: Stream, mediaId: String): MediaSource {
     val url = stream.content
