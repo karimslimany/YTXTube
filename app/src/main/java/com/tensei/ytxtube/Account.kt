@@ -144,10 +144,6 @@ data class VideoAccountState(
     val subscribed: Boolean?,
     val channelId: String?,
     val hype: HypeOffer? = null,
-    /** Temporary Hype diagnostic (2.3.6.106): per-context search summary
-     *  shown once per video when signed in but no Hype was offered.
-     *  Menu titles + hype node key names only — no tokens/params/ids. */
-    val hypeDiag: String? = null,
 )
 
 /**
@@ -1103,7 +1099,7 @@ private fun hypeCommandApiUrl(o: JSONObject): Pair<String, Boolean>? {
  * button), and a bare serviceEndpoint carrying a known endpoint
  * object (feedback/browse/like/performCommentAction) whose path is
  * an established InnerTube convention. Unknown endpoint objects are
- * never given an invented path; the diagnostic names their keys.
+ * never given an invented path.
  */
 private fun hypeDirectCommand(obj: JSONObject, allowPanel: Boolean = false): HypeOption? {
     var found: HypeOption? = null
@@ -1315,71 +1311,6 @@ internal fun hypePanelOptions(
         hypeish.isNotEmpty() -> hypeish
         candidates.size == 1 -> candidates
         else -> emptyList()
-    }
-}
-
-/**
- * Temporary diagnostic (2.3.6.106): summarize what one /next response
- * carried for Hype — points presence, overflow-menu item titles, and
- * the key names of any hype-ish node the parser saw (so a rejected
- * shape is visible). Titles and key names only: never tokens, params,
- * cookies, or ids.
- */
-internal fun hypeDiagSummary(client: String, next: JSONObject): String {
-    var points = false
-    val menuTitles = mutableListOf<String>()
-    val hypeNodes = mutableListOf<String>()
-    fun visit(o: JSONObject, inMenu: Boolean) {
-        val labels = hypeLabelsOf(o)
-        val keys = mutableListOf<String>().also { ks -> val it = o.keys(); while (it.hasNext()) ks += it.next() }
-        if ("hypePointsEntity" in keys) points = true
-        val hypeKeys = keys.filter { it.contains("hype", ignoreCase = true) && it != "hypePointsEntity" }
-        val labelHype = labels.any {
-            it.length <= 48 && (HYPE_WORD.containsMatchIn(it) ||
-                it.contains("Boost this rising creator", ignoreCase = true))
-        }
-        if ((hypeKeys.isNotEmpty() || labelHype) && hypeNodes.size < 3) {
-            val epKeys = keys.filter { it.endsWith("Endpoint") || it == "commandMetadata" }
-            val shown = (hypeKeys + epKeys).distinct().take(6).toMutableList()
-            // One level deeper into the command carrier (key names and
-            // apiUrl path only — never params/tokens/ids): 2.3.6.107
-            // diag proved WEB offers Hype under serviceEndpoint but
-            // not what sits inside it.
-            for (carrier in listOf("serviceEndpoint", "command", "endpoint", "onTap")) {
-                val inner = o.optJSONObject(carrier) ?: continue
-                val innerKeys = mutableListOf<String>()
-                val ik = inner.keys()
-                while (ik.hasNext()) innerKeys += ik.next()
-                val api = hypeCommandApiUrl(inner)?.first?.let(::hypeApiPath)
-                shown += carrier + "{" + innerKeys.take(6).joinToString(",") +
-                    (api?.let { ",api:$it" } ?: "") + "}"
-                break
-            }
-            val entry = shown.joinToString(",").ifBlank { "label-only" }
-            if (entry !in hypeNodes) hypeNodes += entry
-        }
-        if (inMenu) {
-            labels.firstOrNull { it.length in 2..24 && it.none { c -> c.isDigit() } }?.let { t ->
-                if (t !in menuTitles && menuTitles.size < 8) menuTitles += t
-            }
-        }
-        for (k in keys) {
-            val childMenu = inMenu || k.contains("menu", ignoreCase = true) ||
-                k == "listItemViewModel" || k == "menuServiceItemRenderer"
-            when (val v = o.opt(k)) {
-                is JSONObject -> visit(v, childMenu)
-                is JSONArray -> for (i in 0 until v.length()) {
-                    v.optJSONObject(i)?.let { visit(it, childMenu) }
-                }
-            }
-        }
-    }
-    visit(next, false)
-    return buildString {
-        append(client).append(':')
-        if (points) append("points,")
-        append("menu[").append(menuTitles.joinToString(",").ifBlank { "-" }).append(']')
-        append(",hypeKeys[").append(hypeNodes.joinToString(";").ifBlank { "-" }).append(']')
     }
 }
 
@@ -2835,51 +2766,16 @@ object InnerTube {
                     ?.optString("browseId")?.takeIf { it.startsWith("UC") }?.let { if (channelId == null) channelId = it }
             }
         }
-        // Hype lives in the official app's overflow menu (device-verified
-        // 2027-01-01). 2.3.6.104 searched only WEB primary-info menu;
-        // 2.3.6.105 searched whole WEB /next + one ANDROID fallback whose
-        // failure was swallowed silently — still no button on an eligible
-        // video. Now hunt ANDROID -> (ANDROID without brand identity,
-        // which excludes Hype) -> MWEB -> IOS, and record a temporary
-        // diagnostic summary per context when nothing is offered.
-        val diag = mutableListOf(hypeDiagSummary("WEB", next))
-        var hype = parseHypeOffer(next)
-        if (hype == null) {
-            // Bounded hunt: corrected app-client headers first, then
-            // drop the SAPISIDHASH Authorization (app clients use OAuth
-            // officially; web auth may be what 400s), then anonymous,
-            // then MWEB, then IOS the same way. Stop at first offer.
-            val attempts = mutableListOf<Pair<HypeClient, PostIdentityMode>>()
-            attempts += hypeClients[0] to PostIdentityMode.Active
-            if (Account.activePageId != null) {
-                attempts += hypeClients[0] to PostIdentityMode.None
-            }
-            attempts += hypeClients[1] to PostIdentityMode.Active
-            attempts += hypeClients[2] to PostIdentityMode.Active
-            attempts += hypeClients[3] to PostIdentityMode.Active
-            attempts += hypeClients[4] to PostIdentityMode.Active
-            attempts += hypeClients[5] to PostIdentityMode.Active
-            for ((client, identity) in attempts) {
-                val label = if (identity == PostIdentityMode.None) "${client.label}-noid" else client.label
-                val resp = runCatching {
-                    postHypeClient("next", hypeNextBody(videoId), client, identity)
-                }.onFailure { e ->
-                    val msg = e.message.orEmpty()
-                    val code = Regex("\\b(400|401|403|404|429)\\b").find(msg)?.value
-                    val status = Regex("\\b[A-Z][A-Z_]{3,}\\b").find(msg)?.value
-                    diag += "$label:${code ?: e.javaClass.simpleName}" +
-                        (status?.let { "/$it" } ?: "")
-                }.getOrNull() ?: continue
-                diag += hypeDiagSummary(label, resp)
-                hype = parseHypeOffer(resp, clientName = client.name, authMode = client.authMode)
-                if (hype != null) break
-            }
-        }
-        val hypeDiag = if (hype == null) {
-            ("Hype diag id:" + if (Account.activePageId != null) "on " else "off " +
-                diag.joinToString(" ")).take(900)
-        } else null
-        VideoAccountState(like, subscribed, channelId, hype = hype, hypeDiag = hypeDiag)
+        // Hype is offered in the signed-in WEB /next overflow menu
+        // (device-verified 2027-01-01, 2.3.6.108: button appears and
+        // works on eligible videos). The temporary diagnostic hunt
+        // across ANDROID/MWEB/IOS contexts never found an offer there
+        // and cost up to seven extra /next requests on every
+        // ineligible video, so it was removed with the diagnostic
+        // toast (2.3.6.109): parse the WEB response already fetched
+        // above, no extra requests. No offer in the menu = no button.
+        val hype = parseHypeOffer(next)
+        VideoAccountState(like, subscribed, channelId, hype = hype)
     }
 
     /**
@@ -2936,10 +2832,7 @@ object InnerTube {
             val inner = hypePanelOptions(resp, option.clientName, authMode)
             if (inner.isEmpty()) {
                 toastOf(resp)?.let { return@withContext it }
-                throw IOException(
-                    "Hype panel opened but no send command was offered [" +
-                        hypeDiagSummary("PANEL", resp).take(300) + "]",
-                )
+                throw IOException("Hype panel opened but no send command was offered.")
             }
             val chosen = inner.firstOrNull { it.label.contains("free", ignoreCase = true) }
                 ?: inner.first()

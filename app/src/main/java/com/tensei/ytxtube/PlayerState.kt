@@ -337,15 +337,6 @@ class PlayerState(private val scope: CoroutineScope) {
 
     var actionMessage by mutableStateOf<String?>(null)
 
-    /** Temporary Hype diagnostic (2.3.6.106): shown once per video. */
-    private val hypeDiagShown = mutableSetOf<String>()
-
-    internal fun maybeShowHypeDiag(videoId: String, state: VideoAccountState) {
-        val diag = state.hypeDiag ?: return
-        if (state.hype != null) return
-        if (hypeDiagShown.add(videoId)) actionMessage = diag
-    }
-
     private var loadJob: Job? = null
 
     private var pendingStart: VideoItem? = null
@@ -476,7 +467,6 @@ class PlayerState(private val scope: CoroutineScope) {
                     .onSuccess {
                         if (current?.id == item.id) {
                             accountState = it; originalLike = it.like
-                            maybeShowHypeDiag(item.id, it)
                         }
                     }
                     .onFailure {
@@ -766,7 +756,6 @@ class PlayerState(private val scope: CoroutineScope) {
                 .onSuccess {
                     if (current?.id == item.id) {
                         accountState = it; originalLike = it.like
-                        maybeShowHypeDiag(item.id, it)
                     }
                 }
                 .onFailure { Log.w(TAG, "account state for ${item.id}", it) }

@@ -154,41 +154,6 @@ class HypeParseTest {
         assertEquals("MWEB", offer.options.single().clientName)
     }
 
-    @Test fun diagSummaryListsMenuAndHypeKeysWithoutParams() {
-        val next = JSONObject(
-            """{"contents":{"slimVideoMetadataRenderer":{"menu":{"menuRenderer":{"items":[
-              {"menuServiceItemRenderer":{"text":{"runs":[{"text":"Save"}]},
-                "serviceEndpoint":{"commandMetadata":{"webCommandMetadata":{"apiUrl":"/youtubei/v1/browse"}},
-                  "browseEndpoint":{"browseId":"SECRETID"}}}},
-              {"menuServiceItemRenderer":{"text":{"runs":[{"text":"Report"}]}}}
-            ]}}}},
-            "frameworkUpdates":{"entityBatchUpdate":{"mutations":[
-              {"payload":{"hypePointsEntity":{"compactRollToNumber":{"text":"8.5M"}}}}]}}}""",
-        )
-        val diag = hypeDiagSummary("ANDROID", next)
-        assertTrue(diag.startsWith("ANDROID:points,menu["))
-        assertTrue(diag.contains("Save"))
-        assertTrue(diag.contains("Report"))
-        assertTrue(diag.contains("hypeKeys[-]"))
-        assertTrue(!diag.contains("SECRETID"))
-        assertTrue(!diag.contains("8.5M"))
-    }
-
-    @Test fun diagSummaryShowsRejectedHypeNodeKeys() {
-        // Hype-labelled node whose command has no apiUrl: parser rejects
-        // it, diagnostic must name its endpoint key for the screenshot.
-        val next = nextWithMenu(
-            """{"items":[{"menuServiceItemRenderer":{
-              "text":{"runs":[{"text":"Hype"}]},
-              "serviceEndpoint":{"hypeEndpoint":{"params":"SECRETPARAM"}}
-            }}]}""",
-        )
-        assertNull(parseHypeOffer(next))
-        val diag = hypeDiagSummary("WEB", next)
-        assertTrue(diag.contains("hypeEndpoint"))
-        assertTrue(!diag.contains("SECRETPARAM"))
-    }
-
     @Test fun androidHeadersHaveNoWebCorsAndCarryApiFormat() {
         // Device diag 2.3.6.106: ANDROID/IOS signed-in answered 400 with
         // Origin/Referer + SAPISIDHASH; anonymous app shape answers 200.
