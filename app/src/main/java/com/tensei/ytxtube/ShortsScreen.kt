@@ -337,6 +337,15 @@ fun ShortsScreen(
     val watchTime = remember { WatchTimeReporter(exo).also(exo::addListener) }
     DisposableEffect(Unit) {
         onDispose {
+            // Resume-from-stopping-point: persist where this Short stopped.
+            exo.currentMediaItem?.mediaId?.let { id ->
+                ShortsResume.save(
+                    context, id, exo.currentPosition,
+                    exo.duration.takeIf { it > 0 } ?: 0L,
+                    isLive = feed.videos.firstOrNull { it.id == id }?.isLive == true,
+                    force = true,
+                )
+            }
             watchTime.finish()
             exo.removeListener(watchTime)
             exo.release()
@@ -393,6 +402,13 @@ fun ShortsScreen(
     LaunchedEffect(active) {
         if (!active) {
             resumeAfterOverlay = exo.playWhenReady
+            exo.currentMediaItem?.mediaId?.let { id ->
+                ShortsResume.save(
+                    context, id, exo.currentPosition,
+                    exo.duration.takeIf { it > 0 } ?: 0L,
+                    isLive = feed.videos.firstOrNull { it.id == id }?.isLive == true,
+                )
+            }
             exo.pause()
         } else if (resumeAfterOverlay) {
             resumeAfterOverlay = false
@@ -558,12 +574,23 @@ fun ShortsScreen(
     val currentId = current?.id
     LaunchedEffect(currentId) {
         if (currentId == null) return@LaunchedEffect
+        // Save where the previous Short stopped before switching away,
+        // so swiping back resumes there instead of restarting at 0.
+        exo.currentMediaItem?.mediaId?.takeIf { it != currentId }?.let { prevId ->
+            ShortsResume.save(
+                context, prevId, exo.currentPosition,
+                exo.duration.takeIf { it > 0 } ?: 0L,
+                isLive = feed.videos.firstOrNull { it.id == prevId }?.isLive == true,
+            )
+        }
+        val resumePos = if (current?.isLive == true) null
+            else ShortsResume.positionFor(context, currentId)
         SeenShorts.markSeen(context, currentId)
         loading = true
         exo.pause()
         info = null
         playError = null
-        position = 0L
+        position = resumePos ?: 0L
         duration = 0L
         liked = false
         disliked = false
@@ -614,6 +641,8 @@ fun ShortsScreen(
         val preloaded = preload.take(currentId)
         if (preloaded != null) {
             exo.setMediaSource(preloaded)
+            // Seek before prepare so the first frame is the resume point.
+            resumePos?.let { exo.seekTo(it) }
             exo.prepare()
             exo.play()
             current?.let { WatchHistory.recordShort(it) }
@@ -643,6 +672,7 @@ fun ShortsScreen(
             return@LaunchedEffect
         }
         exo.setMediaSource(source)
+        resumePos?.let { exo.seekTo(it) }
         exo.prepare()
         exo.play()
         current?.let { WatchHistory.recordShort(it) }
@@ -1113,6 +1143,10 @@ fun ShortsScreen(
                                         if (source != null) {
                                             playError = null
                                             exo.setMediaSource(source)
+                                            if (!item.isLive) {
+                                                ShortsResume.positionFor(context, retryId)
+                                                    ?.let { exo.seekTo(it) }
+                                            }
                                             exo.prepare()
                                             exo.play()
                                         } else {
