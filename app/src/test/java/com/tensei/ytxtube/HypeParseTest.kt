@@ -279,4 +279,111 @@ class HypeParseTest {
         assertEquals("ANDROID", offer!!.options.single().clientName)
         assertEquals("CookiesOnly", offer.options.single().authMode)
     }
+
+    // --- Send envelope (device 400 INVALID_ARGUMENT, 2027-01-01) ---
+
+    private fun option(
+        apiPath: String,
+        body: String,
+        endpointKey: String?,
+        panel: Boolean = false,
+    ) = HypeOption(
+        label = "Hype", apiPath = apiPath, bodyJson = body,
+        clickTracking = null, panel = panel, endpointKey = endpointKey,
+    )
+
+    @Test fun feedbackSendUsesFeedbackTokensArrayFirst() {
+        val attempts = hypeSendAttempts(
+            option("feedback", """{"feedbackToken":"tok123"}""", "feedbackEndpoint"),
+        )
+        assertEquals("feedbackTokens", attempts.first().first)
+        assertEquals(
+            "tok123",
+            attempts.first().second.getJSONArray("feedbackTokens").getString(0),
+        )
+        // Verbatim stays available after an explicit 400 rejection.
+        assertTrue(attempts.any { it.first == "verbatim" })
+    }
+
+    @Test fun performCommentActionSendUsesActionsArrayFirst() {
+        val attempts = hypeSendAttempts(
+            option(
+                "comment/perform_comment_action",
+                """{"action":"act123"}""",
+                "performCommentActionEndpoint",
+            ),
+        )
+        assertEquals("actions", attempts.first().first)
+        assertEquals("act123", attempts.first().second.getJSONArray("actions").getString(0))
+    }
+
+    @Test fun likeSendRenamesStatusParamsAndDropsStatus() {
+        val attempts = hypeSendAttempts(
+            option(
+                "like/like",
+                """{"status":"LIKE","target":{"videoId":"abc12345678"},"likeParams":"lp"}""",
+                "likeEndpoint",
+            ),
+        )
+        val first = attempts.first().second
+        assertEquals("lp", first.getString("params"))
+        assertTrue(!first.has("status") && !first.has("likeParams"))
+    }
+
+    @Test fun browsePanelSendIsVerbatimFirst() {
+        val attempts = hypeSendAttempts(
+            option(
+                "browse",
+                """{"browseId":"FEhype_panel","params":"pp"}""",
+                "browseEndpoint",
+                panel = true,
+            ),
+        )
+        assertEquals("verbatim", attempts.first().first)
+        assertEquals("FEhype_panel", attempts.first().second.getString("browseId"))
+    }
+
+    @Test fun unknownEndpointTriesVerbatimStrippedThenWrapped() {
+        val attempts = hypeSendAttempts(
+            option(
+                "hype/send",
+                """{"params":"p","modal":{"x":1},"clickTrackingParams":"ct"}""",
+                "hypeEndpoint",
+            ),
+        )
+        assertEquals(listOf("verbatim", "stripped", "wrapped"), attempts.map { it.first })
+        assertTrue(!attempts[1].second.has("modal"))
+        assertTrue(attempts[2].second.has("hypeEndpoint"))
+    }
+
+    @Test fun modalSiblingNeverCapturedAsSendBody() {
+        // A command carrying both browseEndpoint and a client-only
+        // modalEndpoint must capture the browse body, not {modal:...}.
+        val next = nextWithMenu(
+            """{"items":[{"menuServiceItemRenderer":{
+              "text":{"runs":[{"text":"Hype"}]},
+              "icon":{"iconType":"HYPE"},
+              "serviceEndpoint":{"clickTrackingParams":"ctHype",
+                "commandMetadata":{"webCommandMetadata":{"sendPost":true,"apiUrl":"/youtubei/v1/browse"}},
+                "modalEndpoint":{"modal":{"modalWithTitleAndButtonRenderer":{}}},
+                "browseEndpoint":{"browseId":"FEhype_panel","params":"pp"}}}
+            }]}""",
+        )
+        val opt = parseHypeOffer(next)!!.options.single()
+        assertEquals("browse", opt.apiPath)
+        assertEquals("browseEndpoint", opt.endpointKey)
+        assertEquals("FEhype_panel", JSONObject(opt.bodyJson).getString("browseId"))
+    }
+
+    @Test fun onlyExplicit400InvalidArgumentAllowsNextShape() {
+        assertTrue(
+            isHypeInvalidArgument(
+                java.io.IOException(
+                    "YouTube 400: 400: INVALID_ARGUMENT: Request contains an invalid argument.",
+                ),
+            ),
+        )
+        assertTrue(!isHypeInvalidArgument(java.io.IOException("YouTube returned 500")))
+        assertTrue(!isHypeInvalidArgument(java.io.IOException("timeout")))
+    }
 }

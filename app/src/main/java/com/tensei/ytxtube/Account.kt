@@ -169,6 +169,14 @@ data class HypeOption(
      *  menu DOES offer Hype, as a menuServiceItemRenderer whose
      *  serviceEndpoint the old apiUrl-only capture rejected. */
     val panel: Boolean = false,
+    /** Renderer endpoint-object key the body came from (e.g.
+     *  "feedbackEndpoint"), when known. InnerTube request bodies are
+     *  NOT always the endpoint object verbatim — feedback sends
+     *  {feedbackTokens:[...]}, performCommentAction {actions:[...]},
+     *  like renames likeParams to params — so the send needs the kind
+     *  to build the established envelope (device 400 INVALID_ARGUMENT
+     *  on Hype send, 2027-01-01). */
+    val endpointKey: String? = null,
 )
 
 /**
@@ -1101,7 +1109,7 @@ private fun hypeApiPath(apiUrl: String): String? {
 /** Paths that open a panel/page rather than performing the action. */
 private fun hypeIsPanelPath(path: String): Boolean =
     path == "browse" || path.startsWith("browse/") || path == "search" ||
-        path.startsWith("share/") || path.contains("get_panel") || path.endsWith("_panel")
+        path.startsWith("share/") || path.contains("panel")
 
 /** apiUrl from any commandMetadata flavour (web/android/...) or direct. */
 private fun hypeCommandApiUrl(o: JSONObject): Pair<String, Boolean>? {
@@ -1137,7 +1145,12 @@ private fun hypeCommandApiUrl(o: JSONObject): Pair<String, Boolean>? {
  */
 private fun hypeDirectCommand(obj: JSONObject, allowPanel: Boolean = false): HypeOption? {
     var found: HypeOption? = null
-    fun capture(path: String, body: JSONObject, clickTracking: String?) {
+    fun capture(
+        path: String,
+        body: JSONObject,
+        clickTracking: String?,
+        endpointKey: String? = null,
+    ) {
         if (found != null) return
         val panel = hypeIsPanelPath(path)
         if (panel && !allowPanel) return
@@ -1147,6 +1160,7 @@ private fun hypeDirectCommand(obj: JSONObject, allowPanel: Boolean = false): Hyp
             bodyJson = body.toString(),
             clickTracking = clickTracking,
             panel = panel,
+            endpointKey = endpointKey,
         )
     }
     fun search(o: JSONObject, depth: Int) {
@@ -1155,12 +1169,21 @@ private fun hypeDirectCommand(obj: JSONObject, allowPanel: Boolean = false): Hyp
         hypeCommandApiUrl(o)?.let { (apiUrl, sendPost) ->
             val path = hypeApiPath(apiUrl)
             if (path != null && (sendPost || hypeIsPanelPath(path))) {
+                // Pick the endpoint sibling that belongs to this apiUrl,
+                // never a client-only modalEndpoint (sending its
+                // {modal:{...}} body is a 400) and never sign-in.
+                val siblings = mutableListOf<String>()
                 val keys = o.keys()
-                while (keys.hasNext() && found == null) {
+                while (keys.hasNext()) {
                     val k = keys.next()
-                    if (k.endsWith("Endpoint") && k != "signInEndpoint") {
-                        o.optJSONObject(k)?.let { capture(path, it, ct) }
-                    }
+                    if (k.endsWith("Endpoint") && k != "signInEndpoint" &&
+                        k != "modalEndpoint" && o.optJSONObject(k) != null
+                    ) siblings += k
+                }
+                siblings.sortByDescending { hypeEndpointScore(it, path) }
+                for (k in siblings) {
+                    o.optJSONObject(k)?.let { capture(path, it, ct, k) }
+                    if (found != null) break
                 }
                 if (found == null) {
                     // apiUrl with no *Endpoint sibling: the rest of the
@@ -1186,7 +1209,7 @@ private fun hypeDirectCommand(obj: JSONObject, allowPanel: Boolean = false): Hyp
             "performCommentActionEndpoint" to "comment/perform_comment_action",
         )
         for ((key, path) in known) {
-            o.optJSONObject(key)?.let { capture(path, it, ct) }
+            o.optJSONObject(key)?.let { capture(path, it, ct, key) }
             if (found != null) return
         }
         o.optJSONObject("likeEndpoint")?.let { ep ->
@@ -1195,7 +1218,7 @@ private fun hypeDirectCommand(obj: JSONObject, allowPanel: Boolean = false): Hyp
                 "INDIFFERENT" -> "like/removelike"
                 else -> "like/like"
             }
-            capture(path, ep, ct)
+            capture(path, ep, ct, "likeEndpoint")
             if (found != null) return
         }
         val keys = o.keys()
@@ -1225,6 +1248,114 @@ private fun hypeDirectCommand(obj: JSONObject, allowPanel: Boolean = false): Hyp
     }
     if (found == null && obj.has("commandMetadata")) search(obj, 0)
     return found
+}
+
+/** How well an endpoint-object key matches an apiUrl path, for picking
+ *  the right sibling when a command carries several *Endpoint objects. */
+private fun hypeEndpointScore(key: String, path: String): Int {
+    val k = key.removeSuffix("Endpoint").lowercase()
+    val segments = path.split('/').filter { it.isNotBlank() }
+    var score = 0
+    for (seg in segments) {
+        val token = seg.replace("_", "").lowercase()
+        if (k == token) score += 4
+        else if (k.contains(token) || token.contains(k)) score += 2
+    }
+    if (key in setOf(
+            "feedbackEndpoint", "browseEndpoint", "likeEndpoint",
+            "performCommentActionEndpoint", "getPanelEndpoint",
+            "shareEndpoint", "subscribeEndpoint",
+        )
+    ) score += 1
+    return score
+}
+
+private val HYPE_CLIENT_ONLY_KEYS = setOf(
+    "modal", "popup", "openPopupAction", "showSheetCommand",
+    "confirmDialogRenderer", "dialogViewModel", "sheetViewModel",
+    "clickTrackingParams", "trackingParams", "commandMetadata",
+)
+
+/**
+ * Ordered request-body candidates for one captured Hype command.
+ *
+ * Device evidence 2027-01-01: the button appears (signed-in WEB menu
+ * serviceEndpoint captured) but tapping it answered
+ * "400: INVALID_ARGUMENT" — the envelope was malformed. Renderer
+ * endpoint objects are not universally request bodies verbatim:
+ * feedbackEndpoint{feedbackToken} must send {feedbackTokens:[token]}
+ * and performCommentActionEndpoint{action} must send {actions:[...]}
+ * (both shapes already used by post-vote in this file), likeEndpoint
+ * renames its status params to "params" and drops "status". So try
+ * the established kind transform first when the kind is known, then
+ * verbatim, then verbatim minus client-only fields, then the wrapped
+ * {endpointKey: body} form. Callers advance to the next candidate
+ * ONLY on an explicit 400 INVALID_ARGUMENT — a rejection the server
+ * did not apply — never after a timeout or a 200, so a free hype can
+ * never be spent twice by this list.
+ */
+internal fun hypeSendAttempts(option: HypeOption): List<Pair<String, JSONObject>> {
+    val body = runCatching { JSONObject(option.bodyJson) }.getOrNull() ?: JSONObject()
+    val out = LinkedHashMap<String, Pair<String, JSONObject>>()
+    fun add(label: String, candidate: JSONObject) {
+        if (candidate.length() == 0) return
+        out.putIfAbsent(candidate.toString(), label to candidate)
+    }
+    fun copyWithout(vararg drop: String): JSONObject {
+        val copy = JSONObject()
+        val keys = body.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            if (k !in drop) copy.put(k, body.opt(k))
+        }
+        return copy
+    }
+    when (option.endpointKey) {
+        "feedbackEndpoint" -> body.optString("feedbackToken").ifBlank { null }?.let { token ->
+            val transformed = copyWithout("feedbackToken")
+            transformed.put("feedbackTokens", JSONArray().put(token))
+            add("feedbackTokens", transformed)
+        }
+        "performCommentActionEndpoint" -> body.optString("action").ifBlank { null }?.let { action ->
+            val transformed = copyWithout("action")
+            transformed.put("actions", JSONArray().put(action))
+            add("actions", transformed)
+        }
+        "likeEndpoint" -> {
+            val params = when (body.optString("status")) {
+                "DISLIKE" -> body.optString("dislikeParams")
+                "INDIFFERENT" -> body.optString("removeLikeParams")
+                else -> body.optString("likeParams")
+            }.ifBlank { body.optString("params") }
+            val transformed = copyWithout(
+                "status", "likeParams", "dislikeParams", "removeLikeParams", "params",
+            )
+            if (params.isNotBlank()) transformed.put("params", params)
+            add("likeParams", transformed)
+        }
+    }
+    add("verbatim", JSONObject(body.toString()))
+    val stripped = copyWithout(*HYPE_CLIENT_ONLY_KEYS.toTypedArray())
+    add("stripped", stripped)
+    if (body.has("status")) add("noStatus", copyWithout("status"))
+    if (option.endpointKey == "signalServiceEndpoint" && body.has("actions")) {
+        add("signalActions", JSONObject().put("actions", body.opt("actions")))
+    }
+    // A browse/panel body carrying only params may be a continuation.
+    if (option.panel && body.length() == 1 && body.has("params")) {
+        add("continuation", JSONObject().put("continuation", body.opt("params")))
+    }
+    option.endpointKey?.let { key ->
+        add("wrapped", JSONObject().put(key, JSONObject(body.toString())))
+    }
+    return out.values.toList()
+}
+
+/** True only for an explicit server rejection that was NOT applied:
+ *  the one failure after which another envelope shape may be tried. */
+internal fun isHypeInvalidArgument(error: Throwable): Boolean {
+    val message = error.message ?: return false
+    return message.contains("400") && message.contains("INVALID_ARGUMENT")
 }
 
 /**
@@ -2832,17 +2963,17 @@ object InnerTube {
         val client = hypeClients.firstOrNull {
             it.name == option.clientName && it.authMode.name == option.authMode
         } ?: hypeClients.firstOrNull { it.name == option.clientName }
-        fun postOption(opt: HypeOption): JSONObject = if (client != null) {
+        fun postBody(opt: HypeOption, body: JSONObject): JSONObject = if (client != null) {
             postHypeClient(
                 opt.apiPath,
-                JSONObject(opt.bodyJson),
+                body,
                 client,
                 clickTrackingParams = opt.clickTracking,
             )
         } else {
             post(
                 opt.apiPath,
-                JSONObject(opt.bodyJson),
+                body,
                 clickTrackingParams = opt.clickTracking,
                 allowAuthRetry = false,
             )
@@ -2865,23 +2996,54 @@ object InnerTube {
                 )
             }
         }
+        // Try envelope shapes in order, advancing ONLY on an explicit
+        // 400 INVALID_ARGUMENT (server rejected it, hype not spent).
+        // Any other failure — timeout, auth, 200-with-error — stops
+        // immediately so a free hype can never be sent twice.
+        fun postOption(opt: HypeOption): JSONObject {
+            val attempts = hypeSendAttempts(opt)
+            val tried = mutableListOf<String>()
+            var lastError: IOException? = null
+            for ((label, body) in attempts) {
+                tried += label
+                try {
+                    val resp = postBody(opt, body)
+                    throwIfError(resp)
+                    return resp
+                } catch (e: IOException) {
+                    if (!isHypeInvalidArgument(e)) throw e
+                    lastError = e
+                }
+            }
+            val bodyKeys = runCatching {
+                JSONObject(opt.bodyJson).keys().asSequence().take(8).joinToString(",")
+            }.getOrDefault("-")
+            throw IOException(
+                "${lastError?.message ?: "YouTube refused the hype."} " +
+                    "[hype ${opt.apiPath} ep=${opt.endpointKey ?: "-"} " +
+                    "keys=$bodyKeys tried=${tried.joinToString(",")}]",
+            )
+        }
         var resp = postOption(option)
-        throwIfError(resp)
-        if (option.panel) {
+        if (option.panel || option.apiPath.contains("panel")) {
             // The menu item only opened the Hype panel: capture the
             // real send command from its response and send exactly
             // once (prefer a free/default option when several).
             val authMode = HypeAuthMode.entries.firstOrNull { it.name == option.authMode }
                 ?: HypeAuthMode.Signed
             val inner = hypePanelOptions(resp, option.clientName, authMode)
+                .filter { !it.panel }
             if (inner.isEmpty()) {
                 toastOf(resp)?.let { return@withContext it }
-                throw IOException("Hype panel opened but no send command was offered.")
+                val respKeys = resp.keys().asSequence().take(8).joinToString(",")
+                throw IOException(
+                    "Hype panel opened but no send command was offered. " +
+                        "[hype ${option.apiPath} ep=${option.endpointKey ?: "-"} resp=$respKeys]",
+                )
             }
             val chosen = inner.firstOrNull { it.label.contains("free", ignoreCase = true) }
                 ?: inner.first()
             resp = postOption(chosen)
-            throwIfError(resp)
         }
         toastOf(resp)
     }
