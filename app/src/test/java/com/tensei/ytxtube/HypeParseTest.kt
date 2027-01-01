@@ -375,6 +375,80 @@ class HypeParseTest {
         assertEquals("FEhype_panel", JSONObject(opt.bodyJson).getString("browseId"))
     }
 
+    // --- PDG buy flow (device diag 2027-01-01, 2.3.6.111) ---
+    // Captured command: apiUrl pdg/get_pdg_buy_flow, body
+    // {getPdgBuyFlowCommand:{params:...}}, verbatim -> 400.
+
+    @Test fun pdgSendUnwrapsParamsFirstVerbatimLast() {
+        val attempts = hypeSendAttempts(
+            option(
+                "pdg/get_pdg_buy_flow",
+                """{"getPdgBuyFlowCommand":{"params":"pdgParams123"}}""",
+                null,
+            ),
+        )
+        assertEquals("pdgParams", attempts.first().first)
+        assertEquals("pdgParams123", attempts.first().second.getString("params"))
+        assertEquals(1, attempts.first().second.length())
+        assertEquals("pdgUnwrapped", attempts[1].first)
+        assertEquals("pdgParams123", attempts[1].second.getString("params"))
+        // The wrapper that already answered 400 stays only as last resort.
+        assertEquals("verbatim", attempts.last().first)
+        assertTrue(attempts.last().second.has("getPdgBuyFlowCommand"))
+    }
+
+    @Test fun pdgAwardMessageParsedFromBuyFlowResponse() {
+        val resp = JSONObject(
+            """{"actions":[{"openPopupAction":{"popup":{
+              "hypeBuyFlowViewModel":{
+                "title":{"content":"You hyped this video"},
+                "subtitle":{"content":"+2,000 hype points"}},
+              "hypeBuyFlowFooterViewModel":{
+                "belowButtonText":{"content":"2 free hypes left this week"}}}}}]}""",
+        )
+        val msg = hypeAwardMessage(resp)!!
+        assertTrue(msg.contains("+2,000 hype points"))
+        assertTrue(msg.contains("2 free hypes left"))
+        assertNull(hypeAwardMessage(JSONObject("""{"responseContext":{}}""")))
+    }
+
+    @Test fun paidPanelOptionsNeverBecomeSendCandidates() {
+        // Paid-only panel: no send option at all (nothing is sent).
+        val paidOnly = JSONObject(
+            """{"contents":[
+              {"buttonViewModel":{"title":"Buy 500 Jewels","onTap":{"innertubeCommand":{
+                "commandMetadata":{"webCommandMetadata":{"sendPost":true,"apiUrl":"/youtubei/v1/pdg/buy"}},
+                "getPdgBuyFlowCommand":{"params":"paid"}}}}},
+              {"buttonViewModel":{"title":"Hype with Jewels $4.99","onTap":{"innertubeCommand":{
+                "commandMetadata":{"webCommandMetadata":{"sendPost":true,"apiUrl":"/youtubei/v1/pdg/buy"}},
+                "getPdgBuyFlowCommand":{"params":"paid2"}}}}}
+            ]}""",
+        )
+        assertTrue(
+            hypePanelOptions(paidOnly, "WEB", HypeAuthMode.Signed).isEmpty(),
+        )
+        assertTrue(hypeIsPaidLabel("Buy Jewels"))
+        assertTrue(!hypeIsPaidLabel("Hype"))
+        assertTrue(!hypeIsPaidLabel("Hype 2K points"))
+    }
+
+    @Test fun freePanelOptionKeptPaidIgnored() {
+        val panel = JSONObject(
+            """{"contents":[
+              {"buttonViewModel":{"title":"Hype for free","onTap":{"innertubeCommand":{
+                "commandMetadata":{"webCommandMetadata":{"sendPost":true,"apiUrl":"/youtubei/v1/pdg/get_pdg_buy_flow"}},
+                "getPdgBuyFlowCommand":{"params":"freeParams"}}}}},
+              {"buttonViewModel":{"title":"Buy Jewels","onTap":{"innertubeCommand":{
+                "commandMetadata":{"webCommandMetadata":{"sendPost":true,"apiUrl":"/youtubei/v1/pdg/buy"}},
+                "getPdgBuyFlowCommand":{"params":"paidParams"}}}}}
+            ]}""",
+        )
+        val options = hypePanelOptions(panel, "WEB", HypeAuthMode.Signed)
+        assertTrue(options.isNotEmpty())
+        assertTrue(options.none { hypeIsPaidLabel(it.label) })
+        assertTrue(options.any { it.bodyJson.contains("freeParams") })
+    }
+
     @Test fun onlyExplicit400InvalidArgumentAllowsNextShape() {
         assertTrue(
             isHypeInvalidArgument(

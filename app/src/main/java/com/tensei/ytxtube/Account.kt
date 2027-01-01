@@ -1310,6 +1310,27 @@ internal fun hypeSendAttempts(option: HypeOption): List<Pair<String, JSONObject>
         }
         return copy
     }
+    // PDG buy flow (device diag 2027-01-01, 2.3.6.111): the signed-in
+    // WEB menu Hype command is apiUrl pdg/get_pdg_buy_flow with body
+    // {getPdgBuyFlowCommand:{params:...}}; sending that wrapper verbatim
+    // answered 400 INVALID_ARGUMENT. GetPdgBuyFlowCommand's only field
+    // is params (proto/schema references), and open-source clients send
+    // {context, params} to pdg/get_pdg_buy_flow, whose response IS the
+    // free-hype award result (hypeBuyFlowViewModel) — no second send.
+    // So unwrap: {params} first, then the inner command fields, with
+    // the known-bad verbatim wrapper only as a last resort.
+    val pdgInner = body.optJSONObject("getPdgBuyFlowCommand")
+        ?: body.keys().asSequence()
+            .singleOrNull { it.endsWith("Command") }
+            ?.let { body.optJSONObject(it) }
+    if (pdgInner != null &&
+        (option.apiPath.startsWith("pdg/") || body.has("getPdgBuyFlowCommand"))
+    ) {
+        pdgInner.optString("params").ifBlank { null }?.let { params ->
+            add("pdgParams", JSONObject().put("params", params))
+        }
+        add("pdgUnwrapped", JSONObject(pdgInner.toString()))
+    }
     when (option.endpointKey) {
         "feedbackEndpoint" -> body.optString("feedbackToken").ifBlank { null }?.let { token ->
             val transformed = copyWithout("feedbackToken")
@@ -1356,6 +1377,51 @@ internal fun hypeSendAttempts(option: HypeOption): List<Pair<String, JSONObject>
 internal fun isHypeInvalidArgument(error: Throwable): Boolean {
     val message = error.message ?: return false
     return message.contains("400") && message.contains("INVALID_ARGUMENT")
+}
+
+/** Paid-flow labels that must NEVER be auto-sent: free hype only, no
+ *  Jewels/purchase/payment command is ever triggered from a panel or
+ *  buy-flow response. */
+internal fun hypeIsPaidLabel(label: String): Boolean {
+    val l = label.lowercase()
+    return listOf(
+        "jewel", "buy", "purchase", "pay", "price", "checkout",
+        "super chat", "super thanks", "$", "€", "£", "¥",
+    ).any { l.contains(it) }
+}
+
+/**
+ * Server confirmation text from a pdg/get_pdg_buy_flow award response
+ * (hypeBuyFlowViewModel title/subtitle, footer remaining-hypes text,
+ * points entity), or null when the response carries no award marker —
+ * the caller then surfaces a structural diagnostic instead of guessing.
+ */
+internal fun hypeAwardMessage(resp: JSONObject): String? {
+    var title: String? = null
+    var subtitle: String? = null
+    var footer: String? = null
+    var points: String? = null
+    resp.walk { key, obj ->
+        when (key) {
+            "hypeBuyFlowViewModel" -> {
+                if (title == null) title = obj.text("title")
+                if (subtitle == null) subtitle = obj.text("subtitle")
+                    ?: obj.text("description")
+            }
+            "hypeBuyFlowFooterViewModel" ->
+                if (footer == null) footer = obj.text("belowButtonText")
+            "hypePointsEntity" ->
+                if (points == null) {
+                    points = obj.optJSONObject("compactRollToNumber")
+                        ?.optString("text")?.ifBlank { null }
+                }
+            "notificationActionRenderer", "alertRenderer" ->
+                if (subtitle == null) subtitle = obj.text("responseText") ?: obj.text("text")
+        }
+    }
+    val parts = listOfNotNull(subtitle, title, footer).distinct()
+    if (parts.isNotEmpty()) return parts.joinToString(" ")
+    return points?.let { "Hyped! $it hype points." }
 }
 
 /**
@@ -1443,8 +1509,11 @@ internal fun hypePanelOptions(
     clientName: String,
     authMode: HypeAuthMode,
 ): List<HypeOption> {
+    // Free hype only: a paid (Jewels/purchase) option is never a send
+    // candidate, even when it is the only command in the response.
     parseHypeOffer(panel, clientName, authMode)?.options
-        ?.filter { !it.panel }?.takeIf { it.isNotEmpty() }?.let { return it }
+        ?.filter { !it.panel && !hypeIsPaidLabel(it.label) }
+        ?.takeIf { it.isNotEmpty() }?.let { return it }
     val candidates = mutableListOf<HypeOption>()
     fun visit(o: JSONObject, depth: Int = 0) {
         if (depth > JSON_WALK_MAX_DEPTH) return
@@ -1452,7 +1521,7 @@ internal fun hypePanelOptions(
         val label = labels.firstOrNull { it.length in 2..48 }
         val dismiss = labels.any {
             it.trim().lowercase() in setOf("cancel", "close", "dismiss", "no thanks", "not now")
-        }
+        } || labels.any { hypeIsPaidLabel(it) }
         if (!dismiss && label != null) {
             hypeDirectCommand(o)?.takeIf { !it.panel }?.let { opt ->
                 val named = opt.copy(label = label, clientName = clientName, authMode = authMode.name)
@@ -3041,11 +3110,28 @@ object InnerTube {
                         "[hype ${option.apiPath} ep=${option.endpointKey ?: "-"} resp=$respKeys]",
                 )
             }
+            // Free only: hypePanelOptions already drops paid-labelled
+            // commands; prefer an explicitly free option when several.
             val chosen = inner.firstOrNull { it.label.contains("free", ignoreCase = true) }
-                ?: inner.first()
+                ?: inner.firstOrNull { !hypeIsPaidLabel(it.label) }
+                ?: throw IOException(
+                    "Hype panel offered only paid options; nothing was sent.",
+                )
             resp = postOption(chosen)
         }
-        toastOf(resp)
+        // pdg/get_pdg_buy_flow IS the award: its response carries the
+        // result, and no follow-up command from it is ever sent (a
+        // buy-flow response may also carry paid Jewels options).
+        toastOf(resp) ?: hypeAwardMessage(resp) ?: run {
+            if (option.apiPath.startsWith("pdg/")) {
+                val respKeys = resp.keys().asSequence().take(10).joinToString(",")
+                throw IOException(
+                    "Hype response not recognized — check before retrying. " +
+                        "[hype ${option.apiPath} resp=$respKeys]",
+                )
+            }
+            null
+        }
     }
 
     suspend fun channelSubscribed(channelId: String): Boolean? = withContext(Dispatchers.IO) {
