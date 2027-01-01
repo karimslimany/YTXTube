@@ -225,6 +225,82 @@ class HypeParseTest {
         assertTrue(mweb.containsKey("Authorization"))
     }
 
+    @Test fun webMenuServiceEndpointPanelCapturedThanksReportIgnored() {
+        // Device diag 2.3.6.107: signed-in WEB menu offers Hype as a
+        // menuServiceItemRenderer with only serviceEndpoint; the old
+        // capture rejected browse panel paths so no button appeared.
+        val next = nextWithMenu(
+            """{"items":[
+              {"menuServiceItemRenderer":{"text":{"runs":[{"text":"Save"}]},
+                "serviceEndpoint":{"commandMetadata":{"webCommandMetadata":{"sendPost":true,"apiUrl":"/youtubei/v1/browse"}},
+                  "browseEndpoint":{"browseId":"FEplaylist_aggregation"}}}},
+              {"menuServiceItemRenderer":{"text":{"runs":[{"text":"Hype"}]},
+                "icon":{"iconType":"HYPE"},
+                "serviceEndpoint":{"clickTrackingParams":"ctHype",
+                  "commandMetadata":{"webCommandMetadata":{"sendPost":true,"apiUrl":"/youtubei/v1/browse"}},
+                  "browseEndpoint":{"browseId":"FEhype_panel","params":"panelParams"}}}},
+              {"menuServiceItemRenderer":{"text":{"runs":[{"text":"Thanks"}]},
+                "serviceEndpoint":{"commandMetadata":{"webCommandMetadata":{"sendPost":true,"apiUrl":"/youtubei/v1/browse"}},
+                  "browseEndpoint":{"browseId":"FEthanks"}}}},
+              {"menuServiceItemRenderer":{"text":{"runs":[{"text":"Report"}]},
+                "serviceEndpoint":{"commandMetadata":{"webCommandMetadata":{"sendPost":true,"apiUrl":"/youtubei/v1/feedback"}},
+                  "feedbackEndpoint":{"feedbackToken":"tok"}}}}
+            ]}""",
+        )
+        val offer = parseHypeOffer(next)!!
+        assertEquals(1, offer.options.size)
+        val opt = offer.options.single()
+        assertEquals("Hype", opt.label)
+        assertEquals("browse", opt.apiPath)
+        assertTrue(opt.panel)
+        assertEquals("ctHype", opt.clickTracking)
+        assertEquals("FEhype_panel", JSONObject(opt.bodyJson).getString("browseId"))
+    }
+
+    @Test fun bareServiceEndpointFeedbackCapturedWithoutCommandMetadata() {
+        val next = nextWithMenu(
+            """{"items":[{"menuServiceItemRenderer":{
+              "text":{"runs":[{"text":"Hype"}]},
+              "serviceEndpoint":{"feedbackEndpoint":{"feedbackToken":"tok123"}}
+            }}]}""",
+        )
+        val opt = parseHypeOffer(next)!!.options.single()
+        assertEquals("feedback", opt.apiPath)
+        assertTrue(!opt.panel)
+        assertEquals("tok123", JSONObject(opt.bodyJson).getString("feedbackToken"))
+    }
+
+    @Test fun apiUrlWithNonEndpointBodyCapturedVerbatim() {
+        val next = nextWithMenu(
+            """{"items":[{"menuServiceItemRenderer":{
+              "text":{"runs":[{"text":"Hype"}]},
+              "serviceEndpoint":{
+                "commandMetadata":{"webCommandMetadata":{"sendPost":true,"apiUrl":"/youtubei/v1/hype/send"}},
+                "params":"verbatimParams"}
+            }}]}""",
+        )
+        val opt = parseHypeOffer(next)!!.options.single()
+        assertEquals("hype/send", opt.apiPath)
+        assertEquals("verbatimParams", JSONObject(opt.bodyJson).getString("params"))
+    }
+
+    @Test fun panelResponseSendOptionCapturedCancelIgnored() {
+        val panel = JSONObject(
+            """{"contents":{"panel":{"buttons":[
+              {"buttonRenderer":{"text":{"runs":[{"text":"Cancel"}]},
+                "serviceEndpoint":{"commandMetadata":{"webCommandMetadata":{"sendPost":true,"apiUrl":"/youtubei/v1/feedback"}},
+                  "feedbackEndpoint":{"feedbackToken":"cancelTok"}}}},
+              {"buttonRenderer":{"text":{"runs":[{"text":"Hype 2K points"}]},
+                "serviceEndpoint":{"commandMetadata":{"webCommandMetadata":{"sendPost":true,"apiUrl":"/youtubei/v1/hype/send"}},
+                  "hypeEndpoint":{"params":"sendParams"}}}}
+            ]}}}""",
+        )
+        val options = hypePanelOptions(panel, "WEB", HypeAuthMode.Signed)
+        assertEquals(1, options.size)
+        assertEquals("hype/send", options.single().apiPath)
+        assertEquals("sendParams", JSONObject(options.single().bodyJson).getString("params"))
+    }
+
     @Test fun offerRemembersAuthModeForSend() {
         val next = nextWithMenu(
             """{"items":[{"menuServiceItemRenderer":{

@@ -167,6 +167,12 @@ data class HypeOption(
     val clientName: String = "WEB",
     /** How the offering request authenticated; the send reuses it. */
     val authMode: String = "Signed",
+    /** True when the menu item only opens a panel (browse/modal): the
+     *  real send command is captured from the panel response, never
+     *  invented. Device diag 2027-01-01 (2.3.6.107): signed-in WEB
+     *  menu DOES offer Hype, as a menuServiceItemRenderer whose
+     *  serviceEndpoint the old apiUrl-only capture rejected. */
+    val panel: Boolean = false,
 )
 
 /**
@@ -1048,38 +1054,119 @@ private val HYPE_POPUP_KEYS = setOf(
     "sheetViewModel", "confirmDialogRenderer", "dialogViewModel",
 )
 
+/** Normalize a server apiUrl to a youtubei path, or null if unusable. */
+private fun hypeApiPath(apiUrl: String): String? {
+    var path = apiUrl.trim()
+    for (prefix in listOf(
+        "https://www.youtube.com/youtubei/v1/", "https://youtube.com/youtubei/v1/",
+        "/youtubei/v1/", "youtubei/v1/",
+    )) {
+        if (path.startsWith(prefix)) { path = path.removePrefix(prefix); break }
+    }
+    path = path.substringBefore('?').trim('/')
+    if (path.isBlank() || path.contains(' ') || path.contains("sign_in")) return null
+    return path
+}
+
+/** Paths that open a panel/page rather than performing the action. */
+private fun hypeIsPanelPath(path: String): Boolean =
+    path == "browse" || path.startsWith("browse/") || path == "search" ||
+        path.startsWith("share/") || path.contains("get_panel") || path.endsWith("_panel")
+
+/** apiUrl from any commandMetadata flavour (web/android/...) or direct. */
+private fun hypeCommandApiUrl(o: JSONObject): Pair<String, Boolean>? {
+    o.optString("apiUrl").ifBlank { null }?.let { return it to true }
+    val meta = o.optJSONObject("commandMetadata") ?: return null
+    meta.optString("apiUrl").ifBlank { null }?.let { return it to true }
+    val keys = meta.keys()
+    while (keys.hasNext()) {
+        val sub = meta.optJSONObject(keys.next()) ?: continue
+        val url = sub.optString("apiUrl").ifBlank { null } ?: continue
+        return url to sub.optBoolean("sendPost", true)
+    }
+    return null
+}
+
 /**
  * The direct innertubeCommand of a button object: apiUrl + endpoint body,
  * without descending into popup/sheet content (those inner buttons are
  * separate options, e.g. the points card).
+ *
+ * Device diag 2027-01-01 (2.3.6.107): the signed-in WEB overflow menu
+ * offers Hype as a menuServiceItemRenderer with only a serviceEndpoint
+ * key — the old capture (commandMetadata.webCommandMetadata.apiUrl +
+ * sibling *Endpoint, browse/share paths rejected) refused it, so no
+ * button appeared even though YouTube offered Hype. Capture now also
+ * accepts: any commandMetadata flavour, apiUrl with a non-Endpoint
+ * body, panel paths (browse/...) when [allowPanel] (exact Hype menu
+ * item only, so a "#1 hyped" leaderboard badge never becomes a
+ * button), and a bare serviceEndpoint carrying a known endpoint
+ * object (feedback/browse/like/performCommentAction) whose path is
+ * an established InnerTube convention. Unknown endpoint objects are
+ * never given an invented path; the diagnostic names their keys.
  */
-private fun hypeDirectCommand(obj: JSONObject): HypeOption? {
+private fun hypeDirectCommand(obj: JSONObject, allowPanel: Boolean = false): HypeOption? {
     var found: HypeOption? = null
+    fun capture(path: String, body: JSONObject, clickTracking: String?) {
+        if (found != null) return
+        val panel = hypeIsPanelPath(path)
+        if (panel && !allowPanel) return
+        found = HypeOption(
+            label = hypeLabelOf(obj) ?: "Hype",
+            apiPath = path,
+            bodyJson = body.toString(),
+            clickTracking = clickTracking,
+            panel = panel,
+        )
+    }
     fun search(o: JSONObject, depth: Int) {
         if (found != null || depth > 8) return
-        val meta = o.optJSONObject("commandMetadata")?.optJSONObject("webCommandMetadata")
-        val apiUrl = meta?.optString("apiUrl")?.ifBlank { null }
-        if (apiUrl != null && meta.optBoolean("sendPost", true)) {
-            val path = apiUrl.removePrefix("/youtubei/v1/")
-            if (path != apiUrl && !path.startsWith("browse") && !path.startsWith("search") &&
-                !path.startsWith("share/") && !path.contains("sign_in")
-            ) {
+        val ct = o.optString("clickTrackingParams").ifBlank { null }
+        hypeCommandApiUrl(o)?.let { (apiUrl, sendPost) ->
+            val path = hypeApiPath(apiUrl)
+            if (path != null && (sendPost || hypeIsPanelPath(path))) {
                 val keys = o.keys()
-                while (keys.hasNext()) {
+                while (keys.hasNext() && found == null) {
                     val k = keys.next()
-                    if (k.endsWith("Endpoint")) {
-                        o.optJSONObject(k)?.let { endpoint ->
-                            found = HypeOption(
-                                label = hypeLabelOf(obj) ?: "Hype",
-                                apiPath = path,
-                                bodyJson = endpoint.toString(),
-                                clickTracking = o.optString("clickTrackingParams").ifBlank { null },
-                            )
-                        }
-                        if (found != null) return
+                    if (k.endsWith("Endpoint") && k != "signInEndpoint") {
+                        o.optJSONObject(k)?.let { capture(path, it, ct) }
                     }
                 }
+                if (found == null) {
+                    // apiUrl with no *Endpoint sibling: the rest of the
+                    // command object is the body, verbatim.
+                    val body = JSONObject()
+                    val bk = o.keys()
+                    while (bk.hasNext()) {
+                        val k = bk.next()
+                        if (k != "commandMetadata" && k != "clickTrackingParams" && k != "apiUrl") {
+                            body.put(k, o.opt(k))
+                        }
+                    }
+                    if (body.length() > 0) capture(path, body, ct)
+                }
+                if (found != null) return
             }
+        }
+        // Bare serviceEndpoint-style wrapper with no commandMetadata:
+        // only endpoint objects with an established path convention.
+        val known = listOf(
+            "feedbackEndpoint" to "feedback",
+            "browseEndpoint" to "browse",
+            "performCommentActionEndpoint" to "comment/perform_comment_action",
+        )
+        for ((key, path) in known) {
+            o.optJSONObject(key)?.let { capture(path, it, ct) }
+            if (found != null) return
+        }
+        o.optJSONObject("likeEndpoint")?.let { ep ->
+            val path = when (ep.optString("status")) {
+                "DISLIKE" -> "like/dislike"
+                "INDIFFERENT" -> "like/removelike"
+                else -> "like/like"
+            }
+            capture(path, ep, ct)
+            if (found != null) return
         }
         val keys = o.keys()
         while (keys.hasNext() && found == null) {
@@ -1141,7 +1228,13 @@ internal fun parseHypeOffer(
                     l.contains("Boost this rising creator", ignoreCase = true))
         }
         if (isHype || inHype) {
-            hypeDirectCommand(o)?.let { opt ->
+            // Panel (browse) capture only for the exact Hype menu item
+            // or its boost subtitle — never for a "#1 hyped" badge.
+            val allowPanel = labels.any { l ->
+                l.trim().equals("hype", ignoreCase = true) ||
+                    l.contains("Boost this rising creator", ignoreCase = true)
+            }
+            hypeDirectCommand(o, allowPanel)?.let { opt ->
                 // Keep the server's own hype label when it has one
                 // ("Hype 2K points" on the points card); a bare icon
                 // name or the boost subtitle becomes plain "Hype".
@@ -1178,6 +1271,54 @@ internal fun parseHypeOffer(
 }
 
 /**
+ * Send options inside a Hype panel response (the menu item only opened
+ * the panel). Prefer hype/points-labelled direct commands; fall back to
+ * a single non-cancel direct command. Cancel/close/dismiss and panel
+ * paths are never send options.
+ */
+internal fun hypePanelOptions(
+    panel: JSONObject,
+    clientName: String,
+    authMode: HypeAuthMode,
+): List<HypeOption> {
+    parseHypeOffer(panel, clientName, authMode)?.options
+        ?.filter { !it.panel }?.takeIf { it.isNotEmpty() }?.let { return it }
+    val candidates = mutableListOf<HypeOption>()
+    fun visit(o: JSONObject) {
+        val labels = hypeLabelsOf(o)
+        val label = labels.firstOrNull { it.length in 2..48 }
+        val dismiss = labels.any {
+            it.trim().lowercase() in setOf("cancel", "close", "dismiss", "no thanks", "not now")
+        }
+        if (!dismiss && label != null) {
+            hypeDirectCommand(o)?.takeIf { !it.panel }?.let { opt ->
+                val named = opt.copy(label = label, clientName = clientName, authMode = authMode.name)
+                if (candidates.none { it.apiPath == named.apiPath && it.bodyJson == named.bodyJson }) {
+                    candidates += named
+                }
+            }
+        }
+        val keys = o.keys()
+        while (keys.hasNext()) {
+            when (val v = o.opt(keys.next())) {
+                is JSONObject -> visit(v)
+                is JSONArray -> for (i in 0 until v.length()) v.optJSONObject(i)?.let(::visit)
+            }
+        }
+    }
+    visit(panel)
+    val hypeish = candidates.filter {
+        HYPE_WORD.containsMatchIn(it.label) || it.label.contains("point", ignoreCase = true) ||
+            it.label.contains("Boost this rising creator", ignoreCase = true)
+    }
+    return when {
+        hypeish.isNotEmpty() -> hypeish
+        candidates.size == 1 -> candidates
+        else -> emptyList()
+    }
+}
+
+/**
  * Temporary diagnostic (2.3.6.106): summarize what one /next response
  * carried for Hype — points presence, overflow-menu item titles, and
  * the key names of any hype-ish node the parser saw (so a rejected
@@ -1199,7 +1340,21 @@ internal fun hypeDiagSummary(client: String, next: JSONObject): String {
         }
         if ((hypeKeys.isNotEmpty() || labelHype) && hypeNodes.size < 3) {
             val epKeys = keys.filter { it.endsWith("Endpoint") || it == "commandMetadata" }
-            val shown = (hypeKeys + epKeys).distinct().take(6)
+            val shown = (hypeKeys + epKeys).distinct().take(6).toMutableList()
+            // One level deeper into the command carrier (key names and
+            // apiUrl path only — never params/tokens/ids): 2.3.6.107
+            // diag proved WEB offers Hype under serviceEndpoint but
+            // not what sits inside it.
+            for (carrier in listOf("serviceEndpoint", "command", "endpoint", "onTap")) {
+                val inner = o.optJSONObject(carrier) ?: continue
+                val innerKeys = mutableListOf<String>()
+                val ik = inner.keys()
+                while (ik.hasNext()) innerKeys += ik.next()
+                val api = hypeCommandApiUrl(inner)?.first?.let(::hypeApiPath)
+                shown += carrier + "{" + innerKeys.take(6).joinToString(",") +
+                    (api?.let { ",api:$it" } ?: "") + "}"
+                break
+            }
             val entry = shown.joinToString(",").ifBlank { "label-only" }
             if (entry !in hypeNodes) hypeNodes += entry
         }
@@ -2738,36 +2893,61 @@ object InnerTube {
         val client = hypeClients.firstOrNull {
             it.name == option.clientName && it.authMode.name == option.authMode
         } ?: hypeClients.firstOrNull { it.name == option.clientName }
-        val resp = if (client != null) {
+        fun postOption(opt: HypeOption): JSONObject = if (client != null) {
             postHypeClient(
-                option.apiPath,
-                JSONObject(option.bodyJson),
+                opt.apiPath,
+                JSONObject(opt.bodyJson),
                 client,
-                clickTrackingParams = option.clickTracking,
+                clickTrackingParams = opt.clickTracking,
             )
         } else {
             post(
-                option.apiPath,
-                JSONObject(option.bodyJson),
-                clickTrackingParams = option.clickTracking,
+                opt.apiPath,
+                JSONObject(opt.bodyJson),
+                clickTrackingParams = opt.clickTracking,
             )
         }
-        resp.optJSONObject("error")?.let { err ->
-            throw IOException(
-                err.optString("message").ifBlank { null }
-                    ?: err.optString("status").ifBlank { null }
-                    ?: "YouTube refused the hype.",
-            )
+        fun toastOf(resp: JSONObject): String? {
+            var toast: String? = null
+            resp.walk { key, obj ->
+                if (toast == null && (key == "toastRenderer" || key == "notificationTextRenderer")) {
+                    toast = obj.text("text") ?: obj.text("responseText")
+                }
+            }
+            return toast
         }
-        var toast: String? = null
-        resp.walk { key, obj ->
-            if (toast == null && (key == "toastRenderer" || key == "notificationTextRenderer")) {
-                toast = obj.text("text") ?: obj.text("responseText")
+        fun throwIfError(resp: JSONObject) {
+            resp.optJSONObject("error")?.let { err ->
+                throw IOException(
+                    err.optString("message").ifBlank { null }
+                        ?: err.optString("status").ifBlank { null }
+                        ?: "YouTube refused the hype.",
+                )
             }
         }
-        toast
+        var resp = postOption(option)
+        throwIfError(resp)
+        if (option.panel) {
+            // The menu item only opened the Hype panel: capture the
+            // real send command from its response and send exactly
+            // once (prefer a free/default option when several).
+            val authMode = HypeAuthMode.entries.firstOrNull { it.name == option.authMode }
+                ?: HypeAuthMode.Signed
+            val inner = hypePanelOptions(resp, option.clientName, authMode)
+            if (inner.isEmpty()) {
+                toastOf(resp)?.let { return@withContext it }
+                throw IOException(
+                    "Hype panel opened but no send command was offered [" +
+                        hypeDiagSummary("PANEL", resp).take(300) + "]",
+                )
+            }
+            val chosen = inner.firstOrNull { it.label.contains("free", ignoreCase = true) }
+                ?: inner.first()
+            resp = postOption(chosen)
+            throwIfError(resp)
+        }
+        toastOf(resp)
     }
-
 
     suspend fun channelSubscribed(channelId: String): Boolean? = withContext(Dispatchers.IO) {
         var subscribed: Boolean? = null
