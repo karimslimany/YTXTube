@@ -28,7 +28,7 @@ class Audit118Test {
 
     @Test fun reorderWindowByteBounded() {
         assertFalse(reorderWindowFull(0, 0))
-        assertFalse(reorderWindowFull(1, 64L * 1024 * 1024)) // one huge sample allowed in
+        assertTrue(reorderWindowFull(1, 64L * 1024 * 1024)) // one huge sample fills it: no more added
         assertTrue(reorderWindowFull(2, 32L * 1024 * 1024))
         assertTrue(reorderWindowFull(25, 1024))
         assertFalse(reorderWindowFull(24, 1024))
