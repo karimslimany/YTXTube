@@ -45,7 +45,7 @@ import androidx.compose.ui.unit.sp
 internal fun QueueMessage(player: PlayerState, modifier: Modifier) {
     val message = player.actionMessage ?: return
     LaunchedEffect(message) {
-        kotlinx.coroutines.delay(if (message.startsWith("Hype diag")) 14_000 else 2_000)
+        kotlinx.coroutines.delay(if (message.startsWith("Hype diag")) 14_000L else 2_000L)
         player.actionMessage = null
     }
     val c = MaterialTheme.colorScheme

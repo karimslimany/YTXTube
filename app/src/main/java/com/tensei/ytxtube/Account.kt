@@ -1085,7 +1085,6 @@ internal fun parseHypeOffer(next: JSONObject, clientName: String = "WEB"): HypeO
     val options = mutableListOf<HypeOption>()
     fun visit(o: JSONObject, inHype: Boolean) {
         val labels = hypeLabelsOf(o)
-        val label = labels.firstOrNull()
         // Short labels only: a long title/description merely containing
         // the word "hype" must never turn its command into the button.
         // Check EVERY label field: a localized title must not hide an
@@ -1144,7 +1143,7 @@ internal fun hypeDiagSummary(client: String, next: JSONObject): String {
     val hypeNodes = mutableListOf<String>()
     fun visit(o: JSONObject, inMenu: Boolean) {
         val labels = hypeLabelsOf(o)
-        val keys = o.keys().asSequence().toList()
+        val keys = mutableListOf<String>().also { ks -> val it = o.keys(); while (it.hasNext()) ks += it.next() }
         if ("hypePointsEntity" in keys) points = true
         val hypeKeys = keys.filter { it.contains("hype", ignoreCase = true) && it != "hypePointsEntity" }
         val labelHype = labels.any {
@@ -1158,7 +1157,7 @@ internal fun hypeDiagSummary(client: String, next: JSONObject): String {
             if (entry !in hypeNodes) hypeNodes += entry
         }
         if (inMenu) {
-            labels.firstOrNull { it.length in 2..24 && it.none(Char::isDigit) }?.let { t ->
+            labels.firstOrNull { it.length in 2..24 && it.none { c -> c.isDigit() } }?.let { t ->
                 if (t !in menuTitles && menuTitles.size < 8) menuTitles += t
             }
         }
