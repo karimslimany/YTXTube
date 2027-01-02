@@ -21,7 +21,11 @@
     <application
         android:name=".YTXTubeApplication"
         android:allowBackup="false"
-        android:usesCleartextTraffic="false"
+        <!-- Cleartext is enabled for IPTV only in practice: user-supplied
+             M3U playlists (e.g. iptv-org) carry many http:// channel
+             streams, and Android offers no per-domain wildcard for
+             arbitrary playlist hosts. YouTube traffic stays https. -->
+        android:usesCleartextTraffic="true"
         android:banner="@drawable/tv_banner"
         android:enableOnBackInvokedCallback="true"
         android:icon="@mipmap/ic_launcher"

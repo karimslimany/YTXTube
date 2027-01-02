@@ -671,7 +671,7 @@ private fun PlayerActions(state: PlayerState) {
                 description = "Download video",
             ) {
                 if (item.localUri != null) {
-                    state.actionMessage = "Playing from your downloads"
+                    state.actionMessage = if (item.id.startsWith("iptv:")) "Live IPTV stream" else "Playing from your downloads"
                 } else if (state.isMusicMode) {
 
 
@@ -693,7 +693,7 @@ private fun PlayerActions(state: PlayerState) {
                 shape = CircleShape,
                 description = "Share video",
             ) {
-                val url = "https://youtu.be/${item.id}"
+                val url = if (item.id.startsWith("iptv:")) item.localUri ?: item.title else "https://youtu.be/${item.id}"
                 val intent = Intent(Intent.ACTION_SEND).apply {
                     type = "text/plain"
                     putExtra(Intent.EXTRA_TEXT, url)

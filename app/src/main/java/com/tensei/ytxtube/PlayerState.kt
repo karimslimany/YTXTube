@@ -182,7 +182,7 @@ class PlayerState(private val scope: CoroutineScope) {
     }
 
     fun skipNext() {
-
+        if (zapIptv(1)) return
         if (isMusicMode && musicQueue.isNotEmpty()) {
             openMusicQueue(musicQueue, 0, expanded)
             return
@@ -200,6 +200,7 @@ class PlayerState(private val scope: CoroutineScope) {
     private fun pushPrevious(item: VideoItem) = previousStack.pushCapped(item, MAX_PREVIOUS_STACK)
 
     fun skipPrevious() {
+        if (zapIptv(-1)) return
         val player = controller
         if (player != null && player.currentPosition > 3000) {
             player.seekTo(0)
@@ -361,7 +362,33 @@ class PlayerState(private val scope: CoroutineScope) {
     var musicQueue by mutableStateOf<List<VideoItem>>(emptyList())
         private set
 
+    // IPTV channel zapping: the filtered channel list the current
+    // channel came from, so Next/Previous walk it like a TV remote.
+    private var iptvChannels: List<VideoItem> = emptyList()
+    private var iptvIndex: Int = -1
+
+    fun openIptv(channels: List<VideoItem>, index: Int) {
+        val item = channels.getOrNull(index) ?: return
+        iptvChannels = channels
+        iptvIndex = index
+        open(item)
+    }
+
+    private fun zapIptv(delta: Int): Boolean {
+        val currentId = current?.id ?: return false
+        if (!currentId.startsWith("iptv:")) return false
+        val next = iptvIndex + delta
+        val item = iptvChannels.getOrNull(next) ?: return false
+        iptvIndex = next
+        open(item, expand = expanded)
+        return true
+    }
+
     fun open(item: VideoItem, expand: Boolean = true) {
+        if (!item.id.startsWith("iptv:")) {
+            iptvChannels = emptyList()
+            iptvIndex = -1
+        }
         isMusicMode = false
         AudioOnly.set(false)
         runCatching { applyVideoTrack() }
@@ -540,7 +567,11 @@ class PlayerState(private val scope: CoroutineScope) {
             .setArtworkUri(item.thumbnail?.toUri())
             .apply {
                 if (localUri != null) {
-                    setExtras(android.os.Bundle().apply { putString("local_uri", localUri) })
+                    setExtras(android.os.Bundle().apply {
+                        putString("local_uri", localUri)
+                        item.iptvUserAgent?.let { putString("iptv_ua", it) }
+                        item.iptvReferrer?.let { putString("iptv_referrer", it) }
+                    })
                 }
             }
             .build()
@@ -562,7 +593,14 @@ class PlayerState(private val scope: CoroutineScope) {
     private fun startPlayback(item: VideoItem, startPositionMs: Long? = null, autoPlay: Boolean = true) {
         val player = controller ?: run { pendingStart = item; return }
 
-        replaceCurrent(player, item, positionMs = startPositionMs ?: ResumeStore.startPosition(item.id))
+        // Live IPTV always joins at the live edge, never at a saved
+        // position (the window has moved on since it was recorded).
+        val startMs = if (item.id.startsWith("iptv:")) {
+            androidx.media3.common.C.TIME_UNSET
+        } else {
+            startPositionMs ?: ResumeStore.startPosition(item.id)
+        }
+        replaceCurrent(player, item, positionMs = startMs)
         if (autoPlay) player.play() else player.pause()
         if (selectedSubtitleLanguage != null) setSubtitleLanguage(selectedSubtitleLanguage)
         refreshTracks()
@@ -966,6 +1004,7 @@ class PlayerState(private val scope: CoroutineScope) {
     /** Refresh the audio-track list from the resolved stream info. */
     fun refreshTracks() {
         val id = current?.id ?: return
+        if (id.startsWith("iptv:")) return // no YouTube stream info to fetch
         val cached = StreamCache.get(id)
         if (cached != null) {
             syncAudioPreference(cached)
@@ -1464,11 +1503,22 @@ class PlayerState(private val scope: CoroutineScope) {
             // successfully recovered playback.
             if (StreamRecovery.recovering == current?.id) return
             if (controller?.currentMediaItem?.mediaId?.let { it != current?.id } == true) return
-            error = when (e.errorCode) {
-                PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
-                PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT -> "Lost the connection. Check your network and try again."
-                PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS -> "YouTube refused the stream. Try again."
-                else -> "This video couldn't be played."
+            error = if (current?.id?.startsWith("iptv:") == true) {
+                when (e.errorCode) {
+                    PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ->
+                        "This channel refused the stream${status?.let { " (HTTP $it)" } ?: ""}. It may be offline or geo-blocked — try again or pick another channel."
+                    PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+                    PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ->
+                        "Couldn't reach this channel. Check your network and try again."
+                    else -> "This channel couldn't be played (${e.errorCodeName}). Try again or pick another channel."
+                }
+            } else {
+                when (e.errorCode) {
+                    PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+                    PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT -> "Lost the connection. Check your network and try again."
+                    PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS -> "YouTube refused the stream. Try again."
+                    else -> "This video couldn't be played."
+                }
             }
         }
     }

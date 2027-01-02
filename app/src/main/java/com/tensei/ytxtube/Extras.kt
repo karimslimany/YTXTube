@@ -208,7 +208,7 @@ object SettingsBackup {
     // files this version's allowlist does not know yet.
     internal val importableFiles = setOf(
         "appearance", "app_flags", "downloads", "hidden", "language_settings",
-        "local_playlists", "local_subscriptions", "play_queue", "playback",
+        "iptv", "local_playlists", "local_subscriptions", "play_queue", "playback",
         "recent_music", "resume", "seen_shorts_prefs", "shorts_resume_prefs",
         "sponsorblock",
     )

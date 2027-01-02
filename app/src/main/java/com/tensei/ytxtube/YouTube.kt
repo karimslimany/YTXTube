@@ -62,6 +62,9 @@ data class VideoItem(
     val isLive: Boolean = false,
     /** True for Shorts (set by the Shorts parsers); Library splits history on it. */
     val isShort: Boolean = false,
+    /** IPTV only: #EXTVLCOPT headers the stream expects, if any. */
+    val iptvUserAgent: String? = null,
+    val iptvReferrer: String? = null,
 )
 
 /** A Short for display purposes: flagged, or short enough to only be one. */

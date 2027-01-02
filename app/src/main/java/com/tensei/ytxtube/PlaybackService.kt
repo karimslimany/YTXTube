@@ -320,10 +320,18 @@ class PlaybackService : MediaLibraryService() {
             // Cap external batches; the app's own queue is not limited.
             require(ownApp || mediaItems.size <= 50) { "Too many media items" }
             mediaItems.map { item ->
-                // Local URIs are accepted from this app only.
+                // Local URIs are accepted from this app only. IPTV stream
+                // URLs (http/https, iptv: media id) likewise: an external
+                // controller must not inject arbitrary stream URLs.
                 val local = if (!ownApp) null else {
-                    item.requestMetadata.mediaUri?.takeIf { it.scheme == "file" || it.scheme == "content" }
-                        ?: item.mediaMetadata.extras?.getString("local_uri")?.let(Uri::parse)
+                    item.requestMetadata.mediaUri?.takeIf {
+                        it.scheme == "file" || it.scheme == "content" ||
+                            (item.mediaId.startsWith("iptv:") && (it.scheme == "http" || it.scheme == "https"))
+                    } ?: item.mediaMetadata.extras?.getString("local_uri")?.let(Uri::parse)
+                        ?.takeIf {
+                            it.scheme == "file" || it.scheme == "content" ||
+                                (item.mediaId.startsWith("iptv:") && (it.scheme == "http" || it.scheme == "https"))
+                        }
                 }
                 if (local != null) {
 
@@ -443,6 +451,10 @@ private class StreamRecoverer(
 
         if (item.localConfiguration?.uri?.scheme == "file" ||
             item.localConfiguration?.uri?.scheme == "content") return
+        // IPTV has nothing to re-extract: the playlist URL is the stream.
+        // Recovery would fail extraction and skip the channel; leave the
+        // error to the player's panel (real message + Retry) instead.
+        if (item.mediaId.startsWith("iptv:")) return
         val id = item.mediaId
         val position = player.currentPosition
         if (id != lastId || position >= lastPositionMs + PROGRESS_MS) attempts = 0
@@ -687,6 +699,7 @@ private class SponsorSkipper(private val player: ExoPlayer) : Player.Listener {
 
 @OptIn(UnstableApi::class)
 private class YouTubeMediaSourceFactory(context: Context) : MediaSource.Factory {
+    private val appContext: Context = context.applicationContext
     private val dataSourceFactory: DataSource.Factory = DefaultDataSource.Factory(
         context,
         OkHttpDataSource.Factory(Net.mediaClient).setUserAgent(Net.MEDIA_USER_AGENT),
@@ -716,6 +729,9 @@ private class YouTubeMediaSourceFactory(context: Context) : MediaSource.Factory 
         if (mediaItem.localConfiguration?.uri?.scheme == "file" ||
             mediaItem.localConfiguration?.uri?.scheme == "content") {
             return fallback.createMediaSource(mediaItem)
+        }
+        if (mediaItem.mediaId.startsWith("iptv:")) {
+            return iptvSource(mediaItem)
         }
         val info = StreamCache.get(mediaItem.mediaId) ?: return fallback.createMediaSource(mediaItem)
         val isLive = info.streamType == org.schabi.newpipe.extractor.stream.StreamType.LIVE_STREAM
@@ -835,5 +851,39 @@ private class YouTubeMediaSourceFactory(context: Context) : MediaSource.Factory 
 
         return ProgressiveMediaSource.Factory(cachedDataSourceFactory)
             .createMediaSource(mediaItem.buildUpon().setUri(url).build())
+    }
+
+    /**
+     * IPTV channel: HLS by default (most playlist URLs carry no usable
+     * extension, so type inference would misread them as progressive),
+     * DASH for .mpd, progressive for known file extensions. Per-channel
+     * #EXTVLCOPT user-agent/referrer ride as default request headers.
+     * Live segments are never cached.
+     */
+    private fun iptvSource(mediaItem: MediaItem): MediaSource {
+        val extras = mediaItem.mediaMetadata.extras
+        val userAgent = extras?.getString("iptv_ua")?.ifBlank { null }
+        val referrer = extras?.getString("iptv_referrer")?.ifBlank { null }
+        val factory: DataSource.Factory = if (userAgent == null && referrer == null) {
+            dataSourceFactory
+        } else {
+            val headers = buildMap {
+                if (referrer != null) put("Referer", referrer)
+            }
+            DefaultDataSource.Factory(
+                appContext,
+                OkHttpDataSource.Factory(Net.mediaClient)
+                    .setUserAgent(userAgent ?: Net.MEDIA_USER_AGENT)
+                    .setDefaultRequestProperties(headers),
+            )
+        }
+        val path = mediaItem.localConfiguration?.uri?.path.orEmpty().lowercase()
+        return when {
+            path.endsWith(".mpd") -> DashMediaSource.Factory(factory).createMediaSource(mediaItem)
+            path.endsWith(".mp4") || path.endsWith(".mkv") || path.endsWith(".webm") ||
+                path.endsWith(".mp3") || path.endsWith(".aac") || path.endsWith(".ts") ->
+                ProgressiveMediaSource.Factory(factory).createMediaSource(mediaItem)
+            else -> HlsMediaSource.Factory(factory).createMediaSource(mediaItem)
+        }
     }
 }
