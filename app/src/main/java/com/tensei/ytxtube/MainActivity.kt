@@ -764,10 +764,16 @@ fun YtxTubeApp() {
                 .widthIn(max = if (TvMode.isTv) 1280.dp else Dp.Unspecified)
                 .fillMaxHeight(),
             transitionSpec = {
+                // Shared-axis: content slides from the side of the tab
+                // you came from (tab order direction), crossfading.
+                // AnimatedContent keeps outgoing/incoming state alive
+                // during the transition; feeds are not reloaded.
+                val direction = if (targetState.ordinal >= initialState.ordinal) 1 else -1
                 if (reduced) fadeIn(snap()) togetherWith fadeOut(snap())
                 else (fadeIn(tween(Motion.PageEnterMs, easing = Motion.Emphasized)) +
-                    slideInVertically(tween(Motion.PageRiseMs, easing = Motion.Emphasized)) { (it / 35).coerceIn(8, 24) }) togetherWith
-                    fadeOut(tween(Motion.PageExitMs))
+                    slideInHorizontally(tween(Motion.PageRiseMs, easing = Motion.Emphasized)) { direction * (it / 14).coerceIn(24, 72) }) togetherWith
+                    (fadeOut(tween(Motion.PageExitMs)) +
+                        slideOutHorizontally(tween(Motion.PageRiseMs, easing = Motion.Emphasized)) { -direction * (it / 18).coerceIn(18, 56) })
             },
             label = "tabs",
         ) { t ->
@@ -1083,11 +1089,16 @@ fun YtxTubeApp() {
             ) {
                 Tab.entries.filter { it != Tab.Shorts || ShortsSuggestionSettings.enabled }.forEach { t ->
                     val active = t == tab
+                    val railColor by animateColorAsState(
+                        if (active) Color(0xFFFF0033) else Color.Transparent,
+                        animationSpec = if (reduced) snap() else tween(220),
+                        label = "railTabColor",
+                    )
                     Column(
                         Modifier
                             .width(64.dp)
                             .clip(RoundedCornerShape(20.dp))
-                            .background(if (active) Color(0xFFFF0033) else Color.Transparent)
+                            .background(railColor)
                             .selectable(selected = active, role = Role.Tab) { selectTab(t) }
                             .padding(vertical = 8.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -1127,8 +1138,8 @@ fun YtxTubeApp() {
         }
         AnimatedVisibility(
             visible = showBottomBar && !TvMode.isTv && !isTablet,
-            enter = slideInVertically(tween(260, easing = Motion.Emphasized)) { it } + fadeIn(tween(160)),
-            exit = slideOutVertically(tween(200, easing = Motion.Emphasized)) { it } + fadeOut(tween(140)),
+            enter = if (reduced) fadeIn(snap()) else slideInVertically(tween(260, easing = Motion.Emphasized)) { it } + fadeIn(tween(160)),
+            exit = if (reduced) fadeOut(snap()) else slideOutVertically(tween(200, easing = Motion.Emphasized)) { it } + fadeOut(tween(140)),
             modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
         ) {
             NavPill(selected = tab, onSelect = { selectTab(it) }, modifier = Modifier.fillMaxWidth())
