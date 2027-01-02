@@ -973,7 +973,7 @@ fun LiquidMiniPlayer(
             .clip(shape)
     ) {
         if (state.isMusicMode) {
-            MiniDetails(state, interactive = true)
+            Row(Modifier.fillMaxSize()) { MiniDetails(state, interactive = true) }
         } else {
             Row(
                 Modifier.fillMaxSize().padding(start = MiniThumbStart, end = 4.dp),
@@ -1288,7 +1288,7 @@ private fun MorphingMiniDetails(state: PlayerState, morph: PlayerMorph) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (state.isMusicMode) {
-            Box(Modifier.fillMaxSize()) {
+            Row(Modifier.fillMaxSize()) {
                 MiniDetails(state, interactive = false)
             }
         } else {
