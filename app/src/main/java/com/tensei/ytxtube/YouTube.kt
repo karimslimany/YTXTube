@@ -388,18 +388,6 @@ object YouTube {
         FeedPage(items, page.next)
     }
 
-    suspend fun searchMusic(query: String): List<VideoItem> = withContext(Dispatchers.IO) {
-        val q = query.trim()
-        val musicQuery = if (q.contains("song", ignoreCase = true) || q.contains("music", ignoreCase = true) || q.contains("audio", ignoreCase = true) || q.contains("lyrics", ignoreCase = true)) {
-            q
-        } else {
-            "$q official audio"
-        }
-        search(musicQuery).filter { video ->
-            video.durationSec in 45..720 || video.durationSec == 0L
-        }
-    }
-
     suspend fun searchSuggestions(query: String): List<String> = withContext(Dispatchers.IO) {
         val q = query.trim()
         if (q.isEmpty()) emptyList()

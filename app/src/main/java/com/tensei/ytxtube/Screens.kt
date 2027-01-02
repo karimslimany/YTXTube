@@ -969,7 +969,6 @@ private fun PlaylistTile(playlist: PlaylistRef, modifier: Modifier, onClick: () 
     val shape = RoundedCornerShape(26.dp)
     val (icon, tone) = when (playlist.id) {
         "WL" -> Icons.Rounded.WatchLater to c.primaryContainer
-        "MDL" -> Icons.Rounded.MusicNote to c.tertiaryContainer
         "LL" -> Icons.Rounded.ThumbUp to c.secondaryContainer
         "DL" -> Icons.Rounded.Download to c.secondaryContainer
         else -> Icons.AutoMirrored.Rounded.PlaylistPlay to c.secondaryContainer

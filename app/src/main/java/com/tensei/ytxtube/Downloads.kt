@@ -600,17 +600,6 @@ object Downloads {
         return true
     }
 
-    /** Publish completed downloads to Music/Tubo instead of Downloads. */
-    fun setPublishToMusic(): Boolean {
-        if (!initialized || tasks.isNotEmpty() || jobs.isNotEmpty()) return false
-        prefs.edit()
-            .remove(KEY_CUSTOM_TREE)
-            .remove(KEY_CUSTOM_DIR)
-            .putBoolean(KEY_PUBLISH_MUSIC, true)
-            .apply()
-        return true
-    }
-
     fun resetToDefaultDownloadDir(): Boolean {
         if (!initialized || tasks.isNotEmpty() || jobs.isNotEmpty()) return false
         prefs.edit()
@@ -734,10 +723,9 @@ object Downloads {
         }
         .maxByOrNull { max(it.averageBitrate, it.bitrate) }
 
-    val musicDownloads: List<DownloadTask>
+    val audioDownloads: List<DownloadTask>
         get() = tasks.filter { (it.height == 0 || it.fileName.endsWith(".m4a")) && it.status == DownloadStatus.Complete }
 
-    fun enqueueMusic(video: VideoItem): Boolean = enqueueAudio(video)
 
     fun enqueueAudio(video: VideoItem): Boolean {
         if (!initialized) return false

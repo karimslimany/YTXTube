@@ -233,7 +233,6 @@ class LibraryData(scope: CoroutineScope) {
         else FeedPage(emptyList(), null)
     }
     val history = FeedState(scope) { InnerTube.history(it) }
-    val music = FeedState(scope) { YouTube.searchPage("music", it) }
     val live = FeedState(scope) { YouTube.searchPage("live", it, liveOnly = true) }
     val podcasts = FeedState(scope) { YouTube.searchPage("podcast", it) }
     var channels by mutableStateOf<List<ChannelRef>>(emptyList())
@@ -256,9 +255,6 @@ class LibraryData(scope: CoroutineScope) {
     fun playlistFeed(id: String) = FeedState(scope) {
         if (id.startsWith(LocalPlaylists.ID_PREFIX)) {
             FeedPage(LocalPlaylists.videosFor(id), null)
-        } else if (id == "MDL") {
-            val items = Downloads.musicDownloads.map { it.toVideoItem() }
-            FeedPage(items, null)
         } else if (id == "DL") {
             FeedPage(emptyList(), null)
         } else {
@@ -268,7 +264,7 @@ class LibraryData(scope: CoroutineScope) {
 
     fun reset() {
         home.reset(); subscriptions.reset(); history.reset()
-        music.reset(); live.reset(); podcasts.reset()
+        live.reset(); podcasts.reset()
         channels = emptyList(); playlists = emptyList()
     }
 }

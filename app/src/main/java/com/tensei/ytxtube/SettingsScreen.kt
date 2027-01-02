@@ -1144,7 +1144,6 @@ private fun QualitySelectionDialog(
 private fun DownloadFolderSelectionDialog(
     currentPath: String,
     onResetDefault: () -> Unit,
-    onSelectMusic: () -> Unit,
     onCustomPick: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -1212,47 +1211,7 @@ private fun DownloadFolderSelectionDialog(
                     }
                 }
 
-                Spacer(Modifier.height(6.dp))
-
-                val musicDir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC), "Tubo").absolutePath
-                val isMusic = currentPath == musicDir
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(if (isMusic) c.primaryContainer.copy(alpha = 0.5f) else Color.Transparent)
-                        .pressable { onSelectMusic() }
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(
-                        Icons.Rounded.MusicNote,
-                        contentDescription = null,
-                        tint = if (isMusic) c.primary else c.onSurfaceVariant,
-                        modifier = Modifier.size(24.dp),
-                    )
-                    Spacer(Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Music/Tubo",
-                            fontWeight = if (isMusic) FontWeight.SemiBold else FontWeight.Medium,
-                            fontSize = 13.sp,
-                            color = if (isMusic) c.primary else c.onSurface,
-                        )
-                        Text(
-                            text = I18n.t("music_dir_sub", "Dedicated Music directory"),
-                            fontSize = 11.sp,
-                            color = c.onSurfaceVariant,
-                        )
-                    }
-                    if (isMusic) {
-                        Icon(Icons.Rounded.Check, null, tint = c.primary, modifier = Modifier.size(18.dp))
-                    }
-                }
-
-                Spacer(Modifier.height(6.dp))
-
-                val isCustom = !isDefault && !isMusic
+                val isCustom = !isDefault
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1651,10 +1610,6 @@ private fun GeneralModificationContent(
                 reportFolderResult(Downloads.resetToDefaultDownloadDir())
                 showFolderDialog = false
             },
-            onSelectMusic = {
-                reportFolderResult(Downloads.setPublishToMusic())
-                showFolderDialog = false
-            },
             onCustomPick = {
                 runCatching { folderPicker.launch(null) }
                 showFolderDialog = false
@@ -1895,7 +1850,7 @@ private fun StorageUsageContent(context: Context, onCacheCleared: () -> Unit) {
 
         StorageItemRow(label = I18n.t("app_core_engine", "App & Core engine"), sizeStr = formatStorageBytes(storageData.ytxApp))
         StorageItemRow(label = I18n.t("stream_video_cache", "Stream & video cache"), sizeStr = if (isCalculating && storageData.ytxCache == 0L) "..." else formatStorageBytes(storageData.ytxCache))
-        StorageItemRow(label = I18n.t("downloaded_media", "Downloaded videos & music"), sizeStr = if (isCalculating && storageData.ytxDownloads == 0L) "..." else formatStorageBytes(storageData.ytxDownloads))
+        StorageItemRow(label = I18n.t("downloaded_media", "Downloaded videos and audio"), sizeStr = if (isCalculating && storageData.ytxDownloads == 0L) "..." else formatStorageBytes(storageData.ytxDownloads))
         StorageItemRow(label = I18n.t("saved_offline_data", "Saved offline data & config"), sizeStr = if (isCalculating && storageData.ytxData == 0L) "..." else formatStorageBytes(storageData.ytxData))
 
         Spacer(Modifier.height(14.dp))
@@ -1937,7 +1892,7 @@ private fun StorageUsageContent(context: Context, onCacheCleared: () -> Unit) {
             androidx.compose.material3.AlertDialog(
                 onDismissRequest = { confirmClear = false },
                 title = { Text(I18n.t("clear_cache_downloads", "Clear Tubo Cache & Downloads")) },
-                text = { Text(I18n.t("clear_cache_downloads_confirm", "This deletes all downloaded videos and music plus the cache. This cannot be undone.")) },
+                text = { Text(I18n.t("clear_cache_downloads_confirm", "This deletes all downloaded videos and audio plus the cache. This cannot be undone.")) },
                 confirmButton = {
                     androidx.compose.material3.TextButton(onClick = {
                         confirmClear = false

@@ -426,7 +426,6 @@ class PlayerState(private val scope: CoroutineScope) {
         screenLocked = false
         // Record every play locally so Watch History works signed out too (#54).
         WatchHistory.record(item)
-        if (isMusicMode) RecentMusic.record(item)
         details = null
         error = null
         firstFrameRendered = false

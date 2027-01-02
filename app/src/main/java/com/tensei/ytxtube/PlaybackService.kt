@@ -281,14 +281,9 @@ class PlaybackService : MediaLibraryService() {
             params: MediaLibraryService.LibraryParams?,
         ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
             WatchHistory.load()
-            RecentMusic.load()
             val items: List<MediaItem> = when (parentId) {
-                "root" -> listOf(
-                    browsable("history", "Watch History"),
-                    browsable("music", "Recent Music"),
-                )
+                "root" -> listOf(browsable("history", "Watch History"))
                 "history" -> WatchHistory.videos.take(50).map(::playable)
-                "music" -> RecentMusic.items.take(50).map(::playable)
                 else -> emptyList()
             }
             return com.google.common.util.concurrent.Futures.immediateFuture(
@@ -301,16 +296,15 @@ class PlaybackService : MediaLibraryService() {
             browser: MediaSession.ControllerInfo,
             mediaId: String,
         ): ListenableFuture<LibraryResult<MediaItem>> {
-            if (mediaId !in setOf("root", "history", "music") && !videoId.matches(mediaId)) {
+            if (mediaId !in setOf("root", "history") && !videoId.matches(mediaId)) {
                 return com.google.common.util.concurrent.Futures.immediateFuture(
                     LibraryResult.ofError(SessionError.ERROR_BAD_VALUE),
                 )
             }
             WatchHistory.load()
-            RecentMusic.load()
             val item = when (mediaId) {
-                "root", "history", "music" -> browsable(mediaId, "Tubo")
-                else -> (WatchHistory.videos + RecentMusic.items).firstOrNull { it.id == mediaId }
+                "root", "history" -> browsable(mediaId, "Tubo")
+                else -> WatchHistory.videos.firstOrNull { it.id == mediaId }
                     ?.let(::playable)
                     ?: MediaItem.Builder().setMediaId(mediaId).setUri(YouTube.watchUrl(mediaId)).build()
             }
