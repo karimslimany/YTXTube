@@ -73,7 +73,8 @@ class YTXTubeApplication : Application(), ImageLoaderFactory {
         YoutubeStreamExtractor.setPoTokenProvider(YtxPoTokenProvider(poTokenGenerator))
 
 
-        YoutubeStreamExtractor.setFetchIosClient(true)
+        // NewPipeExtractor 0.27 removed the iOS client (PoToken no longer
+        // generatable for it); extraction uses WEB + PoToken provider.
         HdrItags.install()
         ThemeSettings.init(this)
         // HdrSupport.init enumerates every codec; it runs on the bg-init
