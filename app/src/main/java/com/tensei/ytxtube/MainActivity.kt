@@ -66,14 +66,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Home
-import androidx.compose.material.icons.outlined.MusicNote
+import androidx.compose.material.icons.outlined.Subscriptions
 import androidx.compose.material.icons.outlined.PlayCircle
-import androidx.compose.material.icons.outlined.VideoLibrary
 import androidx.compose.material.icons.outlined.AccountCircle
 import androidx.compose.material.icons.rounded.Home
-import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.Subscriptions
 import androidx.compose.material.icons.rounded.PlayCircle
-import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material3.Icon
@@ -263,26 +261,27 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+// Four tabs, official-style (user request 2027-01-02): Home, Shorts,
+// Subscriptions in the center, You. No Downloads tab (downloads live
+// inside You) and no YTX Music tab/feature entry at all.
 enum class Tab(val defaultLabel: String, val icon: ImageVector, val selectedIcon: ImageVector) {
     Home("Home", Icons.Outlined.Home, Icons.Rounded.Home),
-    Music("Music", Icons.Outlined.MusicNote, Icons.Rounded.MusicNote),
     Shorts("Shorts", Icons.Outlined.PlayCircle, Icons.Rounded.PlayCircle),
-    Library("Library", Icons.Outlined.VideoLibrary, Icons.Rounded.VideoLibrary),
-    Downloads("Saved", Icons.Outlined.AccountCircle, Icons.Rounded.AccountCircle);
+    Subscriptions("Subscriptions", Icons.Outlined.Subscriptions, Icons.Rounded.Subscriptions),
+    You("You", Icons.Outlined.AccountCircle, Icons.Rounded.AccountCircle);
 
     val label: String
         get() = when (this) {
             Home -> I18n.t("tab_home", defaultLabel)
-            Music -> I18n.t("tab_music", defaultLabel)
             Shorts -> I18n.t("tab_shorts", defaultLabel)
-            Library -> I18n.t("tab_library", defaultLabel)
-            Downloads -> I18n.t("tab_downloads", defaultLabel)
+            Subscriptions -> I18n.t("subscriptions", defaultLabel)
+            You -> I18n.t("tab_you", defaultLabel)
         }
 }
 
 
-internal val NavHeight = 56.dp
-private val NavLift = 10.dp
+internal val NavHeight = 68.dp
+private val NavLift = 12.dp
 private val MiniWidth = 368.dp
 private val MiniGap = 8.dp
 
@@ -301,11 +300,11 @@ fun YtxTubeApp() {
     var updateFeedbackError by remember { mutableStateOf(false) }
     val search = remember { SearchState(scope) }
     val lib = remember { LibraryData(scope) }
-    // Hoisted so a tab switch (which disposes MusicScreen) keeps its
-    // feed, scroll, search and open mix instead of refetching.
-    val musicState = remember { MusicFeedState(scope) }
     var signingIn by remember { mutableStateOf(false) }
     var openSettings by remember { mutableStateOf(false) }
+    // Downloads is a screen opened from You (and download notices),
+    // not a bottom-bar tab.
+    var openDownloads by remember { mutableStateOf(false) }
     LaunchedEffect(updateState.message) {
         updateState.message?.let {
             // Manual check from Settings: result in its dialog, not a toast.
@@ -604,11 +603,12 @@ fun YtxTubeApp() {
     BackHandler(enabled = showFullscreen) { exitFullscreen() }
     BackHandler(enabled = !showFullscreen && player.expanded) { player.expanded = false }
     BackHandler(enabled = !player.expanded && openSettings) { openSettings = false }
+    BackHandler(enabled = !player.expanded && openDownloads) { openDownloads = false }
     BackHandler(enabled = !player.expanded && openAllSubscriptions && openChannel == null) { openAllSubscriptions = false }
     // Back from a tab goes Home — including Shorts. Entering PiP here
     // looked like exiting the app and reopening returned to the same
     // Short with no way out (user report 2027-01-01).
-    BackHandler(enabled = !player.expanded && tab != Tab.Home && openPlaylist == null && openChannel == null && !openAllSubscriptions && !openSettings && !openSearch && !signingIn && shortsEntry == null) {
+    BackHandler(enabled = !player.expanded && tab != Tab.Home && openPlaylist == null && openChannel == null && !openAllSubscriptions && !openSettings && !openDownloads && !openSearch && !signingIn && shortsEntry == null) {
         tab = Tab.Home
     }
     BackHandler(enabled = !player.expanded && openSearch) { openSearch = false }
@@ -621,7 +621,7 @@ fun YtxTubeApp() {
         shortsEntry = null
     }
 
-    val canHandleRootBack = !player.expanded && !openSettings && !openAllSubscriptions &&
+    val canHandleRootBack = !player.expanded && !openSettings && !openDownloads && !openAllSubscriptions &&
         tab == Tab.Home && openPlaylist == null && openChannel == null &&
         !openSearch && !signingIn && !showFullscreen && shortsEntry == null
     BackHandler(enabled = canHandleRootBack) {
@@ -711,7 +711,7 @@ fun YtxTubeApp() {
             LocalVideoSurface provides if (pip.active) NoVideoSurface else sharedSurface,
             LocalPictureInPicture provides pip,
             LocalVideoMenu provides { optionsFor = it },
-            LocalOpenDownloads provides { tab = Tab.Downloads },
+            LocalOpenDownloads provides { openDownloads = true },
             LocalChannelOpener provides { url ->
 
                 player.expanded = false
@@ -773,18 +773,7 @@ fun YtxTubeApp() {
                     onSignIn = { signingIn = true }, onAccount = { openSettings = true },
                     onOpenShorts = { item -> shortsEntry = item },
                     scrollToTop = scrollToTop[Tab.Home] ?: 0,
-                    onOpenLibrary = { tab = Tab.Library },
-                    backEnabled = !player.expanded && !openSettings && !openSearch && !signingIn &&
-                        !showFullscreen && !openAllSubscriptions && openChannel == null &&
-                        openPlaylist == null && shortsEntry == null,
-                )
-                Tab.Music -> MusicScreen(
-                    lib, musicState, contentPadding, onOpen = player::openMusic, onSearch = { openSearch = true },
-                    onAccount = { openSettings = true },
-                    onPlayNext = player::playNextMusic,
-                    onPlayLast = player::playLastMusic,
-                    onOpenQueue = { items, index -> player.openMusicQueue(items, index) },
-                    scrollToTop = scrollToTop[Tab.Music] ?: 0,
+                    onOpenLibrary = { tab = Tab.You },
                     backEnabled = !player.expanded && !openSettings && !openSearch && !signingIn &&
                         !showFullscreen && !openAllSubscriptions && openChannel == null &&
                         openPlaylist == null && shortsEntry == null,
@@ -802,8 +791,15 @@ fun YtxTubeApp() {
                     },
                     onCommentsOpenChange = { isShortsCommentsOpen = it },
                 )
-                Tab.Library -> LibraryScreen(
-                    lib, contentPadding, onOpen = player::open, onOpenPlaylist = { ref -> if (ref.id == "DL") tab = Tab.Downloads else openPlaylist = ref },
+                Tab.Subscriptions -> SubscriptionsScreen(
+                    lib, contentPadding, onOpen = player::open,
+                    onSearch = { openSearch = true },
+                    onSignIn = { signingIn = true }, onAccount = { openSettings = true },
+                    scrollToTop = scrollToTop[Tab.Subscriptions] ?: 0,
+                    onOpenAllSubscriptions = { openAllSubscriptions = true },
+                )
+                Tab.You -> LibraryScreen(
+                    lib, contentPadding, onOpen = player::open, onOpenPlaylist = { ref -> if (ref.id == "DL") openDownloads = true else openPlaylist = ref },
                     onOpenShorts = { shortsEntry = it },
                     onOpenChannel = { url ->
                         player.expanded = false
@@ -811,19 +807,10 @@ fun YtxTubeApp() {
                         openChannel = url
                     },
                     onOpenAllSubscriptions = { openAllSubscriptions = true },
+                    onOpenDownloads = { openDownloads = true },
                     onSearch = { openSearch = true },
                     onSignIn = { signingIn = true }, onAccount = { openSettings = true },
-                    scrollToTop = scrollToTop[Tab.Library] ?: 0,
-                )
-                Tab.Downloads -> DownloadsScreen(
-                    contentPadding,
-                    onOpen = player::open,
-                    onOpenMusic = player::openMusic,
-                    onBrowse = { tab = Tab.Home },
-                    onBrowseMusic = { tab = Tab.Music },
-                    onSearch = { openSearch = true },
-                    onAccount = { openSettings = true },
-                    scrollToTop = scrollToTop[Tab.Downloads] ?: 0,
+                    scrollToTop = scrollToTop[Tab.You] ?: 0,
                 )
             }
         }
@@ -855,8 +842,7 @@ fun YtxTubeApp() {
                     pl, feed, contentPadding,
                     onBack = { openPlaylist = null },
                     onOpen = { video ->
-                        if (pl.id == "MDL") player.openMusic(video)
-                        else player.open(video)
+                        player.open(video)
                     },
                     channelAvatarSeed = lib.channels.associate { it.id to it.avatar },
                 )
@@ -906,12 +892,11 @@ fun YtxTubeApp() {
             SettingsScreen(
                 onBack = { openSettings = false },
                 onSignIn = { signingIn = true },
-                onSignedOut = { lib.reset(); musicState.reset(); lib.home.refresh(); player.refreshAccountState() },
+                onSignedOut = { lib.reset(); lib.home.refresh(); player.refreshAccountState() },
                 onAccountSwitched = {
                     scope.launch {
                         appFlipRotation.animateTo(90f, tween(240, easing = androidx.compose.animation.core.FastOutLinearInEasing))
                         lib.reset()
-                        musicState.reset()
                         lib.home.refresh()
                         player.refreshAccountState()
                         appFlipRotation.snapTo(-90f)
@@ -925,6 +910,23 @@ fun YtxTubeApp() {
                 updateFeedbackError = updateFeedbackError,
                 onUpdateFeedbackDismiss = { updateFeedback = null },
             )
+        }
+
+
+        AnimatedVisibility(
+            visible = openDownloads,
+            enter = if (reduced) fadeIn(snap()) else slideInHorizontally(tween(340, easing = Motion.Emphasized)) { it } + fadeIn(tween(120)),
+            exit = if (reduced) fadeOut(snap()) else slideOutHorizontally(tween(300, easing = Motion.Emphasized)) { it } + fadeOut(tween(220)),
+        ) {
+            Box(Modifier.fillMaxSize().background(c.surface).overlayTouchBlock()) {
+                DownloadsScreen(
+                    contentPadding,
+                    onOpen = player::open,
+                    onBrowse = { openDownloads = false; tab = Tab.Home },
+                    onSearch = { openSearch = true },
+                    onAccount = { openSettings = true },
+                )
+            }
         }
 
 
@@ -1033,8 +1035,6 @@ fun YtxTubeApp() {
 
         val selectTab: (Tab) -> Unit = { selected ->
             when {
-                selected == Tab.Downloads -> tab = Tab.Library
-
                 selected == tab && openSearch -> openSearch = false
                 selected == tab && openChannel != null -> openChannel = null
                 selected == tab && openPlaylist != null -> openPlaylist = null
@@ -1045,6 +1045,7 @@ fun YtxTubeApp() {
                     openChannel = null
                     openAllSubscriptions = false
                     openSearch = false
+                    openDownloads = false
                     tab = selected
                 }
             }
@@ -1056,7 +1057,7 @@ fun YtxTubeApp() {
         // (user report 2027-01-01 — it was always visible and covered
         // the seek bar). Back returns to Home; tablet/TV side rails
         // are not bottom bars and stay for navigation.
-        val showNavRail = !openSettings && shortsEntry == null && !pip.active && !navHiddenByScroll
+        val showNavRail = !openSettings && !openDownloads && shortsEntry == null && !pip.active && !navHiddenByScroll
         val showBottomBar = showNavRail && tab != Tab.Shorts
         // YouTube tablet layout: left navigation rail instead of bottom bar.
         if (isTablet && showNavRail) {
@@ -1074,20 +1075,28 @@ fun YtxTubeApp() {
                 Tab.entries.filter { it != Tab.Shorts || ShortsSuggestionSettings.enabled }.forEach { t ->
                     val active = t == tab
                     Column(
-                        Modifier.selectable(selected = active, role = Role.Tab) { selectTab(t) }
-                            .padding(vertical = 6.dp),
+                        Modifier
+                            .width(64.dp)
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(if (active) Color(0xFFFF0033) else Color.Transparent)
+                            .selectable(selected = active, role = Role.Tab) { selectTab(t) }
+                            .padding(vertical = 8.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
-                        Icon(
+                        if (t == Tab.You && Account.profile != null) {
+                            ChannelAvatar(Account.profile!!.avatar, Account.profile!!.name, size = 26)
+                        } else Icon(
                             if (active) t.selectedIcon else t.icon,
-                            contentDescription = t.defaultLabel,
-                            tint = if (active) c.onSurface else c.onSurfaceVariant,
+                            contentDescription = t.label,
+                            tint = if (active) Color.White else c.onSurfaceVariant,
                             modifier = Modifier.size(26.dp),
                         )
                         Text(
-                            t.defaultLabel,
+                            t.label,
                             fontSize = 10.sp,
-                            color = if (active) c.onSurface else c.onSurfaceVariant,
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                            color = if (active) Color.White else c.onSurfaceVariant,
+                            maxLines = 1,
                         )
                     }
                 }
@@ -1158,8 +1167,7 @@ fun YtxTubeApp() {
                 onDone = {
                     signingIn = false
                     lib.reset()
-                    musicState.reset()
-                    lib.home.refresh()
+                                        lib.home.refresh()
                     lib.loadChannels()
                     player.refreshAccountState()
                 },
@@ -1251,7 +1259,7 @@ fun YtxTubeApp() {
                     Spacer(Modifier.width(8.dp))
                     TextButton(
                         onClick = {
-                            tab = Tab.Downloads
+                            openDownloads = true
                             downloadNotice = null
                             if (showPlayer) player.expanded = false
                         },

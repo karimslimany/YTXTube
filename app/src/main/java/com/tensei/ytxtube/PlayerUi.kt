@@ -1703,35 +1703,7 @@ fun BitChordMusicPlayer(
             }
         }
     }
-
-    if (showTrackMenu) {
-        MusicTrackOptionsSheet(
-            track = item,
-            onPlayNext = { state.playNextMusic(item) },
-            onPlayLast = { state.playLastMusic(item) },
-            onDownloadAudio = {
-                val queued = Downloads.enqueueMusic(item)
-                Toast.makeText(
-                    context,
-                    if (queued) "Downloading audio: ${item.title}" else "Already queued or downloaded",
-                    Toast.LENGTH_SHORT,
-                ).show()
-            },
-            onShare = {
-                val send = Intent(Intent.ACTION_SEND)
-                    .setType("text/plain")
-                    .putExtra(Intent.EXTRA_TEXT, "https://youtu.be/${item.id}")
-                context.startActivity(Intent.createChooser(send, item.title))
-            },
-            onDismiss = { showTrackMenu = false },
-        )
-    }
 }
-
-
-
-
-
 
 @Composable
 private fun MusicLyricsPanel(

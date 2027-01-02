@@ -14,10 +14,15 @@ package com.tensei.ytxtube
 
 /** Tab to land on after process-death restore / cold start. Shorts
  *  autoplays on entry, so it is never a restore target. */
-internal fun restoredTab(savedName: String?): Tab =
-    Tab.entries.firstOrNull { it.name == savedName }
+internal fun restoredTab(savedName: String?): Tab = when (savedName) {
+    // Removed tabs migrate instead of resurrecting: Music is gone,
+    // Downloads/Library now live under You.
+    "Music" -> Tab.Home
+    "Downloads", "Library" -> Tab.You
+    else -> Tab.entries.firstOrNull { it.name == savedName }
         ?.takeIf { it != Tab.Shorts }
         ?: Tab.Home
+}
 
 internal enum class ShortsBackAction { CloseEntry, GoHome, None }
 

@@ -381,17 +381,14 @@ class PlayerState(private val scope: CoroutineScope) {
 
 
 
+    // YTX Music was removed (2027-01-02): former music entry points
+    // (audio downloads, old queues) now open as normal videos, keeping
+    // the rest as the regular queue. isMusicMode is never set true.
     fun openMusicQueue(items: List<VideoItem>, index: Int, expand: Boolean = true) {
         val item = items.getOrNull(index) ?: return
-        isMusicMode = true
-        applyVideoTrack()
-        musicQueue = items.drop(index + 1).filter { it.id != item.id }
-        if (expand) expanded = true
-        if (current?.id == item.id && error == null) return
-        if (!navigatingBack) current?.takeIf { it.id != item.id }?.let { pushPrevious(it) }
-        known[item.id] = item
-        show(item, startPlayback = true)
-        saveSession(force = true)
+        queue = items.drop(index + 1).filter { it.id != item.id }
+        musicQueue = emptyList()
+        open(item, expand)
     }
 
     fun playNextMusic(item: VideoItem) {
@@ -1300,12 +1297,13 @@ class PlayerState(private val scope: CoroutineScope) {
         if (player.mediaItemCount == 0 && current == null) {
             val session = SessionStore.loadPlayer()
             if (session != null) {
-                isMusicMode = session.isMusicMode
+                // Never resurrect the removed music mode from an old session.
+                isMusicMode = false
                 expanded = false
                 lastSessionSavedPositionMs = session.positionMs
                 known[session.current.id] = session.current
                 session.queue.forEach { known[it.id] = it }
-                if (isMusicMode) musicQueue = session.queue
+                queue = session.queue
                 show(session.current, startPlayback = false)
                 // Restore paused at the saved position, queue behind it.
                 startPlayback(session.current, startPositionMs = session.positionMs, autoPlay = false)

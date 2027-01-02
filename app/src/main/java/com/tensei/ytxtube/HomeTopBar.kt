@@ -43,7 +43,6 @@ import androidx.compose.ui.unit.sp
 enum class HomeSection(private val key: String, private val fallback: String) {
     Home("tab_home", "Home"),
     Subs("section_subs", "Subs"),
-    Music("tab_music", "Music"),
     Live("filter_live", "Live"),
     Podcasts("section_podcasts", "Podcasts");
 

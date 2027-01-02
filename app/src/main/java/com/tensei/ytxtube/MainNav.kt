@@ -62,45 +62,51 @@ internal fun QueueMessage(player: PlayerState, modifier: Modifier) {
 
 
 
+/**
+ * Floating rounded bottom bar in the official style the user asked for
+ * (2027-01-02 screenshot): dark pill surface with margins, the selected
+ * tab filled red behind icon + label, unselected tabs gray. Four tabs:
+ * Home, Shorts, Subscriptions, You (account avatar when signed in).
+ */
 @Composable
 internal fun NavPill(selected: Tab, onSelect: (Tab) -> Unit, modifier: Modifier = Modifier) {
     val c = MaterialTheme.colorScheme
     val view = LocalView.current
     val reduced = rememberReducedMotion()
-    val shape = RoundedCornerShape(0.dp)
+    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val red = Color(0xFFFF0033)
 
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .height(NavHeight + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()),
-        shape = shape,
-        color = c.surface,
+            .padding(start = 14.dp, end = 14.dp, bottom = navBottom + 10.dp)
+            .height(NavHeight),
+        shape = RoundedCornerShape(34.dp),
+        color = c.surfaceContainerHigh,
         tonalElevation = 0.dp,
+        shadowElevation = 10.dp,
     ) {
         Row(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(
-                    start = 6.dp, end = 6.dp, top = 4.dp,
-                    bottom = 4.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding(),
-                ),
+                .padding(horizontal = 6.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Tab.entries.filter { it != Tab.Shorts || ShortsSuggestionSettings.enabled }.forEach { t ->
                 val active = t == selected
                 val contentColor by animateColorAsState(
-                    if (active) c.onSurface else c.onSurfaceVariant,
+                    if (active) Color.White else c.onSurfaceVariant,
                     animationSpec = tween(180),
                     label = "tabContentColor",
                 )
                 val pillColor by animateColorAsState(
-                    Color.Transparent,
+                    if (active) red else Color.Transparent,
                     animationSpec = tween(180),
                     label = "tabPillColor",
                 )
                 val iconScale by animateFloatAsState(
-                    if (active) 1.08f else 1.0f,
+                    if (active) 1.06f else 1.0f,
                     animationSpec = if (reduced) snap() else spring(dampingRatio = 0.65f, stiffness = 450f),
                     label = "iconScale",
                 )
@@ -119,35 +125,37 @@ internal fun NavPill(selected: Tab, onSelect: (Tab) -> Unit, modifier: Modifier 
                             view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
                             onSelect(t)
                         },
-                    shape = RoundedCornerShape(24.dp),
+                    shape = RoundedCornerShape(28.dp),
                     color = pillColor,
                     contentColor = contentColor,
                 ) {
-                    Box(
+                    Column(
                         modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center,
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
                     ) {
-                        Column(
-                            modifier = Modifier.padding(top = 2.5.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center,
-                        ) {
-                            if (t == Tab.Downloads && Account.profile != null) {
-                                Box(Modifier.semantics { contentDescription = t.label }) {
-                                    ChannelAvatar(Account.profile!!.avatar, Account.profile!!.name, size = 28)
-                                }
-                            } else Icon(
-                                if (active) t.selectedIcon else t.icon,
-                                contentDescription = t.label,
-                                tint = contentColor,
-                                modifier = Modifier
-                                    .size(26.dp)
-                                    .graphicsLayer {
-                                        scaleX = iconScale
-                                        scaleY = iconScale
-                                    },
-                            )
-                        }
+                        if (t == Tab.You && Account.profile != null) {
+                            Box(Modifier.semantics { contentDescription = t.label }) {
+                                ChannelAvatar(Account.profile!!.avatar, Account.profile!!.name, size = 26)
+                            }
+                        } else Icon(
+                            if (active) t.selectedIcon else t.icon,
+                            contentDescription = t.label,
+                            tint = contentColor,
+                            modifier = Modifier
+                                .size(25.dp)
+                                .graphicsLayer {
+                                    scaleX = iconScale
+                                    scaleY = iconScale
+                                },
+                        )
+                        Text(
+                            t.label,
+                            fontSize = 11.sp,
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                            color = contentColor,
+                            maxLines = 1,
+                        )
                     }
                 }
             }

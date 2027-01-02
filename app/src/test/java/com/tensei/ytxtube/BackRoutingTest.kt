@@ -12,9 +12,12 @@ class BackRoutingTest {
         assertEquals(Tab.Home, restoredTab(null))
         assertEquals(Tab.Home, restoredTab("Bogus"))
         assertEquals(Tab.Home, restoredTab("Home"))
-        assertEquals(Tab.Music, restoredTab("Music"))
-        assertEquals(Tab.Library, restoredTab("Library"))
-        assertEquals(Tab.Downloads, restoredTab("Downloads"))
+        // Removed tabs migrate: Music -> Home, Library/Downloads -> You.
+        assertEquals(Tab.Home, restoredTab("Music"))
+        assertEquals(Tab.You, restoredTab("Library"))
+        assertEquals(Tab.You, restoredTab("Downloads"))
+        assertEquals(Tab.Subscriptions, restoredTab("Subscriptions"))
+        assertEquals(Tab.You, restoredTab("You"))
     }
 
     @Test
@@ -23,7 +26,7 @@ class BackRoutingTest {
         assertEquals(ShortsBackAction.CloseEntry, shortsBackAction(Tab.Shorts, shortsEntryOpen = true))
         assertEquals(ShortsBackAction.CloseEntry, shortsBackAction(Tab.Home, shortsEntryOpen = true))
         assertEquals(ShortsBackAction.None, shortsBackAction(Tab.Home, shortsEntryOpen = false))
-        assertEquals(ShortsBackAction.None, shortsBackAction(Tab.Music, shortsEntryOpen = false))
+        assertEquals(ShortsBackAction.None, shortsBackAction(Tab.You, shortsEntryOpen = false))
     }
 
     @Test

@@ -1,5 +1,6 @@
 package com.tensei.ytxtube
 
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.key
 import androidx.compose.foundation.background
@@ -147,7 +148,14 @@ fun HomeScreen(
     backEnabled: Boolean = true,
 ) {
     val signedIn = Account.signedIn
-    var section by rememberSaveable { mutableStateOf(HomeSection.Home) }
+    // Name-based saver: the removed Music section migrates to Home
+    // instead of resurrecting or crashing on an old saved ordinal.
+    var section by rememberSaveable(
+        stateSaver = Saver<HomeSection, String>(
+            save = { it.name },
+            restore = { name -> HomeSection.entries.firstOrNull { it.name == name } ?: HomeSection.Home },
+        ),
+    ) { mutableStateOf(HomeSection.Home) }
     var todayOnly by rememberSaveable { mutableStateOf(false) }
     var reselected by remember { mutableStateOf(0) }
     var showNotifications by remember { mutableStateOf(false) }
@@ -156,7 +164,6 @@ fun HomeScreen(
     val feed = when (section) {
         HomeSection.Home -> lib.home
         HomeSection.Subs -> lib.subscriptions
-        HomeSection.Music -> lib.music
         HomeSection.Live -> lib.live
         HomeSection.Podcasts -> lib.podcasts
     }
@@ -641,6 +648,7 @@ fun LibraryScreen(
     onOpenPlaylist: (PlaylistRef) -> Unit,
     onOpenChannel: (String) -> Unit = {},
     onOpenAllSubscriptions: () -> Unit = {},
+    onOpenDownloads: () -> Unit = {},
     onSearch: () -> Unit,
     onSignIn: () -> Unit,
     onAccount: () -> Unit,
@@ -660,7 +668,7 @@ fun LibraryScreen(
     }
     CollapsingHeaderLayout(
         resetKey = scrollToTop to lib.history.generation,
-        header = { ScreenHeader(title = I18n.t("tab_library", "Library")) { HeaderActions(onSearch, onAccount) } },
+        header = { ScreenHeader(title = I18n.t("tab_you", "You")) { HeaderActions(onSearch, onAccount) } },
     ) { top ->
         PullToRefresh(
             enabled = signedIn,
@@ -669,6 +677,30 @@ fun LibraryScreen(
             topPadding = top,
         ) {
         LazyColumn(state = rememberScrollToTop(scrollToTop), contentPadding = contentPadding.withTop(top)) {
+            item(key = "downloadsEntry") {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp)
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                        .pressable(onClick = onOpenDownloads)
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Rounded.Download, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(26.dp))
+                    Spacer(Modifier.width(14.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(I18n.t("downloads", "Downloads"), fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
+                        Text(
+                            if (Downloads.busy) "Downloading…" else "Videos and audio saved on this device",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Text("›", fontSize = 22.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
             if (signedIn && Account.profile != null) {
                 item(key = "profileHeader") {
                     val profile = Account.profile!!

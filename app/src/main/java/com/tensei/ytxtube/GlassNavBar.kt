@@ -473,7 +473,7 @@ fun TvSideRail(
                 modifier = Modifier
                     .width(64.dp)
                     .clip(RoundedCornerShape(20.dp))
-                    .background(if (isSel) c.primary.copy(alpha = 0.16f) else Color.Transparent)
+                    .background(if (isSel) Color(0xFFFF0033) else Color.Transparent)
                     .pressable(pressedScale = 0.94f) { onSelect(t) }
                     .padding(vertical = 8.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -481,7 +481,7 @@ fun TvSideRail(
                 Icon(
                     if (isSel) t.selectedIcon else t.icon,
                     contentDescription = t.label,
-                    tint = if (isSel) c.primary else c.onSurfaceVariant,
+                    tint = if (isSel) Color.White else c.onSurfaceVariant,
                     modifier = Modifier.size(24.dp),
                 )
                 Spacer(Modifier.height(3.dp))
@@ -489,7 +489,7 @@ fun TvSideRail(
                     t.label,
                     fontSize = 10.sp,
                     fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
-                    color = if (isSel) c.primary else c.onSurfaceVariant,
+                    color = if (isSel) Color.White else c.onSurfaceVariant,
                     maxLines = 1,
                 )
             }
@@ -529,7 +529,7 @@ fun RowScope.LiquidNavTab(
 ) {
     val isLightTheme = !isDarkSurface && !isSystemInDarkTheme() && ThemeSettings.mode != "dark" && ThemeSettings.mode != "amoled"
     val contentColor = if (isLightTheme) Color.Black else Color.White
-    val active = tab == Tab.Downloads && Downloads.busy
+    val active = tab == Tab.You && Downloads.busy
 
     LiquidBottomTab(onClick = onClick) {
         Box(

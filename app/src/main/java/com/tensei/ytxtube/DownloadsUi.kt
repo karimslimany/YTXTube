@@ -217,9 +217,7 @@ private fun QualityChoiceRow(option: DownloadOption, selected: Boolean, onClick:
 fun DownloadsScreen(
     contentPadding: PaddingValues,
     onOpen: (VideoItem) -> Unit,
-    onOpenMusic: (VideoItem) -> Unit,
     onBrowse: () -> Unit,
-    onBrowseMusic: () -> Unit,
     onSearch: () -> Unit,
     onAccount: () -> Unit,
     scrollToTop: Int = 0,
@@ -242,7 +240,7 @@ fun DownloadsScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     DownloadSectionPill("Videos", videos.size, section == 0) { section = 0 }
-                    DownloadSectionPill("Music", music.size, section == 1) { section = 1 }
+                    DownloadSectionPill("Audio", music.size, section == 1) { section = 1 }
                 }
             }
             if (shown.isEmpty()) {
@@ -250,16 +248,16 @@ fun DownloadsScreen(
                     Box(Modifier.fillMaxWidth().padding(top = 28.dp)) {
                         EmptyState(
                             icon = if (section == 0) Icons.Rounded.Download else Icons.Rounded.MusicNote,
-                            title = if (section == 0) "No videos downloaded yet" else "No music downloaded yet",
+                            title = if (section == 0) "No videos downloaded yet" else "No audio downloaded yet",
                             body = if (section == 0) {
                                 "Videos you download are saved here and play without a connection."
                             } else {
-                                "Songs you download from Music are saved here for offline listening."
+                                "Audio you download is saved here for offline listening."
                             },
                             action = {
                                 PillButton(
-                                    if (section == 0) "Browse videos" else "Browse music",
-                                    if (section == 0) onBrowse else onBrowseMusic,
+                                    "Browse videos",
+                                    onBrowse,
                                 )
                             },
                         )
@@ -275,14 +273,11 @@ fun DownloadsScreen(
                     }
                 }
                 if (finished.isNotEmpty()) {
-                    item(key = "doneTitle") { SectionTitle(if (section == 0) "Videos" else "Music") }
+                    item(key = "doneTitle") { SectionTitle(if (section == 0) "Videos" else "Audio") }
                     items(finished, key = { "d-" + it.key }) { task ->
                         DownloadRow(
                             task,
-                            onOpen = {
-                                if (section == 0) onOpen(task.toVideoItem())
-                                else onOpenMusic(task.toVideoItem())
-                            },
+                            onOpen = { onOpen(task.toVideoItem()) },
                         )
                     }
                     item(key = "footer") { Spacer(Modifier.height(20.dp)) }
