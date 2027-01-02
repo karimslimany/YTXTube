@@ -183,6 +183,11 @@ private class ShortsFeedState(
 
     fun load(ctx: Context? = null) {
         if (loading || loaded) return
+        // Opening Shorts is play intent: start the lazy PoToken
+        // WebView/BotGuard warm-up now, in parallel with the feed
+        // fetch, instead of when the first extraction prefetch
+        // lands — first-Short startup paid the mint serially.
+        YTXTubeApplication.prewarmPoToken()
         loading = true
         error = null
         // Instant start from the warmed first page when there is one; a
@@ -455,6 +460,10 @@ fun ShortsScreen(
     // Temporary stall diagnostic (see formatStallDiag): only while a
     // stall lasts over two seconds, so a screenshot names the cause.
     var stallDiag by remember { mutableStateOf<String?>(null) }
+    // Startup phase timing for the diag line: when this Short became
+    // current, and how long its extraction took.
+    var loadStartedAtMs by remember { mutableLongStateOf(0L) }
+    var extractMs by remember { mutableLongStateOf(0L) }
     var loading by remember { mutableStateOf(false) }
     var muted by remember { mutableStateOf(false) }
     var position by remember { mutableLongStateOf(0L) }
@@ -659,6 +668,12 @@ fun ShortsScreen(
                 estimateKbps = PlaybackBandwidth.measuredKbps(),
                 positionMs = exo.currentPosition,
                 preloadCount = preload.activeCount(),
+                waitMs = if (loadStartedAtMs > 0) {
+                    System.currentTimeMillis() - loadStartedAtMs
+                } else {
+                    0
+                },
+                extractMs = extractMs,
             )
             delay(500)
         }
@@ -668,6 +683,8 @@ fun ShortsScreen(
     val currentId = current?.id
     LaunchedEffect(currentId) {
         if (currentId == null) return@LaunchedEffect
+        loadStartedAtMs = System.currentTimeMillis()
+        extractMs = 0L
         // Save where the previous Short stopped before switching away,
         // so swiping back resumes there instead of restarting at 0.
         exo.currentMediaItem?.mediaId?.takeIf { it != currentId }?.let { prevId ->
@@ -763,6 +780,7 @@ fun ShortsScreen(
         val loaded = withContext(Dispatchers.IO) {
             runCatching { StreamCache.getOrLoad(currentId) }.getOrNull()
         }
+        extractMs = System.currentTimeMillis() - loadStartedAtMs
         info = loaded
         if (loaded == null) {
             loading = false

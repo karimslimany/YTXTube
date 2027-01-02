@@ -725,7 +725,17 @@ object StreamCache {
         mine = FutureTask {
             try {
                 StreamInfo.getInfo(ServiceList.YouTube, YouTube.watchUrl(id)).also {
-                    Net.noteMediaHost(StreamSelection.pick(it).let { p -> (p.video ?: p.muxed)?.content })
+                    StreamSelection.pick(it).let { p ->
+                        Net.noteMediaHost((p.video ?: p.muxed)?.content)
+                        // Warm the exact segment hosts (video + audio
+                        // may differ) while extraction results are
+                        // fresh: first playback then skips cold
+                        // DNS/TLS on its critical path. HEAD only,
+                        // deduped per host in Net.
+                        Net.prewarmMediaHosts(
+                            listOf((p.video ?: p.muxed)?.content, p.audio?.content),
+                        )
+                    }
                     cacheIfCurrent(it)
                 }
             } catch (t: Throwable) {
@@ -733,7 +743,17 @@ object StreamCache {
 
                     entries.remove(id)
                     StreamInfo.getInfo(ServiceList.YouTube, YouTube.watchUrl(id)).also {
-                        Net.noteMediaHost(StreamSelection.pick(it).let { p -> (p.video ?: p.muxed)?.content })
+                        StreamSelection.pick(it).let { p ->
+                        Net.noteMediaHost((p.video ?: p.muxed)?.content)
+                        // Warm the exact segment hosts (video + audio
+                        // may differ) while extraction results are
+                        // fresh: first playback then skips cold
+                        // DNS/TLS on its critical path. HEAD only,
+                        // deduped per host in Net.
+                        Net.prewarmMediaHosts(
+                            listOf((p.video ?: p.muxed)?.content, p.audio?.content),
+                        )
+                    }
                         cacheIfCurrent(it)
                     }
                 } else throw t

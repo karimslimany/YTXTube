@@ -69,11 +69,16 @@ class ShortsStreamingTest {
 
     @Test fun stallDiagNamesRenditionAndRunway() {
         assertEquals(
-            "diag 1080x1920 vp09 4200kbps buf 300ms est 2800kbps pos 4s preload 1",
-            formatStallDiag(1080, 1920, "vp09.00.51.08", 4200, 320, 2800, 4_100, 1),
+            "diag 1080x1920 vp09 4200kbps buf 300ms est 2800kbps pos 4s preload 1 wait 6s ext 1s",
+            formatStallDiag(1080, 1920, "vp09.00.51.08", 4200, 320, 2800, 4_100, 1, 6_200, 1_100),
+        )
+        // Startup stall: extraction fast, first segment slow.
+        assertEquals(
+            "diag 360x640 vp9 211kbps buf 0ms est 2694kbps pos 0s preload 0 wait 5s ext 0s",
+            formatStallDiag(360, 640, "vp9", 211, 0, 2694, 0, 0, 5_400, 300),
         )
         assertEquals(
-            "diag ?x? ? 0kbps buf 0ms est 0kbps pos 0s preload 0",
+            "diag ?x? ? 0kbps buf 0ms est 0kbps pos 0s preload 0 wait 0s ext 0s",
             formatStallDiag(0, 0, null, 0, -50, 0, -1, 0),
         )
     }

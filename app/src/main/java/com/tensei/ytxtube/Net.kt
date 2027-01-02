@@ -129,11 +129,42 @@ object Net {
 
     fun prewarmMediaConnection() {
         val host = mediaHost ?: return
-        val request = okhttp3.Request.Builder().url("https://$host/generate_204").head().header("User-Agent", MEDIA_USER_AGENT).build()
-        client.newCall(request).enqueue(object : okhttp3.Callback {
-            override fun onFailure(call: okhttp3.Call, e: java.io.IOException) {}
-            override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) = response.close()
-        })
+        prewarmMediaHosts(listOf("https://$host/"))
+    }
+
+    // Hosts already warmed recently: extraction prefetches complete
+    // in bursts, and one HEAD per host per minute is plenty to keep
+    // DNS + TLS + the pooled connection ready for the first segment.
+    private val prewarmedHosts = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    /**
+     * Warms DNS/TLS/connection-pool for the exact googlevideo hosts a
+     * just-extracted stream will fetch segments from. First-Short
+     * diag (360x640, buf 0ms, pos 0s, preload 0): extraction was
+     * already prefetched and the lowest rendition selected, yet
+     * nothing buffered for over two seconds — the cold connection
+     * to that stream's host was on the critical path. A HEAD to
+     * generate_204 costs no media bandwidth and does not compete
+     * with playback; mediaClient shares the pool segment fetches use.
+     */
+    fun prewarmMediaHosts(urls: Iterable<String?>) {
+        val now = System.currentTimeMillis()
+        for (url in urls) {
+            val host = url?.toHttpUrlOrNull()?.host ?: continue
+            val last = prewarmedHosts[host]
+            if (last != null && now - last < 60_000) continue
+            prewarmedHosts[host] = now
+            val request = okhttp3.Request.Builder()
+                .url("https://$host/generate_204")
+                .head()
+                .header("User-Agent", MEDIA_USER_AGENT)
+                .build()
+            mediaClient.newCall(request).enqueue(object : okhttp3.Callback {
+                override fun onFailure(call: okhttp3.Call, e: java.io.IOException) {}
+                override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) =
+                    response.close()
+            })
+        }
     }
 }
 

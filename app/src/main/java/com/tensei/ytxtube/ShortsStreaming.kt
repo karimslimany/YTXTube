@@ -85,10 +85,16 @@ internal fun formatStallDiag(
     estimateKbps: Int,
     positionMs: Long,
     preloadCount: Int,
+    waitMs: Long = 0,
+    extractMs: Long = 0,
 ): String {
     val size = if (width > 0 && height > 0) "${width}x$height" else "?x?"
     val codecLabel = codec?.substringBefore('.')?.ifBlank { null } ?: "?"
+    // wait/ext separate a startup stall's phases: ext is extraction
+    // time for this Short, wait is total time since it became current.
+    // pos 0 + small ext + large wait = first segment fetch is slow.
     return "diag $size $codecLabel ${bitrateKbps}kbps " +
         "buf ${aheadMs.coerceAtLeast(0) / 100 * 100}ms est ${estimateKbps}kbps " +
-        "pos ${positionMs.coerceAtLeast(0) / 1000}s preload $preloadCount"
+        "pos ${positionMs.coerceAtLeast(0) / 1000}s preload $preloadCount " +
+        "wait ${waitMs.coerceAtLeast(0) / 1000}s ext ${extractMs.coerceAtLeast(0) / 1000}s"
 }
