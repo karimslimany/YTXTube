@@ -69,10 +69,12 @@ import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Subscriptions
 import androidx.compose.material.icons.outlined.PlayCircle
 import androidx.compose.material.icons.outlined.AccountCircle
+import androidx.compose.material.icons.outlined.LiveTv
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Subscriptions
 import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.AccountCircle
+import androidx.compose.material.icons.rounded.LiveTv
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -261,13 +263,14 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-// Four tabs, official-style (user request 2027-01-02): Home, Shorts,
-// Subscriptions in the center, You. No Downloads tab (downloads live
-// inside You) and no YTX Music tab/feature entry at all.
+// Five tabs (user request 2027-01-02): Home, Shorts, Subscriptions in
+// the center, IPTV, You. No Downloads tab/row (top icon only) and no
+// YTX Music tab/feature entry at all.
 enum class Tab(val defaultLabel: String, val icon: ImageVector, val selectedIcon: ImageVector) {
     Home("Home", Icons.Outlined.Home, Icons.Rounded.Home),
     Shorts("Shorts", Icons.Outlined.PlayCircle, Icons.Rounded.PlayCircle),
     Subscriptions("Subscriptions", Icons.Outlined.Subscriptions, Icons.Rounded.Subscriptions),
+    Iptv("IPTV", Icons.Outlined.LiveTv, Icons.Rounded.LiveTv),
     You("You", Icons.Outlined.AccountCircle, Icons.Rounded.AccountCircle);
 
     val label: String
@@ -275,6 +278,7 @@ enum class Tab(val defaultLabel: String, val icon: ImageVector, val selectedIcon
             Home -> I18n.t("tab_home", defaultLabel)
             Shorts -> I18n.t("tab_shorts", defaultLabel)
             Subscriptions -> I18n.t("subscriptions", defaultLabel)
+            Iptv -> defaultLabel
             You -> I18n.t("tab_you", defaultLabel)
         }
 }
@@ -305,8 +309,6 @@ fun YtxTubeApp() {
     // Downloads is a screen opened from You (and download notices),
     // not a bottom-bar tab.
     var openDownloads by remember { mutableStateOf(false) }
-    // IPTV section (replaces removed YTX Music), opened from You.
-    var openIptv by remember { mutableStateOf(false) }
     LaunchedEffect(updateState.message) {
         updateState.message?.let {
             // Manual check from Settings: result in its dialog, not a toast.
@@ -606,12 +608,11 @@ fun YtxTubeApp() {
     BackHandler(enabled = !showFullscreen && player.expanded) { player.expanded = false }
     BackHandler(enabled = !player.expanded && openSettings) { openSettings = false }
     BackHandler(enabled = !player.expanded && openDownloads) { openDownloads = false }
-    BackHandler(enabled = !player.expanded && openIptv) { openIptv = false }
     BackHandler(enabled = !player.expanded && openAllSubscriptions && openChannel == null) { openAllSubscriptions = false }
     // Back from a tab goes Home — including Shorts. Entering PiP here
     // looked like exiting the app and reopening returned to the same
     // Short with no way out (user report 2027-01-01).
-    BackHandler(enabled = !player.expanded && tab != Tab.Home && openPlaylist == null && openChannel == null && !openAllSubscriptions && !openSettings && !openDownloads && !openIptv && !openSearch && !signingIn && shortsEntry == null) {
+    BackHandler(enabled = !player.expanded && tab != Tab.Home && openPlaylist == null && openChannel == null && !openAllSubscriptions && !openSettings && !openDownloads && !openSearch && !signingIn && shortsEntry == null) {
         tab = Tab.Home
     }
     BackHandler(enabled = !player.expanded && openSearch) { openSearch = false }
@@ -624,7 +625,7 @@ fun YtxTubeApp() {
         shortsEntry = null
     }
 
-    val canHandleRootBack = !player.expanded && !openSettings && !openDownloads && !openIptv && !openAllSubscriptions &&
+    val canHandleRootBack = !player.expanded && !openSettings && !openDownloads && !openAllSubscriptions &&
         tab == Tab.Home && openPlaylist == null && openChannel == null &&
         !openSearch && !signingIn && !showFullscreen && shortsEntry == null
     BackHandler(enabled = canHandleRootBack) {
@@ -801,6 +802,11 @@ fun YtxTubeApp() {
                     scrollToTop = scrollToTop[Tab.Subscriptions] ?: 0,
                     onOpenAllSubscriptions = { openAllSubscriptions = true },
                 )
+                Tab.Iptv -> IptvScreen(
+                    contentPadding,
+                    onBack = { tab = Tab.Home },
+                    onPlay = { channels, index -> player.openIptv(channels, index) },
+                )
                 Tab.You -> LibraryScreen(
                     lib, contentPadding, onOpen = player::open, onOpenPlaylist = { ref -> if (ref.id == "DL") openDownloads = true else openPlaylist = ref },
                     onOpenShorts = { shortsEntry = it },
@@ -811,7 +817,6 @@ fun YtxTubeApp() {
                     },
                     onOpenAllSubscriptions = { openAllSubscriptions = true },
                     onOpenDownloads = { openDownloads = true },
-                    onOpenIptv = { openIptv = true },
                     onSearch = { openSearch = true },
                     onSignIn = { signingIn = true }, onAccount = { openSettings = true },
                     scrollToTop = scrollToTop[Tab.You] ?: 0,
@@ -934,21 +939,6 @@ fun YtxTubeApp() {
         }
 
 
-        AnimatedVisibility(
-            visible = openIptv,
-            enter = if (reduced) fadeIn(snap()) else slideInHorizontally(tween(340, easing = Motion.Emphasized)) { it } + fadeIn(tween(120)),
-            exit = if (reduced) fadeOut(snap()) else slideOutHorizontally(tween(300, easing = Motion.Emphasized)) { it } + fadeOut(tween(220)),
-        ) {
-            Box(Modifier.fillMaxSize().background(c.surface).overlayTouchBlock()) {
-                IptvScreen(
-                    contentPadding,
-                    onBack = { openIptv = false },
-                    onPlay = { channels, index -> player.openIptv(channels, index) },
-                )
-            }
-        }
-
-
         BottomGestureGuard(Modifier.align(Alignment.BottomCenter))
         if (updateState.visible) UpdateOverlay(updateState, pageBackdrop)
 
@@ -1065,7 +1055,6 @@ fun YtxTubeApp() {
                     openAllSubscriptions = false
                     openSearch = false
                     openDownloads = false
-                    openIptv = false
                     tab = selected
                 }
             }
@@ -1077,7 +1066,7 @@ fun YtxTubeApp() {
         // (user report 2027-01-01 — it was always visible and covered
         // the seek bar). Back returns to Home; tablet/TV side rails
         // are not bottom bars and stay for navigation.
-        val showNavRail = !openSettings && !openDownloads && !openIptv && shortsEntry == null && !pip.active && !navHiddenByScroll
+        val showNavRail = !openSettings && !openDownloads && shortsEntry == null && !pip.active && !navHiddenByScroll
         val showBottomBar = showNavRail && tab != Tab.Shorts
         // YouTube tablet layout: left navigation rail instead of bottom bar.
         if (isTablet && showNavRail) {

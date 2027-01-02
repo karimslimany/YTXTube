@@ -151,7 +151,7 @@ internal fun NavPill(selected: Tab, onSelect: (Tab) -> Unit, modifier: Modifier 
                         )
                         Text(
                             t.label,
-                            fontSize = 11.sp,
+                            fontSize = 10.sp,
                             fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
                             color = contentColor,
                             maxLines = 1,
