@@ -128,6 +128,7 @@ import androidx.media3.exoplayer.source.preload.PreloadException
 import androidx.media3.exoplayer.source.preload.PreloadManagerListener
 import androidx.media3.exoplayer.source.preload.TargetPreloadStatusControl
 import androidx.media3.exoplayer.upstream.DefaultAllocator
+import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 import coil.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -816,40 +817,97 @@ fun ShortsScreen(
         preload.keepOnly(keep)
         if (upcoming.isEmpty()) return@LaunchedEffect
 
-        // Do not steal the network from the current Short: the old gate
-        // (READY with 3s ahead) opened almost immediately and the
-        // preload download drained the playing Short into a stall at
-        // ~3-5s. Wait for a real runway (see shortsPreloadGate). If it
-        // never settles, skip the head start instead of competing with
-        // playback; swiping cancels this effect and re-evaluates.
+        // Do not steal the network from the current Short: wait for a
+        // real runway before starting (shortsPreloadGate), and — the
+        // 2.3.6.126 diag showed this was missing — keep yielding it
+        // back: a preload that started on a healthy runway used to
+        // keep downloading through a mid-playback buffer decline
+        // (pos 17s, buf 1700ms, preload 1) and drained the playing
+        // Short into a stall. Now the preload is cancelled the moment
+        // the runway drops under 8s or the player buffers, and only
+        // restarts once 10s ahead is sustained again (hysteresis in
+        // shortsPreloadYield vs the gate, so it cannot flap). Swiping
+        // cancels this effect and re-evaluates for the new page.
         val currentTargetId = feed.videos.getOrNull(targetPage)?.id
-        var waitedMs = 0
-        var settled = false
-        while (waitedMs < 20_000) {
-            val aheadMs = exo.bufferedPosition - exo.currentPosition
-            if (exo.currentMediaItem?.mediaId == currentTargetId &&
-                exo.playbackState == Player.STATE_READY &&
-                shortsPreloadGate(aheadMs, exo.currentPosition, exo.duration, exo.bufferedPosition)
-            ) {
-                settled = true
-                break
+        val nextItem = upcoming.first()
+        var cycles = 0
+        while (cycles < 4) {
+            cycles++
+            var waitedMs = 0
+            var gatePolls = 0
+            var settled = preload.has(nextItem.id)
+            while (!settled && waitedMs < 20_000) {
+                val aheadMs = exo.bufferedPosition - exo.currentPosition
+                if (exo.currentMediaItem?.mediaId == currentTargetId &&
+                    exo.playbackState == Player.STATE_READY &&
+                    shortsPreloadGate(aheadMs, exo.currentPosition, exo.duration, exo.bufferedPosition)
+                ) {
+                    // Sustained, not a one-poll spike from a segment landing.
+                    gatePolls++
+                    if (gatePolls >= 2) settled = true
+                } else {
+                    gatePolls = 0
+                }
+                if (!settled) {
+                    delay(250)
+                    waitedMs += 250
+                }
             }
-            delay(250)
-            waitedMs += 250
-        }
-        // Timed out without settling (thin buffer or mismatched item):
-        // skip the head start instead of competing with playback, as the
-        // comment above intends. The next swipe/page change re-evaluates.
-        if (!settled) return@LaunchedEffect
+            // Timed out without settling (thin buffer or mismatched
+            // item): skip the head start instead of competing with
+            // playback. The next swipe/page change re-evaluates.
+            if (!settled) return@LaunchedEffect
 
-        withContext(Dispatchers.IO) { upcoming.forEach { StreamCache.prefetch(it.id) } }
-        upcoming.forEachIndexed { index, item ->
-            if (preload.has(item.id)) return@forEachIndexed
-            val loaded = withContext(Dispatchers.IO) {
-                runCatching { StreamCache.getOrLoad(item.id) }.getOrNull()
-            } ?: return@forEachIndexed
-            val source = shortsSource(context, loaded, item.id) ?: return@forEachIndexed
-            preload.prepare(item.id, source, targetPage + 1 + index)
+            if (!preload.has(nextItem.id)) {
+                withContext(Dispatchers.IO) { StreamCache.prefetch(nextItem.id) }
+                val loaded = withContext(Dispatchers.IO) {
+                    runCatching { StreamCache.getOrLoad(nextItem.id) }.getOrNull()
+                } ?: return@LaunchedEffect
+                val source = shortsSource(context, loaded, nextItem.id)
+                    ?: return@LaunchedEffect
+                // Extraction took time; the runway may have drained
+                // meanwhile. Re-check before handing bytes to the
+                // preload manager, and go back to waiting if so.
+                if (shortsPreloadYield(
+                        exo.bufferedPosition - exo.currentPosition,
+                        exo.playbackState == Player.STATE_BUFFERING,
+                        exo.duration,
+                        exo.bufferedPosition,
+                    )
+                ) {
+                    continue
+                }
+                preload.prepare(nextItem.id, source, targetPage + 1)
+            }
+
+            // Monitor while the preload downloads: yield instantly on
+            // a runway decline. Bounded at 60s — a 4s head start is
+            // long done by then, and the progress poll already wakes
+            // more often than this while playing.
+            var monitoredMs = 0
+            var yielded = false
+            while (monitoredMs < 60_000) {
+                delay(500)
+                monitoredMs += 500
+                if (exo.currentMediaItem?.mediaId != currentTargetId) {
+                    return@LaunchedEffect
+                }
+                if (!preload.has(nextItem.id)) break
+                if (shortsPreloadYield(
+                        exo.bufferedPosition - exo.currentPosition,
+                        exo.playbackState == Player.STATE_BUFFERING,
+                        exo.duration,
+                        exo.bufferedPosition,
+                    )
+                ) {
+                    // Cached samples stay in the media cache, so a
+                    // later restart after the runway recovers is cheap.
+                    preload.cancel(nextItem.id)
+                    yielded = true
+                    break
+                }
+            }
+            if (!yielded) return@LaunchedEffect
         }
     }
 
@@ -2104,7 +2162,21 @@ private class ShortsPreloader(context: Context) {
         },
     )
         .setLoadControl(loadControl)
-        .setBandwidthMeter(PlaybackBandwidth.get())
+        // The preload manager gets its OWN bandwidth meter, seeded
+        // from the shared estimate. Sharing PlaybackBandwidth meant
+        // preload bytes inflated the player's estimate (diag: est
+        // 3883kbps while the 1536kbps rendition drained to 1700ms):
+        // the meter measured player+preload aggregate, and ABR then
+        // assumed that whole aggregate was available to playback
+        // alone. The player below keeps the shared meter, so its
+        // estimate now reflects only what playback itself sustains.
+        .setBandwidthMeter(
+            DefaultBandwidthMeter.Builder(context)
+                .setInitialBitrateEstimate(
+                    (PlaybackBandwidth.measuredKbps() * 1000L).coerceAtLeast(1_000_000L),
+                )
+                .build(),
+        )
         .setDataSourceFactory(MediaCache.dataSourceFactory(context, stableCacheKey = false))
 
     private val manager = builder.build()
@@ -2235,6 +2307,16 @@ private class ShortsPreloader(context: Context) {
         val source = adoptedWrapped
         adoptedWrapped = null
         if (source != null) runCatching { manager.remove(source) }
+    }
+
+    /**
+     * Cancels one preload immediately, handing the link back to the
+     * playing Short. Samples already fetched stay in the media cache.
+     * Never touches the adopted source the player is using.
+     */
+    fun cancel(id: String) {
+        if (released || id == adoptedId) return
+        removeInternal(id)
     }
 
     /** Drops preloads for pages that are no longer close to the current one. */

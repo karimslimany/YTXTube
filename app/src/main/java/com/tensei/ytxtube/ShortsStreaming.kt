@@ -34,8 +34,11 @@ internal fun mediaCacheKey(uri: String): String {
  * immediately — the initial burst fills 3s fast — and the preload then
  * pulled up to two more Shorts (8s + 4s at up to 1080p) over the same
  * link, draining the playing Short into a stall at ~3-5s on nearly
- * every swipe. Preload now waits for a real runway: 10s ahead, fully
- * buffered, or well into the Short with 5s ahead.
+ * every swipe. Preload now waits for a real runway: 10s ahead or
+ * fully buffered. The 2.3.6.126 "well into the Short with 5s ahead"
+ * branch is gone: the user's stall diag (pos 17s, buf 1700ms,
+ * preload 1) showed a preload that started on that branch and then
+ * kept competing while the runway drained under it.
  */
 internal fun shortsPreloadGate(
     aheadMs: Long,
@@ -44,8 +47,27 @@ internal fun shortsPreloadGate(
     bufferedMs: Long,
 ): Boolean {
     if (durationMs > 0 && bufferedMs >= durationMs - 500) return true
-    if (aheadMs >= 10_000) return true
-    return positionMs >= 10_000 && aheadMs >= 5_000
+    return aheadMs >= 10_000
+}
+
+/**
+ * When a running preload must yield the link back to the playing
+ * Short. The gate above is only checked before starting; without
+ * this, a preload that started on a healthy runway kept downloading
+ * through a mid-playback buffer decline and drained the Short into
+ * the stall it was meant to avoid. Yield below 8s ahead (hysteresis
+ * against the 10s start gate, so it does not flap) or as soon as
+ * the player is buffering. A fully buffered Short has nothing left
+ * to fetch, so its preload may run regardless of the runway left.
+ */
+internal fun shortsPreloadYield(
+    aheadMs: Long,
+    buffering: Boolean,
+    durationMs: Long,
+    bufferedMs: Long,
+): Boolean {
+    if (durationMs > 0 && bufferedMs >= durationMs - 500) return false
+    return buffering || aheadMs < 8_000
 }
 
 /**

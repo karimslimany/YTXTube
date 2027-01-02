@@ -39,12 +39,32 @@ class ShortsStreamingTest {
         assertFalse(shortsPreloadGate(3_000, 1_000, 30_000, 4_000))
         assertFalse(shortsPreloadGate(9_999, 2_000, 30_000, 12_000))
         assertTrue(shortsPreloadGate(10_000, 2_000, 30_000, 12_000))
-        // Well into the Short, 5s ahead is enough.
-        assertFalse(shortsPreloadGate(5_000, 9_999, 30_000, 15_000))
-        assertTrue(shortsPreloadGate(5_000, 10_000, 30_000, 15_000))
+        // No mid-playback branch: the 2.3.6.126 diag (pos 17s, buf
+        // 1700ms, preload 1) started on "5s ahead past 10s" and then
+        // drained the playing Short. 5s ahead never opens the gate.
+        assertFalse(shortsPreloadGate(5_000, 10_000, 30_000, 15_000))
+        assertFalse(shortsPreloadGate(5_000, 17_000, 30_000, 22_000))
         // Fully buffered short Shorts preload immediately.
         assertTrue(shortsPreloadGate(2_000, 8_000, 10_000, 9_600))
         assertFalse(shortsPreloadGate(2_000, 8_000, 0, 10_000))
+    }
+
+    @Test fun preloadYieldsOnRunwayDecline() {
+        // Healthy runway: keep preloading.
+        assertFalse(shortsPreloadYield(10_000, false, 30_000, 12_000))
+        // Hysteresis band between the 8s yield and 10s start gate.
+        assertFalse(shortsPreloadYield(8_000, false, 30_000, 20_000))
+        // The diag case: runway drained to 1700ms mid-playback.
+        assertTrue(shortsPreloadYield(1_700, false, 30_000, 18_700))
+        assertTrue(shortsPreloadYield(7_999, false, 30_000, 20_000))
+        // Buffering yields instantly, whatever the runway says.
+        assertTrue(shortsPreloadYield(9_000, true, 30_000, 20_000))
+        // Fully buffered: nothing left to fetch, preload may run
+        // even with a short runway left or a buffering flag.
+        assertFalse(shortsPreloadYield(1_700, false, 20_000, 19_600))
+        assertFalse(shortsPreloadYield(1_700, true, 20_000, 19_600))
+        // Unknown duration gets no fully-buffered exemption.
+        assertTrue(shortsPreloadYield(1_700, false, 0, 19_600))
     }
 
     @Test fun stallDiagNamesRenditionAndRunway() {
