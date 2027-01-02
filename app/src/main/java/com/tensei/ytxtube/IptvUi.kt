@@ -513,10 +513,8 @@ private fun IptvChannelList(
                 icon = Icons.Rounded.LiveTv,
                 title = "Couldn't load playlist",
                 body = error,
-                action = if (onRetry != null) {
-                    { PillButton("Retry", onClick = onRetry) }
-                } else {
-                    null
+                action = onRetry?.let { retry ->
+                    { PillButton("Retry", onClick = retry) }
                 },
             )
             shown.isEmpty() -> EmptyState(
