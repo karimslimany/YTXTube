@@ -67,6 +67,6 @@ internal fun formatStallDiag(
     val size = if (width > 0 && height > 0) "${width}x$height" else "?x?"
     val codecLabel = codec?.substringBefore('.')?.ifBlank { null } ?: "?"
     return "diag $size $codecLabel ${bitrateKbps}kbps " +
-        "buf ${aheadMs.coerceAtLeast(0) / 100}00ms est ${estimateKbps}kbps " +
+        "buf ${aheadMs.coerceAtLeast(0) / 100 * 100}ms est ${estimateKbps}kbps " +
         "pos ${positionMs.coerceAtLeast(0) / 1000}s preload $preloadCount"
 }
