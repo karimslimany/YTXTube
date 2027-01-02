@@ -130,6 +130,7 @@ object MediaCache {
 
     @Volatile private var cache: SimpleCache? = null
     @Volatile private var factory: DataSource.Factory? = null
+    @Volatile private var plainFactory: DataSource.Factory? = null
 
     @Synchronized
     fun cache(context: Context): SimpleCache? {
@@ -144,8 +145,11 @@ object MediaCache {
     }
 
     @Synchronized
-    fun dataSourceFactory(context: Context): DataSource.Factory {
-        factory?.let { return it }
+    fun dataSourceFactory(context: Context, stableCacheKey: Boolean = true): DataSource.Factory {
+        // Shorts uses the default URI cache key (pre-2.3.6.116 behaviour,
+        // restored 2.3.6.125); the main player keeps stable id+itag keys.
+        if (!stableCacheKey) plainFactory?.let { return it }
+        if (stableCacheKey) factory?.let { return it }
         val upstream = DefaultDataSource.Factory(
             context.applicationContext,
             OkHttpDataSource.Factory(Net.mediaClient).setUserAgent(Net.MEDIA_USER_AGENT),
@@ -155,16 +159,20 @@ object MediaCache {
                 CacheDataSource.Factory()
                     .setCache(simple)
                     .setUpstreamDataSourceFactory(upstream)
-                    // Signed stream URLs rotate per extraction; key the
-                    // cache on id+itag so replays and swipe-backs hit
-                    // bytes already on disk (see mediaCacheKey).
-                    .setCacheKeyFactory(CacheKeyFactory { dataSpec: DataSpec ->
-                        mediaCacheKey(dataSpec.key ?: dataSpec.uri.toString())
-                    })
+                    .apply {
+                        if (stableCacheKey) {
+                            // Signed stream URLs rotate per extraction; key
+                            // the cache on id+itag so replays hit bytes
+                            // already on disk (see mediaCacheKey).
+                            setCacheKeyFactory(CacheKeyFactory { dataSpec: DataSpec ->
+                                mediaCacheKey(dataSpec.key ?: dataSpec.uri.toString())
+                            })
+                        }
+                    }
                     .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
             }
         }.getOrNull() ?: upstream
-        factory = made
+        if (stableCacheKey) factory = made else plainFactory = made
         return made
     }
 
@@ -173,6 +181,7 @@ object MediaCache {
         runCatching { cache?.release() }
         cache = null
         factory = null
+        plainFactory = null
     }
 }
 

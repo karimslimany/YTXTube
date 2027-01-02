@@ -30,11 +30,12 @@ class BackRoutingTest {
     }
 
     @Test
-    fun mediaUserAgentIsOfficialAndroidClient() {
-        // Media segments must be fetched as the same client identity the
-        // stream URLs are minted for, not desktop Firefox.
-        assertTrue(Net.MEDIA_USER_AGENT.startsWith("com.google.android.youtube/"))
-        assertTrue(Net.MEDIA_USER_AGENT.contains(Net.YOUTUBE_ANDROID_VERSION))
-        assertEquals(Net.YOUTUBE_ANDROID_UA, Net.MEDIA_USER_AGENT)
+    fun mediaUserAgentRevertedInnerTubeKeptCurrent() {
+        // 2.3.6.125: media segment requests go back to the pre-2.3.6.117
+        // desktop UA; InnerTube ANDROID contexts keep the current
+        // official client version.
+        assertEquals(Net.USER_AGENT, Net.MEDIA_USER_AGENT)
+        assertTrue(Net.YOUTUBE_ANDROID_UA.startsWith("com.google.android.youtube/"))
+        assertTrue(Net.YOUTUBE_ANDROID_UA.contains(Net.YOUTUBE_ANDROID_VERSION))
     }
 }

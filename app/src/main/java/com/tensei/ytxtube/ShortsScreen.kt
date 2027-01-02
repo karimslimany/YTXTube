@@ -796,7 +796,7 @@ fun ShortsScreen(
 
         // Do not steal the network from the current Short while it is still
         // buffering: start resolving the next one only once this one is
-        // READY with ~6s buffered ahead (or fully buffered). If it never
+        // READY with ~3s buffered ahead (or fully buffered). If it never
         // settles, skip the head start instead of competing with playback;
         // swiping cancels this effect and the next page re-evaluates.
         val currentTargetId = feed.videos.getOrNull(targetPage)?.id
@@ -807,7 +807,7 @@ fun ShortsScreen(
             val fullyBuffered = exo.duration > 0 && exo.bufferedPosition >= exo.duration - 500
             if (exo.currentMediaItem?.mediaId == currentTargetId &&
                 exo.playbackState == Player.STATE_READY &&
-                (aheadMs >= 6_000 || fullyBuffered)
+                (aheadMs >= 3_000 || fullyBuffered)
             ) {
                 settled = true
                 break
@@ -2008,12 +2008,9 @@ private fun ShortsVideo(player: ExoPlayer, modifier: Modifier = Modifier) {
 @OptIn(UnstableApi::class)
 private class ShortsPreloader(context: Context) {
     // Buffer and ABR follow the transport actually carrying traffic and the
-    // measured estimate at build time. The runway now sits closer to the
-    // long-form player's 20-60s: the old 6-25s (Wi-Fi) drained on every
-    // dip and showed the spinner mid-Short on Wi-Fi and data alike (user
-    // report 2027-01-01), while bufferForPlayback stays small so swipes
-    // still start instantly. A Short is at most ~3 minutes, so a deep
-    // runway is cheap insurance once the first frames are in.
+    // measured estimate at build time. A fixed 4-15s/24MB with an 0.85
+    // bandwidth fraction picked renditions a weak 4G link could not feed and
+    // drained on every dip; Wi-Fi keeps the confirmed full-quality behaviour.
     private val onMobileData = NetworkSpeed.isOnMobileData()
     private val weakLink = NetworkSpeed.sustainableKbps() < 1_500
     private val loadControl = DefaultLoadControl.Builder()
@@ -2021,29 +2018,30 @@ private class ShortsPreloader(context: Context) {
         .setBufferDurationsMs(
             // min, max, bufferForPlayback, bufferForPlaybackAfterRebuffer
             when {
-                weakLink -> 5_000
-                !onMobileData -> 12_000
-                else -> 10_000
+                weakLink -> 3_000
+                !onMobileData -> 6_000
+                else -> 4_000
             },
             when {
-                DeviceMemory.isLowRam || weakLink -> 20_000
-                !onMobileData -> 45_000
-                else -> 35_000
+                DeviceMemory.isLowRam || weakLink -> 12_000
+                !onMobileData -> 25_000
+                else -> 15_000
             },
             if (weakLink) 500 else 300,
             when {
                 weakLink -> 1_500
-                else -> 1_000
+                onMobileData -> 1_000
+                else -> 800
             },
         )
-        .setBackBuffer(5_000, true)
+        .setBackBuffer(2_000, true)
         .setPrioritizeTimeOverSizeThresholds(true)
         .setTargetBufferBytes(
             when {
                 DeviceMemory.isLowRam -> 16 * 1024 * 1024
-                weakLink -> 24 * 1024 * 1024
-                !onMobileData -> 64 * 1024 * 1024
-                else -> 40 * 1024 * 1024
+                weakLink -> 20 * 1024 * 1024
+                !onMobileData -> 40 * 1024 * 1024
+                else -> 24 * 1024 * 1024
             },
         )
         .build()
@@ -2072,7 +2070,7 @@ private class ShortsPreloader(context: Context) {
     )
         .setLoadControl(loadControl)
         .setBandwidthMeter(PlaybackBandwidth.get())
-        .setDataSourceFactory(MediaCache.dataSourceFactory(context))
+        .setDataSourceFactory(MediaCache.dataSourceFactory(context, stableCacheKey = false))
 
     private val manager = builder.build()
 
@@ -2082,17 +2080,15 @@ private class ShortsPreloader(context: Context) {
             .setTrackSelector(
                 DefaultTrackSelector(
                     context,
-                    // Start conservative, climb once real throughput is
-                    // proven, drop fast when the buffer thins: the old
-                    // fractions (0.75 Wi-Fi / 0.70 cellular, fed by a
-                    // persisted estimate that can be stale) opened at a
-                    // rendition the link could not sustain and took
-                    // 6-8s to concede, which is the mid-Short spinner.
-                    // Official-app behaviour is the opposite order.
+                    // Cellular: trust less of the estimate (0.70) and drop
+                    // quality sooner under pressure, so a weak link settles
+                    // instead of buffering. Wi-Fi climbs faster (1.5s) with
+                    // a quicker drop (6s) and 0.75 fraction: a Short ends
+                    // before a slow ABR reaches the quality Wi-Fi can feed.
                     if (onMobileData) {
-                        AdaptiveTrackSelection.Factory(3_000, 5_000, 5_000, 0.60f)
+                        AdaptiveTrackSelection.Factory(2_000, 8_000, 5_000, 0.70f)
                     } else {
-                        AdaptiveTrackSelection.Factory(2_500, 4_000, 4_000, 0.65f)
+                        AdaptiveTrackSelection.Factory(1_500, 6_000, 4_000, 0.75f)
                     },
                 ).apply {
                     setParameters(
@@ -2228,14 +2224,12 @@ private class ShortsPreloader(context: Context) {
 @OptIn(UnstableApi::class)
 private fun createStreamSource(context: Context, stream: Stream, mediaId: String): MediaSource {
     val url = stream.content
-    val dsFactory = MediaCache.dataSourceFactory(context)
+    val dsFactory = MediaCache.dataSourceFactory(context, stableCacheKey = false)
     val mediaItem = MediaItem.Builder()
         .setUri(url)
         .setMediaId(mediaId)
         .build()
-    return ProgressiveMediaSource.Factory(dsFactory)
-        .setLoadErrorHandlingPolicy(ShortsLoadErrorPolicy)
-        .createMediaSource(mediaItem)
+    return ProgressiveMediaSource.Factory(dsFactory).createMediaSource(mediaItem)
 }
 
 /**
@@ -2314,9 +2308,9 @@ private fun buildShortsSource(context: Context, info: StreamInfo, mediaId: Strin
                     ),
                 )
                 val mediaItem = MediaItem.Builder().setMediaId(mediaId).build()
-                val videoSource = DashMediaSource.Factory(MediaCache.dataSourceFactory(context))
-                    .setLoadErrorHandlingPolicy(ShortsLoadErrorPolicy)
-                    .createMediaSource(manifest, mediaItem)
+                val videoSource = DashMediaSource.Factory(
+                    MediaCache.dataSourceFactory(context, stableCacheKey = false),
+                ).createMediaSource(manifest, mediaItem)
                 MergingMediaSource(videoSource, createStreamSource(context, audio, mediaId))
             }.getOrNull()
             if (adaptive != null) return adaptive

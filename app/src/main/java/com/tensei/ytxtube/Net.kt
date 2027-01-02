@@ -23,16 +23,14 @@ object Net {
     val GL_REGEX = Regex("\"gl\"\\s*:\\s*\"[^\"]*\"")
     const val USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0"
 
-    // Latest official YouTube Android build known (Dec 2026). InnerTube
-    // ANDROID contexts and googlevideo media requests must agree on it:
-    // stream URLs are minted for one client identity, and fetching the
-    // segments as desktop Firefox is a mismatch the CDN can throttle.
+    // Latest official YouTube Android build known (Dec 2026), used for
+    // InnerTube ANDROID contexts only.
     const val YOUTUBE_ANDROID_VERSION = "21.51.370"
     const val YOUTUBE_ANDROID_UA =
         "com.google.android.youtube/$YOUTUBE_ANDROID_VERSION (Linux; U; Android 15) gzip"
 
     /** UA for googlevideo segment/media requests (player, Shorts, downloads). */
-    const val MEDIA_USER_AGENT = YOUTUBE_ANDROID_UA
+    const val MEDIA_USER_AGENT = USER_AGENT
 
     val client: OkHttpClient by lazy {
         val dispatcher = okhttp3.Dispatcher().apply {

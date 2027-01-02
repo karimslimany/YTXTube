@@ -1,36 +1,5 @@
 package com.tensei.ytxtube
 
-import androidx.media3.common.C
-import androidx.media3.common.util.UnstableApi
-import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
-import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
-
-/**
- * Shorts streaming resilience (user report 2027-01-01: Shorts stall
- * with a spinner on Wi-Fi and mobile data alike, unlike the official
- * app). A Short is short: one failed segment load with the default
- * policy's long backoff is a visible freeze, and giving up after the
- * default retry count turns a transient dip into an error. Retry
- * quickly a few times instead — the bytes are small and the cache
- * keeps whatever already landed.
- */
-
-/** Backoff before retrying a failed Shorts segment load; TIME_UNSET gives up. */
-internal fun shortsRetryDelayMs(errorCount: Int): Long = when (errorCount) {
-    1 -> 300L
-    2 -> 700L
-    3 -> 1_200L
-    4 -> 2_000L
-    5 -> 3_000L
-    else -> C.TIME_UNSET
-}
-
-@OptIn(UnstableApi::class)
-internal object ShortsLoadErrorPolicy : DefaultLoadErrorHandlingPolicy(6) {
-    override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long =
-        shortsRetryDelayMs(loadErrorInfo.errorCount)
-}
-
 /**
  * Stable media-cache key for a googlevideo stream URL. The signed URL
  * rotates on every extraction (expire/signature/ip params), so the

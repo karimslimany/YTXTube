@@ -1,24 +1,13 @@
 package com.tensei.ytxtube
 
-import androidx.media3.common.C
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
 /**
- * Shorts stall fixes (user report 2027-01-01): quick segment retries
- * and a media-cache key that survives signed-URL rotation.
+ * Main-player media-cache key that survives signed-URL rotation
+ * (Shorts itself uses the default URI key since 2.3.6.125).
  */
 class ShortsStreamingTest {
-
-    @Test fun retryDelayIsShortThenGivesUp() {
-        assertEquals(300L, shortsRetryDelayMs(1))
-        assertEquals(700L, shortsRetryDelayMs(2))
-        assertEquals(1_200L, shortsRetryDelayMs(3))
-        assertEquals(2_000L, shortsRetryDelayMs(4))
-        assertEquals(3_000L, shortsRetryDelayMs(5))
-        assertEquals(C.TIME_UNSET, shortsRetryDelayMs(6))
-        assertEquals(C.TIME_UNSET, shortsRetryDelayMs(0))
-    }
 
     @Test fun cacheKeyIgnoresSignatureRotation() {
         val a = "https://rr1---sn-x.googlevideo.com/videoplayback" +
