@@ -1,6 +1,8 @@
 package com.tensei.ytxtube
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -30,5 +32,29 @@ class ShortsStreamingTest {
         assertEquals(noItag, mediaCacheKey(noItag))
         val noId = "https://x.googlevideo.com/videoplayback?itag=136&sig=z"
         assertEquals(noId, mediaCacheKey(noId))
+    }
+
+    @Test fun preloadGateWaitsForRealRunway() {
+        // The old 3s-ahead gate opened during the initial burst.
+        assertFalse(shortsPreloadGate(3_000, 1_000, 30_000, 4_000))
+        assertFalse(shortsPreloadGate(9_999, 2_000, 30_000, 12_000))
+        assertTrue(shortsPreloadGate(10_000, 2_000, 30_000, 12_000))
+        // Well into the Short, 5s ahead is enough.
+        assertFalse(shortsPreloadGate(5_000, 9_999, 30_000, 15_000))
+        assertTrue(shortsPreloadGate(5_000, 10_000, 30_000, 15_000))
+        // Fully buffered short Shorts preload immediately.
+        assertTrue(shortsPreloadGate(2_000, 8_000, 10_000, 9_600))
+        assertFalse(shortsPreloadGate(2_000, 8_000, 0, 10_000))
+    }
+
+    @Test fun stallDiagNamesRenditionAndRunway() {
+        assertEquals(
+            "diag 1080x1920 vp09 4200kbps buf 300ms est 2800kbps pos 4s preload 1",
+            formatStallDiag(1080, 1920, "vp09.00.51.08", 4200, 320, 2800, 4_100, 1),
+        )
+        assertEquals(
+            "diag ?x? ? 0kbps buf 0ms est 0kbps pos 0s preload 0",
+            formatStallDiag(0, 0, null, 0, -50, 0, -1, 0),
+        )
     }
 }

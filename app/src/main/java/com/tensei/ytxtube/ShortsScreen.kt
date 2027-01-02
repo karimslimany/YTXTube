@@ -451,6 +451,9 @@ fun ShortsScreen(
     // the progress poll below only runs while frames are really advancing.
     var actuallyPlaying by remember { mutableStateOf(false) }
     var buffering by remember { mutableStateOf(false) }
+    // Temporary stall diagnostic (see formatStallDiag): only while a
+    // stall lasts over two seconds, so a screenshot names the cause.
+    var stallDiag by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(false) }
     var muted by remember { mutableStateOf(false) }
     var position by remember { mutableLongStateOf(0L) }
@@ -640,6 +643,27 @@ fun ShortsScreen(
         }
     }
 
+    LaunchedEffect(buffering, active) {
+        stallDiag = null
+        if (!buffering || !active) return@LaunchedEffect
+        delay(2_000)
+        while (buffering && active) {
+            val format = exo.videoFormat
+            stallDiag = formatStallDiag(
+                width = format?.width ?: 0,
+                height = format?.height ?: 0,
+                codec = format?.codecs,
+                bitrateKbps = ((format?.bitrate ?: 0).coerceAtLeast(0)) / 1000,
+                aheadMs = exo.bufferedPosition - exo.currentPosition,
+                estimateKbps = PlaybackBandwidth.measuredKbps(),
+                positionMs = exo.currentPosition,
+                preloadCount = preload.activeCount(),
+            )
+            delay(500)
+        }
+        stallDiag = null
+    }
+
     val currentId = current?.id
     LaunchedEffect(currentId) {
         if (currentId == null) return@LaunchedEffect
@@ -774,18 +798,16 @@ fun ShortsScreen(
         // wakeups at all; becoming active again re-runs this effect.
         if (!active) return@LaunchedEffect
         val sustainable = NetworkSpeed.sustainableKbps()
-        val onMobile = NetworkSpeed.isOnMobileData()
+        // One Short ahead only (was two on Wi-Fi): every preloaded
+        // second is downloaded over the same link the playing Short
+        // is trying to buffer on.
         val preloadCount = when {
             sustainable < 800 || PowerSaver.active || DeviceMemory.isLowRam -> 0
-            !onMobile && sustainable >= 2_500 -> 2
             else -> 1
         }
-        // Media depth for the next Short; the one after it stays shallow.
-        val firstRangeMs = when {
-            !onMobile && sustainable >= 5_000 -> 8_000L
-            !onMobile || sustainable > 4_000 -> 6_000L
-            else -> 4_000L
-        }
+        // 4s of media for the next Short (was up to 8s): enough for an
+        // instant first frame without a long competing download.
+        val firstRangeMs = 4_000L
         preload.setPreloadRanges(firstRangeMs, 4_000L)
         val upcoming = feed.videos.drop(targetPage + 1).take(preloadCount)
         val keep = upcoming.mapTo(HashSet()) { it.id }
@@ -794,20 +816,20 @@ fun ShortsScreen(
         preload.keepOnly(keep)
         if (upcoming.isEmpty()) return@LaunchedEffect
 
-        // Do not steal the network from the current Short while it is still
-        // buffering: start resolving the next one only once this one is
-        // READY with ~3s buffered ahead (or fully buffered). If it never
-        // settles, skip the head start instead of competing with playback;
-        // swiping cancels this effect and the next page re-evaluates.
+        // Do not steal the network from the current Short: the old gate
+        // (READY with 3s ahead) opened almost immediately and the
+        // preload download drained the playing Short into a stall at
+        // ~3-5s. Wait for a real runway (see shortsPreloadGate). If it
+        // never settles, skip the head start instead of competing with
+        // playback; swiping cancels this effect and re-evaluates.
         val currentTargetId = feed.videos.getOrNull(targetPage)?.id
         var waitedMs = 0
         var settled = false
         while (waitedMs < 20_000) {
             val aheadMs = exo.bufferedPosition - exo.currentPosition
-            val fullyBuffered = exo.duration > 0 && exo.bufferedPosition >= exo.duration - 500
             if (exo.currentMediaItem?.mediaId == currentTargetId &&
                 exo.playbackState == Player.STATE_READY &&
-                (aheadMs >= 3_000 || fullyBuffered)
+                shortsPreloadGate(aheadMs, exo.currentPosition, exo.duration, exo.bufferedPosition)
             ) {
                 settled = true
                 break
@@ -1183,6 +1205,20 @@ fun ShortsScreen(
                             color = Color.White,
                             strokeWidth = 2.5.dp,
                             modifier = Modifier.size(36.dp).align(Alignment.Center),
+                        )
+                    }
+
+                    if (index == page && stallDiag != null) {
+                        Text(
+                            stallDiag.orEmpty(),
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .padding(top = 72.dp, start = 16.dp, end = 16.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Color.Black.copy(alpha = 0.55f))
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
                         )
                     }
 
@@ -2027,12 +2063,11 @@ private class ShortsPreloader(context: Context) {
                 !onMobileData -> 25_000
                 else -> 15_000
             },
-            if (weakLink) 500 else 300,
-            when {
-                weakLink -> 1_500
-                onMobileData -> 1_000
-                else -> 800
-            },
+            // Start on 700ms buffered (was 300ms): starting on a
+            // sliver meant the first segment boundary at ~3-5s was
+            // reached with almost no runway. Min/max runway unchanged.
+            700,
+            if (weakLink) 2_000 else 1_500,
         )
         .setBackBuffer(2_000, true)
         .setPrioritizeTimeOverSizeThresholds(true)
@@ -2082,13 +2117,16 @@ private class ShortsPreloader(context: Context) {
                     context,
                     // Cellular: trust less of the estimate (0.70) and drop
                     // quality sooner under pressure, so a weak link settles
-                    // instead of buffering. Wi-Fi climbs faster (1.5s) with
-                    // a quicker drop (6s) and 0.75 fraction: a Short ends
-                    // before a slow ABR reaches the quality Wi-Fi can feed.
+                    // instead of buffering; Wi-Fi drops quicker (6s) at 0.75.
+                    // No quality increase in the first 4s (was 1.5-2s):
+                    // an upswitch at ~2-4s into a heavier rendition is
+                    // exactly where the stall landed. The initial rung
+                    // (from the measured estimate) plays first; climbing
+                    // waits until throughput is proven on this Short.
                     if (onMobileData) {
-                        AdaptiveTrackSelection.Factory(2_000, 8_000, 5_000, 0.70f)
+                        AdaptiveTrackSelection.Factory(4_000, 8_000, 5_000, 0.70f)
                     } else {
-                        AdaptiveTrackSelection.Factory(1_500, 6_000, 4_000, 0.75f)
+                        AdaptiveTrackSelection.Factory(4_000, 6_000, 4_000, 0.75f)
                     },
                 ).apply {
                     setParameters(
@@ -2146,6 +2184,9 @@ private class ShortsPreloader(context: Context) {
     }
 
     fun has(id: String): Boolean = owned.containsKey(id) || wrapped.containsKey(id)
+
+    /** Preloads currently held (diagnostic overlay). */
+    fun activeCount(): Int = owned.size
 
     /** Updates media preload depth (next / one after) from network policy. */
     fun setPreloadRanges(firstMs: Long, secondMs: Long) {
@@ -2222,13 +2263,35 @@ private class ShortsPreloader(context: Context) {
 }
 
 @OptIn(UnstableApi::class)
-private fun createStreamSource(context: Context, stream: Stream, mediaId: String): MediaSource {
+private fun createStreamSource(
+    context: Context,
+    stream: Stream,
+    mediaId: String,
+    durationSec: Long,
+): MediaSource {
     val url = stream.content
     val dsFactory = MediaCache.dataSourceFactory(context, stableCacheKey = false)
     val mediaItem = MediaItem.Builder()
         .setUri(url)
         .setMediaId(mediaId)
         .build()
+    // Segmented DASH range requests, exactly like the main player's
+    // source(): Shorts audio/video used to be one progressive download,
+    // which googlevideo can throttle after the initial burst and which
+    // cannot seek/retry per segment. Falls back to progressive when the
+    // stream carries no itag or duration.
+    val itag = stream.itagItem
+    if (itag != null && durationSec > 0) {
+        val dash = runCatching {
+            val xml = YoutubeProgressiveDashManifestCreator
+                .fromProgressiveStreamingUrl(url, itag, durationSec)
+            val manifest = DashManifestParser().parse(
+                Uri.parse(url), ByteArrayInputStream(xml.toByteArray()),
+            )
+            DashMediaSource.Factory(dsFactory).createMediaSource(manifest, mediaItem)
+        }.getOrNull()
+        if (dash != null) return dash
+    }
     return ProgressiveMediaSource.Factory(dsFactory).createMediaSource(mediaItem)
 }
 
@@ -2311,7 +2374,7 @@ private fun buildShortsSource(context: Context, info: StreamInfo, mediaId: Strin
                 val videoSource = DashMediaSource.Factory(
                     MediaCache.dataSourceFactory(context, stableCacheKey = false),
                 ).createMediaSource(manifest, mediaItem)
-                MergingMediaSource(videoSource, createStreamSource(context, audio, mediaId))
+                MergingMediaSource(true, true, videoSource, createStreamSource(context, audio, mediaId, info.duration))
             }.getOrNull()
             if (adaptive != null) return adaptive
         }
@@ -2319,19 +2382,19 @@ private fun buildShortsSource(context: Context, info: StreamInfo, mediaId: Strin
 
     val muxed = picked.muxed
     if (muxed != null && !muxed.content.isNullOrBlank()) {
-        return createStreamSource(context, muxed, mediaId)
+        return createStreamSource(context, muxed, mediaId, info.duration)
     }
 
     val video = picked.video
     if (video != null && audio != null && !video.content.isNullOrBlank() && !audio.content.isNullOrBlank()) {
-        val videoSource = createStreamSource(context, video, mediaId)
-        val audioSource = createStreamSource(context, audio, mediaId)
-        return MergingMediaSource(videoSource, audioSource)
+        val videoSource = createStreamSource(context, video, mediaId, info.duration)
+        val audioSource = createStreamSource(context, audio, mediaId, info.duration)
+        return MergingMediaSource(true, true, videoSource, audioSource)
     }
 
     val fallback = info.videoStreams.firstOrNull { it.isUrl }
         ?: info.videoOnlyStreams.firstOrNull { it.isUrl }
-    return fallback?.let { createStreamSource(context, it, mediaId) }
+    return fallback?.let { createStreamSource(context, it, mediaId, info.duration) }
 }
 
 
